@@ -2,12 +2,10 @@ package protocol
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,36 +52,14 @@ func TestForgeGateDecisionsRetryRestoreAndLandConflicts(t *testing.T) {
 		t.Fatal(err)
 	}
 	dispatched := make(chan workflow.RunInput, 4)
-	killed := make(chan string, 1)
-	var failDispatch atomic.Bool
-	ingress := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodDelete {
-			killed <- r.URL.RequestURI()
-			w.WriteHeader(http.StatusAccepted)
-			return
-		}
-		var in workflow.RunInput
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			t.Error(err)
-		}
-		dispatched <- in
-		if failDispatch.Swap(false) {
-			http.Error(w, "injected dispatch failure", http.StatusBadRequest)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusAccepted)
-		_, _ = io.WriteString(w, `{"invocationId":"inv-test","status":"Accepted"}`)
-	}))
-	defer ingress.Close()
 	const worker, frontier = "test/worker", "test/frontier"
 	srv.Router.SetRolesConfig(router.RolesConfig{Code: router.RoleConfig{Primary: worker}, Deep: router.RoleConfig{Primary: frontier}})
-	if err := srv.Router.SeedConfiguredModels(ctx, ingress.URL, "", []router.ModelConfig{
+	if err := srv.Router.SeedConfiguredModels(ctx, "http://gw.example.test", "", []router.ModelConfig{
 		{ID: worker, Tier: router.TierWorkhorse}, {ID: frontier, Tier: router.TierFrontier},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	srv.Workflows = workflow.NewManager(workflow.Manager{Brain: srv.Brain, Router: srv.Router, Forge: srv.Forge, RestateIngress: ingress.URL, RestateAdmin: ingress.URL})
+	srv.Workflows = workflow.NewManager(workflow.Manager{Brain: srv.Brain, Router: srv.Router, Forge: srv.Forge, RunExecutor: func(in workflow.RunInput) { dispatched <- in }})
 
 	gate := func(id string) *brain.ForgeChange {
 		t.Helper()
@@ -137,33 +113,6 @@ func TestForgeGateDecisionsRetryRestoreAndLandConflicts(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("No legacy retry dispatched")
 	}
-	pending := gate("pending")
-	failDispatch.Store(true)
-	w = forgeRequest(h, http.MethodPost, path(pending, "decide"), `{"choice":"retry"}`)
-	if w.Code == http.StatusOK {
-		t.Fatalf("expected dispatch failure: %s", w.Body)
-	}
-	first := <-dispatched
-	stillOpen, err := store.GetForgeChange(ctx, pending.ID)
-	if err != nil || stillOpen.Status != brain.ForgeStatusGate {
-		t.Fatalf("dispatch failure consumed the gate: %+v %v", stillOpen, err)
-	}
-	openCard, err := store.GetTask(ctx, pending.Gate.TaskID)
-	if err != nil || openCard.Status != brain.TaskStatusWaitingHuman {
-		t.Fatalf("dispatch failure consumed the card: %+v %v", openCard, err)
-	}
-	w = forgeRequest(h, http.MethodPost, path(pending, "decide"), `{"choice":"decline"}`)
-	if w.Code != http.StatusConflict {
-		t.Fatalf("a pending retry must not be declined: %d %s", w.Code, w.Body)
-	}
-	w = forgeRequest(h, http.MethodPost, path(pending, "decide"), `{"choice":"retry"}`)
-	if w.Code != http.StatusOK {
-		t.Fatalf("pending retry did not resume: %d %s", w.Code, w.Body)
-	}
-	second := <-dispatched
-	if first.RunID == "" || first.RunID != second.RunID || first.Brief != second.Brief {
-		t.Fatalf("pending retry did not preserve input: %+v vs %+v", first, second)
-	}
 	ch := gate("decline")
 	w = forgeRequest(h, http.MethodGet, strings.TrimSuffix(path(ch, "land"), "/land"), "")
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), ch.Gate.Question) || !strings.Contains(w.Body.String(), ch.Gate.TaskID) {
@@ -200,13 +149,8 @@ func TestForgeGateDecisionsRetryRestoreAndLandConflicts(t *testing.T) {
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status_reason":"Cancelled by you."`) {
 		t.Fatalf("cancel did not persist: %d %s", w.Code, w.Body)
 	}
-	select {
-	case uri := <-killed:
-		if uri != "/invocations/inv-test?mode=kill" {
-			t.Fatalf("unexpected cancellation request: %s", uri)
-		}
-	default:
-		t.Fatal("cancel did not stop the durable invocation")
+	if pending, err := store.PendingRunCancellations(ctx); err != nil || len(pending) != 0 {
+		t.Fatalf("cancel left its cleanup pending: %v, %v", pending, err)
 	}
 	w = forgeRequest(h, http.MethodPost, path(linked, "land"), "")
 	if w.Code != http.StatusConflict {

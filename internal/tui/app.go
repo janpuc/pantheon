@@ -27,13 +27,6 @@ import (
 	"github.com/janpuc/pantheon/internal/usage"
 )
 
-type ViewTab int
-
-const (
-	TabStream ViewTab = iota
-	TabChanges
-)
-
 const (
 	animTickInterval       = 120 * time.Millisecond
 	pickerWheelMinInterval = 45 * time.Millisecond
@@ -142,135 +135,121 @@ type Model struct {
 	refreshingQ, pendingSubmit, exitArmed, hadActiveRun bool
 	focused, inlineImagesEnabled, isSSH                 bool
 	realtimeConnected                                   bool
-	activeTab                                           ViewTab
 	project, ghostSuffix, ghostPrefetchKey              string
-	lastLocalCmdSummary, streamStatusPhase              string
-	streamStatusMessage, pinnedDir, localFilesRoot      string
-	atDismissedToken, cmdRiskCmd, semanticTitle         string
-	attachmentOCR, configPath, hoveredTarget            string
-	exitHint, notice, lastOutcomeMsg                    string
-	lastOutcome                                         ProgramState
-	composerMode                                        ComposerMode
-	status                                              *StatusPayload
-	items                                               []ChatItem
-	viewport                                            viewport.Model
-	composer                                            textarea.Model
-	expandedTools, expandedThinking, expandedMemories   map[int]bool
-	expandedLiveTools                                   map[string]bool
-	streamCache                                         *streamItemCache
-	history, recentLocalFiles, localAutoAllow           []string
-	localFiles, streamDocLines, uploadingNames          []string
-	historyIdx, ghostSeq, streamApproxTk                int
-	animFrame, tickGen, atIdx, idleCheckGen             int
-	workerPollGen, workerStepsPollGen                   int
-	realtimeFallbackGen, progressErrClearSeq            int
-	nextStepSeq, cmdRiskSeq, slashIdx, noticeSeq        int
-	usageScroll, shortcutsScroll, bgFetching            int
-	uploadingFiles, nextAttachID, armedDeleteAttID      int
-	sgrState, sgrSeq, exitSeq                           int
-	streamTTFTMs, lastTTFTMs                            int64
-	streamTokSec, lastTokSec                            float64
-	ghostCancel, ghostPrefetchCancel, streamCancel      context.CancelFunc
-	localCmdCancel, uploadCancel                        context.CancelFunc
-	realtimeCancel                                      context.CancelFunc
-	realtimeCtx                                         context.Context
-	realtimeCh                                          <-chan RealtimePulse
-	ghostCache                                          ghostLRU
-	streamStart, pickerWheelLast, bootSplashStart       time.Time
-	lastInputAt, uploadStart, sgrStartedAt              time.Time
-	nowFn                                               func() time.Time
-	localCfg                                            config.LocalConfig
-	uiCfg                                               config.UIConfig
-	intelCfg                                            config.IntelligenceConfig
-	keys                                                config.KeyMap
-	uploadedFileCache                                   map[string]brain.Artifact
-	bridge                                              *LocalBridgeClient
-	pendingApproval                                     *LocalApprovalRequest
-	runs                                                []brain.Run
-	localAI                                             localai.Provider
-	haptics                                             *HapticsEngine
-	cmdRiskPreview, approvalRisk                        *localai.CommandRisk
-	pendingSecret                                       *pendingSecretAttachment
-	spaces                                              []brain.Project
-	spaceDetail                                         *ProjectDetail
-	palette                                             PaletteState
-	peek                                                PeekState
-	streamToolLines                                     []LineRange
-	streamTurnLines, streamTurnStarts                   []int
-	streamLinks                                         []LinkHit
-	selection                                           TextSelection
-	pendingAttachments                                  []brain.Artifact
-	composerAttachments                                 []ComposerAttachment
-	statusReporter                                      *StatusReporter
-	progressReporter                                    *ProgressReporter
-	kittyCache                                          *kittyImgCache
-	kittyFetching                                       map[string]bool
-	knownForgeWaitingIDs                                map[string]brain.ForgeChangeStatus
-	forgeLoadedOnce                                     bool
-	forgeChanges                                        []brain.ForgeChange
-	forgeMeta                                           map[string]forgeRowMeta
-	forgeSel                                            string
-	forgeTab                                            forgeInspectorTab
-	forgeScroll, forgeFileIdx                           int
-	forgeGraphScroll                                    *int
-	forgeActionPending, forgeHoverTarget                string
-	forgeRunSteps                                       []brain.RunStep
-	forgeRunSteers                                      []brain.RunSteer
-	forgeStepPlan                                       []PlannedStep
-	forgeRun                                            *brain.Run
-	forgeRunStepsID                                     string
-	forgePrompt                                         forgePrompt
-	forgeXRayEvents                                     []brain.ForgeXRayEvent
-	forgeXRaySummary                                    *XRaySummary
-	forgeXRayChangeID                                   string
-	forgeXRayLoading, forgeXRayOpen, forgeXRayFailed    bool
-	forgeTraceSpans                                     []brain.TraceSpan
-	forgeTraceRunID                                     string
-	forgeTraceLoading, forgeSideBySide, forgeFollow     bool
-	forgePendingSelectID                                string
-	forgeCheckpoints                                    map[string][]brain.ForgeCheckpoint
-	forgeSymbolsCount                                   map[string]int
-	forgeZoomed, forgeGraphOpen, forgeShowAbandoned     bool
-	forgeWrapDiff, forgeThinkingOpen                    bool
-	forgeFilterText                                     string
-	forgeDetail                                         map[string]*brain.ForgeChange
-	forgeLastMoveAt                                     time.Time
-	expandedRunCards                                    map[string]bool
-	runCardCI                                           map[string][]brain.DeliveryEvent
-	queued                                              []string
-	transcriptFocus, keysRemapping                      bool
-	blockIdx, cockpitTab, keysCursor, keysTab           int
-	killRing, slashDismissed, keysFilter                string
-	escClosedAt                                         time.Time
-	scoreboard                                          []brain.ScoreboardRow
-	spacePreview                                        map[string]*ProjectDetail
-	peekUndo                                            *PeekState
-	undo                                                *undoOffer
-	caret                                               *caretTracker
-	agents                                              []V2Agent
-	previews                                            map[string]brain.Preview
-	blocked                                             []brain.BlockedItem
-	v2Watermark                                         int64
-	agentSel                                            int
-	focusedAgentID, focusedAgentName                    string
-	focusedAgent                                        *V2Agent
-	focusedAgentDetail                                  *V2AgentDetail
-	focusedEvents                                       []V2Event
-	v2Results                                           []V2Event
-	focusedTraceOpen                                    bool
-	v2EventsCh                                          <-chan V2Event
-	v2EventsCancel                                      context.CancelFunc
-	v2EventsStarted                                     bool
-	activeSketch                                        *Sketch
-	playArena                                           *Arena
-	reveal                                              *MorningReveal
-	revealDismissedKey                                  string
-	whereWeAre                                          *brain.WhereWeAreCard
+	// paneModel is the chat model chosen in this pane with /model. Empty uses the default.
+	paneModel string
+	// trail is this pane's last exchange in the place it just left. It goes with the next
+	// message only, so "build it" works right after /in.
+	trail                                             *ChatTrail
+	lastLocalCmdSummary, streamStatusPhase            string
+	streamStatusMessage, pinnedDir, localFilesRoot    string
+	herePath                                          string
+	localOn                                           bool
+	atDismissedToken, cmdRiskCmd, semanticTitle       string
+	attachmentOCR, configPath, hoveredTarget          string
+	exitHint, notice, lastOutcomeMsg                  string
+	lastOutcome                                       ProgramState
+	composerMode                                      ComposerMode
+	status                                            *StatusPayload
+	items                                             []ChatItem
+	viewport                                          viewport.Model
+	composer                                          textarea.Model
+	expandedTools, expandedThinking, expandedMemories map[int]bool
+	expandedLiveTools                                 map[string]bool
+	streamCache                                       *streamItemCache
+	history, recentLocalFiles, localAutoAllow         []string
+	localFiles, streamDocLines, uploadingNames        []string
+	historyIdx, ghostSeq, streamApproxTk              int
+	animFrame, tickGen, atIdx, idleCheckGen           int
+	workerPollGen                                     int
+	realtimeFallbackGen, progressErrClearSeq          int
+	nextStepSeq, cmdRiskSeq, slashIdx, noticeSeq      int
+	usageScroll, shortcutsScroll, bgFetching          int
+	uploadingFiles, nextAttachID, armedDeleteAttID    int
+	sgrState, sgrSeq, exitSeq                         int
+	streamTTFTMs, lastTTFTMs                          int64
+	streamTokSec, lastTokSec                          float64
+	ghostCancel, ghostPrefetchCancel, streamCancel    context.CancelFunc
+	localCmdCancel, uploadCancel                      context.CancelFunc
+	realtimeCancel                                    context.CancelFunc
+	realtimeCtx                                       context.Context
+	realtimeCh                                        <-chan RealtimePulse
+	ghostCache                                        ghostLRU
+	streamStart, pickerWheelLast, bootSplashStart     time.Time
+	lastInputAt, uploadStart, sgrStartedAt            time.Time
+	nowFn                                             func() time.Time
+	localCfg                                          config.LocalConfig
+	uiCfg                                             config.UIConfig
+	intelCfg                                          config.IntelligenceConfig
+	keys                                              config.KeyMap
+	uploadedFileCache                                 map[string]brain.Artifact
+	bridge                                            *LocalBridgeClient
+	pendingApproval                                   *LocalApprovalRequest
+	runs                                              []brain.Run
+	localAI                                           localai.Provider
+	haptics                                           *HapticsEngine
+	cmdRiskPreview, approvalRisk                      *localai.CommandRisk
+	pendingSecret                                     *pendingSecretAttachment
+	spaces                                            []brain.Project
+	spaceDetail                                       *ProjectDetail
+	palette                                           PaletteState
+	peek                                              PeekState
+	streamToolLines                                   []LineRange
+	streamTurnLines, streamTurnStarts                 []int
+	streamLinks                                       []LinkHit
+	selection                                         TextSelection
+	pendingAttachments                                []brain.Artifact
+	composerAttachments                               []ComposerAttachment
+	statusReporter                                    *StatusReporter
+	progressReporter                                  *ProgressReporter
+	kittyCache                                        *kittyImgCache
+	kittyFetching                                     map[string]bool
+	knownForgeWaitingIDs                              map[string]brain.ForgeChangeStatus
+	forgeLoadedOnce                                   bool
+	forgeChanges                                      []brain.ForgeChange
+	forgeMeta                                         map[string]ForgeRow
+	forgeActionPending                                string
+	q                                                 questionState
+	queued                                            []string
+	transcriptFocus, keysRemapping                    bool
+	blockIdx, cockpitTab, keysCursor, keysTab         int
+	killRing, slashDismissed, keysFilter              string
+	escClosedAt                                       time.Time
+	scoreboard                                        []brain.ScoreboardRow
+	spacePreview                                      map[string]*ProjectDetail
+	peekUndo                                          *PeekState
+	undo                                              *undoOffer
+	caret                                             *caretTracker
+	agents                                            []V2Agent
+	previews                                          map[string]brain.Preview
+	blocked                                           []brain.BlockedItem
+	v2Watermark                                       int64
+	agentSel                                          int
+	focusedAgentID, focusedAgentName                  string
+	focusedAgent                                      *V2Agent
+	focusedAgentDetail                                *V2AgentDetail
+	focusedEvents                                     []V2Event
+	v2Results                                         []V2Event
+	agentStack                                        []agentFrame
+	agentSeen, agentHelperIdx, agentRestoreY          int
+	agentFresh, agentRestoring                        bool
+	agentFetchedAt                                    time.Time
+	v2EventsCh                                        <-chan V2Event
+	v2EventsCancel                                    context.CancelFunc
+	v2EventsStarted                                   bool
+	activeSketch                                      *Sketch
+	playArena                                         *Arena
+	reveal                                            *MorningReveal
+	revealDismissedKey                                string
+	whereWeAre                                        *brain.WhereWeAreCard
 }
 
 // RunOptions configures interactive Pantheon TUI launch.
 type RunOptions struct {
+	// PinnedDir is the folder the pane runs in, which "here" means. LocalOn starts with local
+	// access on, for --local and --dir. Without it access stays off until the user asks.
 	BaseURL, Token, InitialProject, PinnedDir, Theme string
+	LocalOn                                          bool
 	Local                                            config.LocalConfig
 	LocalAutoAllow                                   []string
 	UI                                               config.UIConfig
@@ -303,7 +282,7 @@ func NewModelWithTheme(client *Client, initialProject, themeName string) Model {
 
 	kCache := newKittyImgCache(kittyImgCacheMax)
 	m := Model{
-		client: client, theme: theme, activeTab: TabStream, project: initialProject,
+		client: client, theme: theme, project: initialProject,
 		viewport: viewport.New(80, 20), composer: ta, keys: config.DefaultKeyMap(),
 		configPath: config.DefaultTOMLPath(), autoScroll: true, focused: true, streamCache: newStreamItemCache(),
 		autocompleteEnabled: true, historyIdx: -1, localAutoAllow: config.DefaultLocalAutoAllowCommands(),
@@ -384,8 +363,12 @@ func RunWithConfig(opts RunOptions) (retErr error) {
 			m.localCfg.AutoAllowCommands = slices.Clone(opts.LocalAutoAllow)
 		}
 	}
-	if strings.TrimSpace(opts.PinnedDir) != "" {
-		m.setPinnedDir(opts.PinnedDir)
+	if here := strings.TrimSpace(opts.PinnedDir); here != "" {
+		m.herePath = here
+		m.localFiles, m.localFilesRoot = ScanWorkspaceFiles(here, 4000), here
+		if opts.LocalOn {
+			m.setLocalOn(true)
+		}
 		if m.ensureBridgeStarted() != nil {
 			defer m.stopBridge()
 		}
@@ -469,6 +452,9 @@ func (m Model) baseURL() string {
 	return ""
 }
 func (m Model) foregroundModel() string {
+	if m.paneModel != "" {
+		return m.paneModel
+	}
 	if m.status != nil {
 		return m.status.ForegroundModel
 	}
@@ -510,7 +496,7 @@ func (m Model) activeRunStep(r *brain.Run) (phase, model string) {
 }
 
 func (m Model) needsViewportTickRebuild() bool {
-	if m.bootSplashActive || m.sanctuaryActive || m.activeTab != TabStream {
+	if m.bootSplashActive || m.sanctuaryActive {
 		return false
 	}
 	if m.emptyCanvasVisible() || m.localCmdRunning || m.hasLiveRunCard() {
@@ -596,9 +582,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.err == nil && msg.entry.seq != "" && m.kittyCache != nil {
 			m.kittyCache.Put(kittyImgCacheKey{artifactID: msg.artifactID, maxCols: msg.maxCols}, msg.entry)
-			if m.activeTab == TabStream {
-				m.refreshViewportContent()
-			}
+			m.refreshViewportContent()
 		}
 	case tickMsg:
 		if msg.gen != m.tickGen {
@@ -606,8 +590,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.bootSplashActive || m.sanctuaryActive || m.streaming || m.localCmdRunning || m.peek.Streaming ||
 			m.bgFetching > 0 || m.refreshingQ || m.uploadingFiles > 0 || len(m.uploadingNames) > 0 || m.hasActiveRuns() ||
-			m.hasForgingChanges() || m.forgeActionPending != "" || m.forgeXRayLoading || m.forgeTraceLoading ||
-			m.emptyCanvasVisible() || (m.activeTab == TabChanges && len(m.forgeChanges) == 0) {
+			m.hasForgingChanges() || m.forgeActionPending != "" ||
+			m.emptyCanvasVisible() {
 			m.tickActive = true
 			m.animFrame = (m.animFrame + 1) % 100000
 			if m.needsViewportTickRebuild() {
@@ -684,9 +668,6 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case forgeChangesMsg:
 		m.bgFetching = max(0, m.bgFetching-1)
 		if msg.err != nil {
-			if m.activeTab == TabChanges {
-				return m, m.setNotice("Changes did not load: "+FormatUserErrorSummary(msg.err), 2*noticeTTL)
-			}
 			return m, nil
 		}
 		if m.knownForgeWaitingIDs == nil {
@@ -721,68 +702,14 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.resizeLayout()
 		m.syncProgramStatus()
-		var cmds []tea.Cmd
-		if m.activeTab == TabChanges {
-			cmds = append(cmds, m.maybePrefetchForgeDetails())
+		if m.hasForgingChanges() || m.emptyCanvasVisible() {
+			return m, m.ensureAnimTick()
 		}
-		if m.hasForgingChanges() || m.emptyCanvasVisible() || (m.activeTab == TabChanges && len(m.forgeChanges) == 0) {
-			cmds = append(cmds, m.ensureAnimTick())
-		}
-		return m, batchNonNil(cmds...)
-	case forgeDetailMsg:
-		if msg.err == nil && msg.change != nil {
-			if m.forgeDetail == nil {
-				m.forgeDetail = make(map[string]*brain.ForgeChange)
-			}
-			m.forgeDetail[msg.id] = msg.change
-			m.refreshRunCards()
-		}
-	case deliveryEventsMsg:
-		if msg.err == nil {
-			if m.runCardCI == nil {
-				m.runCardCI = make(map[string][]brain.DeliveryEvent)
-			}
-			m.runCardCI[msg.changeID] = msg.events
-			m.refreshRunCards()
-		}
+		return m, nil
 	case forgeActionDoneMsg:
 		return m.handleForgeActionDone(msg)
-	case forgeCheckpointsMsg:
-		if msg.err == nil && msg.changeID != "" {
-			if m.forgeCheckpoints == nil {
-				m.forgeCheckpoints = make(map[string][]brain.ForgeCheckpoint)
-			}
-			m.forgeCheckpoints[msg.changeID] = msg.checkpoints
-		}
-	case forgeRunStepsMsg:
-		if msg.err == nil {
-			m.forgeRunStepsID, m.forgeRunSteps, m.forgeRunSteers, m.forgeStepPlan, m.forgeRun = msg.runID, msg.steps, msg.steers, msg.plan, msg.run
-			m.refreshRunCards()
-		}
-	case forgeXRayMsg:
-		if m.forgeXRayChangeID == msg.changeID {
-			m.forgeXRayLoading, m.forgeXRayFailed = false, msg.err != nil
-			m.forgeXRayEvents, m.forgeXRaySummary = msg.events, msg.summary
-		}
-	case forgeTraceMsg:
-		m.forgeTraceLoading = false
-		if msg.err == nil {
-			if sel := m.selectedForgeChange(); sel == nil || sel.RunID == msg.runID {
-				m.forgeTraceRunID, m.forgeTraceSpans = msg.runID, msg.spans
-			}
-		}
-	case forgeExportDoneMsg:
-		m.forgeActionPending = ""
-		if msg.err != nil {
-			return m, m.setNotice("The export failed: "+FormatUserErrorSummary(msg.err), 2*noticeTTL)
-		}
-		m.haptics.PreviewPattern("light")
-		shortDir := defaultIfEmpty(ShortenLocalPath(msg.dir), msg.dir)
-		note := fmt.Sprintf("Exported %s to %s", pluralize(msg.count, "file", "files"), shortDir)
-		if msg.patchName != "" {
-			note = fmt.Sprintf("Exported %s to %s", msg.patchName, shortDir)
-		}
-		return m, m.setNotice(note, 2*noticeTTL)
+	case questionAnsweredMsg:
+		return m.handleQuestionAnswered(msg)
 	case spaceCreatedMsg:
 		if msg.err != nil {
 			m.notice = "Space sync failed: " + FormatUserErrorSummary(msg.err)
@@ -832,7 +759,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case nextStepChipMsg:
 		if m.autocompleteEnabled && m.intelCfg.NextStepChipEnabled() && msg.seq == m.nextStepSeq &&
-			m.activeTab == TabStream && !m.streaming && m.composerMode == modeNormal && msg.scope == m.project && m.composer.Value() == "" && msg.chip != "" {
+			!m.streaming && m.composerMode == modeNormal && msg.scope == m.project && m.composer.Value() == "" && msg.chip != "" {
 			m.ghostSuffix = msg.chip
 		}
 	case cmdRiskMsg:
@@ -862,7 +789,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.suffix != "" {
 			m.ghostCache.Put(key, msg.suffix, time.Now())
-			if m.autocompleteEnabled && m.activeTab == TabStream && !m.streaming &&
+			if m.autocompleteEnabled && !m.streaming &&
 				msg.scope == m.project && msg.mode == m.composerMode && composerCursorAtEnd(m.composer) && m.composer.Value()+m.ghostSuffix == msg.target {
 				m.ghostSuffix += msg.suffix
 			}
@@ -1019,7 +946,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m.handleKeyMsg(msg)
 	default:
-		if m.activeTab == TabStream && !m.palette.Open && !m.usageOpen && !m.bootSplashActive && !m.sanctuaryActive {
+		if !m.palette.Open && !m.usageOpen && !m.bootSplashActive && !m.sanctuaryActive {
 			var cmd tea.Cmd
 			m.composer, cmd = m.composer.Update(msg)
 			return m, cmd
@@ -1038,6 +965,10 @@ func (m Model) handleBridgeEvent(ev LocalBridgeEvent) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 	if ev.Connected != nil {
 		m.bridgeConnected = *ev.Connected
+	}
+	if ev.Enabled != nil && *ev.Enabled != m.localOn {
+		m.setLocalOn(*ev.Enabled)
+		m.appendSystem(pick(m.localOn, "Local read/write is on. Say \"stop using my files\" to turn it off.", "Local access is off."))
 	}
 	if ev.WriteNotice != "" {
 		cmds = append(cmds, m.setNotice(ev.WriteNotice, 4*time.Second))
@@ -1454,7 +1385,7 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.sgrState = 0
 		return m, nil
 	}
-	if ((m.activeTab == TabStream && !m.usageOpen && !m.shortcutsOpen) || m.palette.Open || m.peek.Open) && !msg.Paste {
+	if ((!m.usageOpen && !m.shortcutsOpen) || m.palette.Open || m.peek.Open) && !msg.Paste {
 		switch m.sgrState {
 		case 2:
 			if msg.Type == tea.KeyRunes && len(msg.Runes) == 1 && time.Since(m.sgrStartedAt) < 120*time.Millisecond {
@@ -1488,47 +1419,21 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m.handleKeyMsgCore(msg)
 }
 
-func (m Model) switchTab(tab ViewTab, tracked bool) (tea.Model, tea.Cmd) {
-	prevTab := m.activeTab
-	if m.inlineImagesEnabled && prevTab != tab {
-		m.statusReporter.ClearKittyImages()
-	}
-	m.activeTab = tab
-	m.syncProgramStatus()
-	switch tab {
-	case TabStream:
-		m.composer.Focus()
-		if m.emptyCanvasVisible() {
-			m.refreshViewportContent()
-			return m, m.ensureAnimTick()
+// lastExchange is the last thing said in this place and its reply, carried as the trail.
+func (m Model) lastExchange() *ChatTrail {
+	for i := len(m.items) - 1; i >= 0; i-- {
+		if it := m.items[i]; it.Role == "user" && !it.Fork && strings.TrimSpace(it.Text) != "" {
+			t := &ChatTrail{From: m.project, User: it.Text}
+			for _, next := range m.items[i+1:] {
+				if next.Role == "assistant" && strings.TrimSpace(next.Text) != "" {
+					t.Assistant = next.Text
+					break
+				}
+			}
+			return t
 		}
-		return m, nil
-	case TabChanges:
-		cmd := m.cmdFetchForgeChanges()
-		if tracked {
-			cmd = m.trackBgFetch(cmd)
-		}
-		var extra tea.Cmd
-		if len(m.forgeChanges) == 0 || m.hasForgingChanges() {
-			extra = m.ensureAnimTick()
-		}
-		return m, batchNonNil(cmd, m.maybePrefetchForgeDetails(), extra)
 	}
-	return m, nil
-}
-
-// openChangeHistory shows the change history over the Stream. Esc closes it again.
-func (m Model) openChangeHistory() (tea.Model, tea.Cmd) { return m.switchTab(TabChanges, true) }
-
-// closeChangeHistory returns to the Stream, the only surface.
-func (m *Model) closeChangeHistory() {
-	if m.inlineImagesEnabled && m.statusReporter != nil {
-		m.statusReporter.ClearKittyImages()
-	}
-	m.activeTab = TabStream
-	m.composer.Focus()
-	m.syncProgramStatus()
-	m.refreshViewportContent()
+	return nil
 }
 
 func (m Model) mountProject(projectID string) (tea.Model, tea.Cmd) {
@@ -1545,7 +1450,10 @@ func (m Model) mountProject(projectID string) (tea.Model, tea.Cmd) {
 		createdNew = true
 		createCmd = m.cmdCreateSpace(projectID)
 	}
-	m.project, m.semanticTitle, m.activeTab = projectID, "", TabStream
+	if projectID != m.project {
+		m.trail = m.lastExchange()
+	}
+	m.project, m.semanticTitle = projectID, ""
 	m.whereWeAre = nil
 	m.composer.Focus()
 	m.syncProgramStatus()
@@ -1553,7 +1461,7 @@ func (m Model) mountProject(projectID string) (tea.Model, tea.Cmd) {
 	msgText := pick(projectID == "", "Returned to global stream.", pick(createdNew, "Created and mounted Space /in "+projectID, "Mounted Space /in "+projectID))
 	m.appendSystem(msgText)
 	var whereCmd tea.Cmd
-	if projectID != "" {
+	if projectID != "" && !createdNew {
 		whereCmd = m.cmdFetchWhereWeAre(projectID)
 	}
 	return m, batchNonNil(m.cmdFetchEvents(), createCmd, whereCmd)
@@ -1711,24 +1619,6 @@ func (m *Model) removeComposerAttachmentByID(id int) {
 	}
 }
 
-func (m *Model) detachPending(target string) {
-	switch {
-	case len(m.pendingAttachments) == 0:
-		m.notice = "No pending attachments"
-	case target == "":
-		m.notice, m.pendingAttachments = fmt.Sprintf("Removed %d pending attachments", len(m.pendingAttachments)), nil
-		m.resizeLayout()
-	default:
-		for i, a := range m.pendingAttachments {
-			if strings.EqualFold(a.Filename, target) || fmt.Sprintf("%d", i+1) == target {
-				m.removePendingAttachment(i)
-				return
-			}
-		}
-		m.notice = "Attachment not found: " + target
-	}
-}
-
 func (m *Model) removePendingAttachment(idx int) {
 	if idx >= 0 && idx < len(m.pendingAttachments) {
 		m.notice = "Removed " + m.pendingAttachments[idx].Filename
@@ -1749,12 +1639,8 @@ func (m Model) terminalTitleContext() string {
 	}
 	topic := ""
 	switch {
-	case m.activeTab == TabChanges:
-		topic = "Changes"
-	case m.activeTab == TabStream:
+	default:
 		topic = defaultIfEmpty(m.semanticTitle, m.project)
-	case strings.TrimSpace(m.project) != "":
-		topic = strings.TrimSpace(m.project)
 	}
 	busy := m.streaming || m.localCmdRunning || m.uploadingFiles > 0
 	sep := pick(busy && (m.animFrame/5)%2 == 1, "»", "›")
@@ -1815,10 +1701,11 @@ func (m Model) bridgeLocalContext(ctxFiles []LocalContextFile) *LocalContext {
 	if m.bridge != nil {
 		sid, connected = m.bridge.SessionID, m.bridgeConnected || m.bridge.IsConnected()
 	}
-	return BuildLocalContextWithBridge(sid, connected, m.pinnedDir, ctxFiles, m.localCfg.Shell)
+	return BuildLocalContextWithBridge(sid, connected, m.localOn, m.hereDir(), ctxFiles, m.localCfg.Shell)
 }
 
 func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
+	m.turnLocalOnFor(text)
 	if trimmed := strings.TrimSpace(text); strings.HasPrefix(trimmed, "!") && len(strings.TrimSpace(trimmed[1:])) > 0 {
 		if m.localCmdRunning {
 			return m, nil
@@ -1860,7 +1747,7 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 	modelName := m.foregroundModel()
 	var ctxFiles []LocalContextFile
 	var toUpload []ResolvedLocalFile
-	for _, rf := range ExtractReferencedLocalFiles(text, m.pinnedDir) {
+	for _, rf := range ExtractReferencedLocalFiles(text, m.hereDir()) {
 		if m.bridge != nil {
 			m.bridge.RecordReferencedFile(rf.AbsPath, rf.SHA256)
 		}
@@ -1906,18 +1793,9 @@ func (m Model) launchStreamTurn(text, projectID, modelName string, fork bool, at
 	m.streamTTFTMs, m.streamTokSec, m.streamApproxTk, m.streamStatusPhase, m.streamStatusMessage = 0, 0, 0, "", ""
 	m.syncProgramStatus()
 	m.refreshViewportContent()
-	ch := m.client.StreamChatWithContext(ctx, projectID, text, modelName, fork, attachIDs, m.bridgeLocalContext(ctxFiles))
+	ch := m.client.StreamChatOpts(ctx, ChatOptions{ProjectID: projectID, Message: text, Model: modelName, Fork: fork, Attachments: attachIDs, LocalCtx: m.bridgeLocalContext(ctxFiles), Trail: m.trail})
+	m.trail = nil
 	return m, batchNonNil(readNextStreamChunk(ch, false), m.ensureAnimTick(), m.cmdFetchInlineImagesForArtifacts(attached))
-}
-
-func listNavDir(key string) int {
-	switch key {
-	case "j", "down":
-		return 1
-	case "k", "up":
-		return -1
-	}
-	return 0
 }
 
 func readNextStreamChunk(ch <-chan SSEChunk, peek bool) tea.Cmd {
@@ -1957,7 +1835,7 @@ func (m Model) startLocalCommand(cmdStr string) (tea.Model, tea.Cmd) {
 	if m.isSSH {
 		return m.usageErr("Local shell commands are disabled in SSH sessions.")
 	}
-	cwd := m.pinnedDir
+	cwd := m.hereDir()
 	if strings.TrimSpace(cwd) == "" {
 		cwd, _ = os.Getwd()
 	}
@@ -1982,17 +1860,49 @@ func (m *Model) stopBridge() {
 	m.bridgeConnected, m.pendingApproval = false, nil
 }
 
+// hereDir is the folder "here" means: the active folder, else the folder the pane runs in.
+func (m Model) hereDir() string { return defaultIfEmpty(m.pinnedDir, m.herePath) }
+
+// setLocalOn turns local access for this pane on or off. Off keeps nothing, on needs a folder.
+func (m *Model) setLocalOn(on bool) {
+	if on && (m.herePath == "" || m.isSSH) {
+		return
+	}
+	m.localOn = on
+	m.setPinnedDir(pick(on, m.herePath, ""))
+	if m.bridge != nil {
+		m.bridge.SetEnabled(on)
+	}
+	if !on && m.herePath != "" {
+		m.localFiles, m.localFilesRoot = ScanWorkspaceFiles(m.herePath, 4000), m.herePath
+	}
+}
+
+// turnLocalOnFor turns access on when this message asks for the user's files, with @ or a leading !.
+func (m *Model) turnLocalOnFor(text string) {
+	if m.localOn || m.herePath == "" || m.isSSH {
+		return
+	}
+	trimmed := strings.TrimSpace(text)
+	if strings.HasPrefix(trimmed, "!") || len(ExtractReferencedLocalFiles(text, m.herePath)) > 0 {
+		m.setLocalOn(true)
+		m.appendSystem("Local read/write is on. Say \"stop using my files\" to turn it off.")
+	}
+}
+
 func (m *Model) ensureBridgeStarted() tea.Cmd {
-	if m.pinnedDir == "" || m.client == nil || strings.TrimSpace(m.client.BaseURL) == "" {
+	if m.herePath == "" || m.isSSH || m.client == nil || strings.TrimSpace(m.client.BaseURL) == "" {
 		return nil
 	}
 	if m.bridge != nil {
-		m.bridge.SetPinnedDir(m.pinnedDir)
+		m.bridge.SetPinnedDir(m.herePath)
 		return nil
 	}
-	br := NewLocalBridgeClient(m.client.BaseURL, m.client.Token, m.pinnedDir, m.localAutoAllow)
+	br := NewLocalBridgeClient(m.client.BaseURL, m.client.Token, m.herePath, m.localAutoAllow)
+	br.SetEnabled(m.localOn)
 	br.SetGuardConfig(m.localCfg)
 	bindBridgeClassifier(br, m.activeLocalAI())
+	br.loadJournal()
 	br.Start()
 	m.bridge = br
 	return waitBridgeEvent(br.Events)
@@ -2008,12 +1918,11 @@ func waitBridgeEvent(ch <-chan LocalBridgeEvent) tea.Cmd {
 }
 
 func (m *Model) appendSystem(text string) { m.pushItem(ChatItem{Role: "system", Text: text}) }
-func (m *Model) appendError(text string)  { m.pushItem(ChatItem{Role: "error", Text: text}) }
 
 func (m *Model) setPinnedDir(absDir string) {
 	cleaned := strings.TrimSpace(absDir)
 	m.pinnedDir = cleaned
-	if m.bridge != nil {
+	if m.bridge != nil && cleaned != "" {
 		m.bridge.SetPinnedDir(cleaned)
 	}
 	if cleaned == "" {
@@ -2244,32 +2153,8 @@ func (m Model) handleRealtimePulse(msg realtimePulseMsg) (tea.Model, tea.Cmd) {
 	switch strings.ToLower(strings.TrimSpace(msg.pulse.Kind)) {
 	case brain.PulseForgeUpdated:
 		cmds = append(cmds, m.cmdFetchForgeChanges(), m.cmdFetchStatus())
-		if sel := m.selectedForgeChange(); m.activeTab == TabChanges && sel != nil {
-			activeTab := m.effectiveForgeTab(*sel)
-			if (sel.Status == brain.ForgeStatusForging || activeTab == forgeTabSteps) && sel.RunID != "" {
-				cmds = append(cmds, m.cmdFetchForgeRunSteps(sel.RunID))
-			}
-			if sel.Status == brain.ForgeStatusFrozen {
-				cmds = append(cmds, m.cmdFetchForgeCheckpoints(sel.ID))
-			}
-			if activeTab == forgeTabXRay {
-				cmds = append(cmds, m.cmdFetchForgeXRay(sel.ID))
-				if sel.RunID != "" {
-					cmds = append(cmds, m.cmdFetchForgeTrace(sel.RunID))
-				}
-			}
-		}
 	case "run_updated", "run_step":
 		cmds = append(cmds, m.cmdFetchWorkerRuns(), m.cmdFetchStatus(), m.cmdFetchForgeChanges())
-		if sel := m.selectedForgeChange(); m.activeTab == TabChanges && sel != nil && sel.RunID != "" {
-			activeTab := m.effectiveForgeTab(*sel)
-			if sel.Status == brain.ForgeStatusForging || activeTab == forgeTabSteps {
-				cmds = append(cmds, m.cmdFetchForgeRunSteps(sel.RunID))
-			}
-			if activeTab == forgeTabXRay {
-				cmds = append(cmds, m.cmdFetchForgeTrace(sel.RunID))
-			}
-		}
 	case "inbox_updated":
 		cmds = append(cmds, m.cmdFetchStatus(), m.cmdFetchForgeChanges())
 	case "status":
@@ -2311,14 +2196,14 @@ func (m Model) handleOSC99Activation(id, action string) (tea.Model, tea.Cmd) {
 	act := strings.ToLower(strings.TrimSpace(action))
 	if changeID, ok := strings.CutPrefix(id, "forge-"); ok && changeID != "" {
 		_ = act
-		return m.openForgeOnChange(changeID)
+		return m.openWork(changeID)
 	}
 	if runID, ok := strings.CutPrefix(id, "run-"); ok && runID != "" {
-		return m.openForgeOnRun(pick(runID == "done", "", runID))
+		return m.openWork(pick(runID == "done", "", runID))
 	}
 	if slices.ContainsFunc(m.runs, func(r brain.Run) bool { return r.ID == id }) ||
 		slices.ContainsFunc(m.recentRuns(), func(r brain.Run) bool { return r.ID == id }) {
-		return m.openForgeOnRun(id)
+		return m.openWork(id)
 	}
 	return m, nil
 }

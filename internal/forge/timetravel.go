@@ -39,7 +39,6 @@ type CheckpointSnapshot struct {
 	SpaceID      string            `json:"space_id"`
 	ChangeID     string            `json:"change_id"`
 	CommitID     string            `json:"commit_id,omitempty"`
-	JJOpID       string            `json:"jj_op_id,omitempty"`
 	StepNum      int               `json:"step_num"`
 	Title        string            `json:"title"`
 	Summary      string            `json:"summary,omitempty"`
@@ -67,13 +66,11 @@ func (m *Manager) FreezeChange(ctx context.Context, changeID string, blobs *fabr
 			commitID = head
 		}
 	}
-	jjOpID := firstNonEmptyStr(ch.PostLandOpID, ch.PreLandOpID, commitID)
 
 	snap := CheckpointSnapshot{
 		SpaceID:      ch.SpaceID,
 		ChangeID:     ch.ChangeID,
 		CommitID:     commitID,
-		JJOpID:       jjOpID,
 		StepNum:      in.StepNum,
 		Title:        ch.Title,
 		Summary:      ch.Summary,
@@ -108,7 +105,6 @@ func (m *Manager) FreezeChange(ctx context.Context, changeID string, blobs *fabr
 		StepNum:    in.StepNum,
 		Kind:       "workspace",
 		Blake3Hash: blake3Hash,
-		JJOpID:     jjOpID,
 		CommitID:   commitID,
 		StateJSON:  string(stateBytes),
 		SizeBytes:  sizeBytes,

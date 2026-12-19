@@ -6,7 +6,6 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/janpuc/pantheon/internal/brain"
 )
 
 func appendNonEmpty(dst []string, vals ...string) []string {
@@ -47,81 +46,6 @@ func selectableRowParts(theme Theme, selected, hovered bool, baseText lipgloss.S
 	}
 }
 
-type splitPaneGeo struct {
-	listW, start, end, vis, listStartY                  int
-	clickListW, detailX, detailStartY, detailW, detailH int
-}
-
-func computeSplitPane(total, cursor, topY, w, bodyH int, hasNote bool, breakW, minW, maxW, detailGap int) splitPaneGeo {
-	listW, start, end := splitPaneListWindow(total, cursor, w, bodyH, hasNote, breakW, minW, maxW)
-	listStartY, vis := topY+pick(hasNote, 1, 0), end-start
-	if w >= breakW {
-		return splitPaneGeo{listW, start, end, vis, listStartY, listW, listW + detailGap, listStartY, max(24, w-listW-3), max(4, bodyH)}
-	}
-	return splitPaneGeo{listW, start, end, vis, listStartY, w, 0, listStartY + vis + 1, w - 2, max(4, bodyH-vis-1)}
-}
-
-func splitPaneListWindow(total, cursor, width, bodyH int, hasNote bool, breakW, minW, maxW int) (listW, start, end int) {
-	availH := max(4, bodyH-pick(hasNote, 1, 0))
-	maxListH := availH
-	if width >= breakW {
-		listW = min(maxW, max(minW, width/3))
-	} else {
-		listW, maxListH = max(20, width-2), max(2, availH/3)
-	}
-	start, end = listWindowBounds(total, cursor, maxListH)
-	return listW, start, end
-}
-
-func collectArtifacts(list []brain.Artifact, bundleID, projectID, fallbackPrefix string) []brain.Artifact {
-	var out []brain.Artifact
-	seen := make(map[string]bool)
-	for _, a := range list {
-		if id := strings.TrimSpace(a.ID); id != "" && !seen[id] {
-			seen[id] = true
-			if strings.TrimSpace(a.Filename) == "" {
-				a.Filename = fallbackPrefix + clipText(strings.TrimPrefix(id, "artifact://"), 10)
-			}
-			out = append(out, a)
-		}
-	}
-	if aid := strings.TrimSpace(bundleID); aid != "" && !seen[aid] {
-		out = append(out, brain.Artifact{ID: aid, Filename: fmt.Sprintf("%s-bundle.json", defaultIfEmpty(projectID, "worker"))})
-	}
-	return out
-}
-
-func renderSensorVerdict(theme Theme, sv brain.SensorVerdict, failGlyph string) string {
-	if sv.Passed {
-		return theme.BadgeOK.Render(fmt.Sprintf("✓ %s (%s)", sv.Name, formatHumanDuration(sv.DurationMs)))
-	}
-	return theme.BadgeErr.Render(fmt.Sprintf("%s %s (exit %d)", failGlyph, sv.Name, sv.ExitCode))
-}
-
-func renderArtifactPullRows(theme Theme, arts []brain.Artifact, width int, hoverPrefix, hoveredTarget string) []string {
-	rows := make([]string, 0, len(arts))
-	for i, a := range arts {
-		sz, label := pick(a.SizeBytes > 0, "  "+FormatBytes(a.SizeBytes), ""), clipText(a.Filename, max(14, width-16))
-		hov := hoverPrefix != "" && hoveredTarget == fmt.Sprintf("%s%d", hoverPrefix, i)
-		rows = append(rows, "  "+pick(hov, theme.HoverBold.Render("↓ "+label+sz+"   [pull]"), theme.BadgeInfo.Render("↓")+" "+theme.AsstLabel.Render(label)+theme.MetaText.Render(sz)))
-	}
-	return rows
-}
-
-func clampDocLines(out string, maxLines int, overflowFooter string) string {
-	if maxLines <= 0 {
-		return out
-	}
-	ls := strings.Split(out, "\n")
-	if len(ls) <= maxLines {
-		return out
-	}
-	if overflowFooter != "" {
-		return strings.Join(append(ls[:max(1, maxLines-1)], overflowFooter), "\n")
-	}
-	return strings.Join(ls[:maxLines], "\n")
-}
-
 func editLineInput(buf *string, msg tea.KeyMsg) bool {
 	switch msg.Type {
 	case tea.KeyBackspace:
@@ -136,14 +60,6 @@ func editLineInput(buf *string, msg tea.KeyMsg) bool {
 		}
 	}
 	return false
-}
-
-func prefixLines(s, prefix string) string {
-	lines := strings.Split(s, "\n")
-	for i, l := range lines {
-		lines[i] = prefix + l
-	}
-	return strings.Join(lines, "\n")
 }
 
 func pluralize(n int, singular, plural string) string {

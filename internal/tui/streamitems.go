@@ -24,16 +24,18 @@ type StreamRenderOptions struct {
 	ExpandedLiveTools                                 map[string]bool
 	SpinnerView, LiveStats, Project, Pulse            string
 	BaseURL, PinnedDir, HoveredTarget, DefaultModel   string
-	Now                                               time.Time
-	Keys                                              config.KeyMap
-	Cache                                             *streamItemCache
-	KittyCache                                        *kittyImgCache
-	InlineImagesEnabled                               bool
-	ModelName                                         func(string) string
-	IsFrontier                                        func(string) bool
-	ResolveDispatch                                   func(DispatchRef) DispatchRef
-	ResolveRunCard                                    func(card RunCardView, expanded bool, width int) RunCardView
-	RunCardExpanded                                   map[string]bool
+	// HereDir is the folder the pane runs in, where "put it here" delivers an agent's files.
+	HereDir             string
+	Now                 time.Time
+	Frame               int
+	Keys                config.KeyMap
+	Cache               *streamItemCache
+	KittyCache          *kittyImgCache
+	InlineImagesEnabled bool
+	ModelName           func(string) string
+	IsFrontier          func(string) bool
+	ResolveRunCard      func(card RunCardView) RunCardView
+	Questions           func(agentID string, width int) []string
 	// cardRuns lists the runs that have a card, so their dispatch rows are not drawn twice.
 	cardRuns map[string]bool
 }
@@ -221,13 +223,10 @@ func markFocus(theme Theme, blk string, focused bool) string {
 	if !focused {
 		return blk
 	}
+	// Focus is a cyan > in the reserved left column of the first row. Only that row marks it.
 	lines := strings.Split(blk, "\n")
-	for i, ln := range lines {
-		rest := ln
-		if strings.HasPrefix(ln, " ") {
-			rest = ln[1:]
-		}
-		lines[i] = theme.BadgeInfo.Render("┃") + rest
+	if strings.HasPrefix(lines[0], " ") {
+		lines[0] = theme.CyanPill.Render(">") + lines[0][1:]
 	}
 	return strings.Join(lines, "\n")
 }
@@ -277,12 +276,8 @@ func renderSingleChatItem(theme Theme, it ChatItem, idx, docW int, opts StreamRe
 		if it.RunCard == nil {
 			return streamCacheEntry{}
 		}
-		v, expanded := *it.RunCard, opts.RunCardExpanded[it.RunCard.RunID]
-		if opts.ResolveRunCard != nil {
-			v = opts.ResolveRunCard(v, expanded, docW)
-		}
 		hovered := strings.HasPrefix(opts.HoveredTarget, "stream:run_card") && strings.HasSuffix(opts.HoveredTarget, fmt.Sprintf(":%d", idx))
-		blk, zones := renderRunCard(theme, v, docW, expanded, focused, hovered, opts)
+		blk, zones := renderRunCard(theme, opts.resolveCard(*it.RunCard), docW, focused, hovered, opts)
 		return makeCacheEntry(blk, zones, false)
 	case "error":
 		it.Survived = dispatchSurvived(it, opts)
@@ -304,7 +299,7 @@ func renderSingleChatItem(theme Theme, it ChatItem, idx, docW int, opts StreamRe
 // renderUserRows renders a prompt as one row per line of text with the user rail in
 // column 2 and no band padding. The send time sits at the right edge from 100 columns up.
 func renderUserRows(theme Theme, it ChatItem, docW int, opts StreamRenderOptions) string {
-	rail := pick(it.Fork, theme.UserEdgeWarn, theme.UserEdgeAccent)
+	rail := pick(it.Fork, theme.UserEdgeAccent, theme.UserEdgeAccent)
 	stamp := ""
 	if !it.CreatedAt.IsZero() && docW >= 100 {
 		stamp = theme.MetaText.Render(it.CreatedAt.Local().Format("15:04")) + " "
@@ -316,7 +311,7 @@ func renderUserRows(theme Theme, it ChatItem, docW int, opts StreamRenderOptions
 			rows = append(rows, theme.BadgeInfo.Render(RenderArtifactChip(opts.BaseURL, a)))
 		}
 	}
-	prefix := pick(it.Fork, theme.BadgeWarn.Render("? "), "")
+	prefix := pick(it.Fork, theme.BadgeNote.Render("? "), "")
 	prefixW := pick(it.Fork, 2, 0)
 	for i, wl := range wrapPlainLines(strings.TrimSpace(it.Text), max(12, textW-prefixW)) {
 		rl := renderUserBandPromptWithAttachmentPills(wl, opts.BaseURL, theme.AsstLabel, theme.BadgeInfo)
@@ -382,13 +377,13 @@ func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRen
 	switch {
 	case frontier || wRole == "deep":
 		tag := "Frontier  " + modelName(it.Model) + pick(wRole == "deep", "  asked with /deep", "")
-		add("   "+theme.BadgeWarn.Render(clipText(tag, contentW)), "", "")
+		add("   "+theme.BadgeNote.Render(clipText(tag, contentW)), "", "")
 	case it.Model != "" && (failover || (opts.DefaultModel != "" && it.Model != opts.DefaultModel && wRole == "chat")):
 		tag := modelName(it.Model) + pick(failover, "  "+sanitizeForgeDisplayText(it.RouteReason), "")
 		add("   "+theme.MetaText.Render(clipText(tag, contentW)), "", "")
 	}
 	if it.QuotaWarning != "" {
-		add("   "+theme.BadgeWarn.Render(clipText(it.QuotaWarning, contentW)), "", "")
+		add("   "+theme.BadgeNote.Render(clipText(it.QuotaWarning, contentW)), "", "")
 	}
 
 	visible := filterVisibleToolTraces(it.ToolTraces)
@@ -396,7 +391,7 @@ func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRen
 	hasThought := hasThoughtText || it.ThinkTokens > 0
 	if it.Streaming {
 		if n := len(it.RecalledClaims); n > 0 {
-			add(renderActivityRow(theme, theme.BadgeOK.Render("✓"), "Recalled", pluralize(n, "memory", "memories")+pick(it.ProjectID != "", " in "+it.ProjectID, ""), "", docW, hoverMask&(1<<0) != 0), "memories", "")
+			add(renderActivityRow(theme, theme.BadgeOK.Render("✓"), "Recalled", pluralize(n, "note", "notes")+pick(it.ProjectID != "", " in "+it.ProjectID, ""), "", docW, hoverMask&(1<<0) != 0), "memories", "")
 		}
 		if hasThought {
 			thinkingNow := strings.TrimSpace(it.Text) == "" && (len(visible) == 0 || strings.TrimSpace(visible[len(visible)-1].Output) != "" || visible[len(visible)-1].DurationMs > 0)
@@ -454,7 +449,7 @@ func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRen
 		}
 	} else if n := len(it.RecalledClaims); n > 0 {
 		hov := hoverMask&(1<<0) != 0
-		label := "recalled " + pluralize(n, "memory", "memories")
+		label := "recalled " + pluralize(n, "note", "notes")
 		add("   "+pick(hov, theme.HoverBold, theme.MetaText).Render(pick(memExp, "▾ ", "▸ ")+label), "memories", "")
 		if memExp {
 			for _, c := range it.RecalledClaims {
@@ -503,14 +498,12 @@ func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRen
 		if d.RunID != "" && opts.cardRuns[d.RunID] {
 			continue
 		}
-		if opts.ResolveDispatch != nil {
-			d = opts.ResolveDispatch(d)
-		}
-		add(renderDispatchRow(theme, d, docW, hoverMask&(1<<5) != 0, modelName, opts), "dispatch", defaultIfEmpty(d.ChangeID, d.RunID))
+		card, _ := renderRunCard(theme, opts.resolveCard(dispatchCard(d)), docW, false, hoverMask&(1<<5) != 0, opts)
+		add(card, "dispatch", defaultIfEmpty(d.ChangeID, d.RunID))
 	}
 
 	if it.Cancelled {
-		add("   "+theme.BadgeWarn.Render("⊘ interrupted"+pick(it.CancelledAfter > 0, " at "+formatLiveTimer(it.CancelledAfter), ""))+theme.MetaText.Render("   nothing after this point was sent"), "", "")
+		add("   "+theme.BadgeNote.Render("⊘ interrupted"+pick(it.CancelledAfter > 0, " at "+formatLiveTimer(it.CancelledAfter), ""))+theme.MetaText.Render("   nothing after this point was sent"), "", "")
 	}
 	if !it.Streaming && opts.showReplyMeta() && (it.Model != "" || it.DurationMs > 0 || len(visible) > 0 || hasThought) {
 		metaParts := appendNonEmpty(nil, modelName(it.Model), formatDurationMs(it.DurationMs), pick(it.OutputTokens > 0, fmt.Sprintf("%d tok", it.OutputTokens), ""))
@@ -559,31 +552,17 @@ func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRen
 
 func (opts StreamRenderOptions) showReplyMeta() bool { return !opts.Compact || opts.Height >= 14 }
 
-// renderDispatchRow renders work the Mouth started as an object in the transcript until
-// its run card arrives, so a failed reply never orphans the work.
-func renderDispatchRow(theme Theme, d DispatchRef, docW int, hovered bool, modelName func(string) string, opts StreamRenderOptions) string {
-	var glyph, head, tail string
-	switch d.Status {
-	case "ready":
-		glyph, head = theme.BadgeOK.Render("◇"), "Ready"
-	case "gate", "conflict":
-		glyph, head, tail = theme.AmberPill.Render("◆"), "Needs you", "/changes"
-	case "landed":
-		glyph, head = theme.BadgeOK.Render("✓"), "Delivered"
-	case "abandoned":
-		glyph, head = theme.BadgeErr.Render("⊘"), "Abandoned"
-	default:
-		glyph, head = theme.BadgeInfo.Render("↗"), "Started"
+// dispatchCard is the card of work a reply started, drawn until its own card arrives, so
+// a failed reply never orphans the work.
+func dispatchCard(d DispatchRef) RunCardView {
+	return RunCardView{RunID: d.RunID, ChangeID: d.ChangeID, SpaceID: d.SpaceID, DisplayID: defaultIfEmpty(d.DisplayID, brain.ForgeDisplayID(d.Number)), Model: d.Model, Title: d.Title, State: "started"}
+}
+
+func (opts StreamRenderOptions) resolveCard(v RunCardView) RunCardView {
+	if opts.ResolveRunCard != nil {
+		return opts.ResolveRunCard(v)
 	}
-	title := defaultIfEmpty(d.Title, "work")
-	mid := strings.Join(appendNonEmpty(nil, dispatchDisplayID(d, opts.Project), title), "  ")
-	extra := strings.Join(appendNonEmpty(nil, pick(d.Model != "", modelName(d.Model), ""), d.Detail), "  ")
-	titleW := max(10, docW-3-2-len(head)-2-ansi.StringWidth(tail)-3-min(ansi.StringWidth(extra), max(0, docW/4))-2)
-	left := "   " + glyph + " " + pick(hovered, theme.HoverBold, theme.AsstLabel).Render(head) + "  " + pick(hovered, theme.HoverBold, theme.TextStyle).Render(clipText(mid, titleW))
-	if extra != "" && docW >= 80 {
-		left += "  " + theme.MetaText.Render(clipText(extra, max(6, docW/4)))
-	}
-	return rowWithRight(left, theme.MetaText.Render(tail)+" ", docW)
+	return v
 }
 
 func dispatchDisplayID(d DispatchRef, project string) string {
@@ -601,11 +580,8 @@ func dispatchSurvived(it ChatItem, opts StreamRenderOptions) string {
 	if !(strings.HasPrefix(it.Survived, sent+" as ") || strings.HasPrefix(it.Survived, oldSent+" as ")) || len(it.Dispatches) == 0 {
 		return it.Survived
 	}
-	d := it.Dispatches[0]
-	if opts.ResolveDispatch != nil {
-		d = opts.ResolveDispatch(d)
-	}
-	if id := dispatchDisplayID(d, opts.Project); id != "" {
+	v := opts.resolveCard(dispatchCard(it.Dispatches[0]))
+	if id := dispatchDisplayID(DispatchRef{DisplayID: v.DisplayID, SpaceID: v.SpaceID}, opts.Project); id != "" {
 		return sent + " as " + id + "."
 	}
 	return sent + "."

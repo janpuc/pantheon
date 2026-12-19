@@ -360,7 +360,7 @@ func ExtractSelectionText(renderedLines []string, sel TextSelection) string {
 }
 
 func stripDecorativeGutter(s string) string {
-	for _, pref := range []string{"▌  ", "▌ ", "▌", "  ▎ ", "▎ ", "▎", "  ┆ ", "┆ ", "  ┆", "┆", "  ▏ ", "▏ "} {
+	for _, pref := range []string{"┃  ", "┃ ", "┃", "▌  ", "▌ ", "▌", "  ▎ ", "▎ ", "▎", "  ┆ ", "┆ ", "  ┆", "┆", "  ▏ ", "▏ "} {
 		if rest, ok := strings.CutPrefix(s, pref); ok {
 			return rest
 		}

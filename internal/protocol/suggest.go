@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/janpuc/pantheon/internal/modelinfo"
+
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/localai"
@@ -299,7 +301,7 @@ func (s *Server) collectSuggestContext(ctx context.Context, req suggestRequest) 
 			hot.claims = collectClean(claims, 3, 120, func(c brain.Claim) string { return c.Statement })
 		}
 	}
-	if events, err := s.Brain.Store.ListEvents(ctx, "default", projectID, 30); err == nil {
+	if events, err := s.Brain.Store.ListEvents(ctx, projectID, 30); err == nil {
 		var turns []suggestTurn
 		for _, ev := range events {
 			if role, txt, ok := extractChatEvent(ev); ok {
@@ -378,7 +380,7 @@ func writeFormattedTurns(b *strings.Builder, turns []suggestTurn, chatML bool) {
 
 func buildSuggestRawPrompt(model string, hot suggestHotContext, sendPrefix string) (string, []string) {
 	var b strings.Builder
-	chatML := strings.Contains(strings.ToLower(model), "qwen")
+	chatML := modelinfo.TraitsOf(model).ChatML
 	if hot.mode == "command" {
 		cmdCtx := strings.Join(formatHotContextFields(hot, false, true), " ")
 		if chatML {

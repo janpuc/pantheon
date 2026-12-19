@@ -25,20 +25,30 @@ type RunCard struct {
 	Reason       string `json:"reason,omitempty"`
 }
 
-// AppendRunCard writes one conversation item per milestone, including on workflow replay.
+// AppendRunCard writes one card milestone into the conversation where the work was asked for
+// and into the conversation of its Space, so the card shows in both places. Work started
+// without a conversation (a watcher, a cook) shows in its Space only. Replays are idempotent.
 func (s *Store) AppendRunCard(ctx context.Context, origin *RunOrigin, key string, card RunCard) error {
-	if origin == nil || origin.SessionID == "" {
-		return nil
+	type place struct{ project, turn, suffix string }
+	var places []place
+	if origin != nil {
+		places = append(places, place{origin.ProjectID, origin.TurnID, ""})
 	}
-	id := "run-card-" + card.RunID + "-" + key
-	card.TurnID = origin.TurnID
-	res, err := s.exec(ctx, `INSERT INTO events (`+eventCols+`) VALUES (?, ?, '', ?, ?, ?, ?, TRUE, ?) ON CONFLICT(id) DO NOTHING`,
-		id, origin.SessionID, origin.ProjectID, card.RunID, EventRunCard, marshalJSON(card), time.Now().UTC())
-	if err != nil {
-		return err
+	if card.SpaceID != "" && (origin == nil || origin.ProjectID != card.SpaceID) {
+		places = append(places, place{card.SpaceID, "", "-space"})
 	}
-	if n, err := res.RowsAffected(); err == nil && n > 0 {
-		s.notify(ctx, PulseStreamEvent, origin.ProjectID, id)
+	for _, p := range places {
+		id := "run-card-" + card.RunID + "-" + key + p.suffix
+		c := card
+		c.TurnID = p.turn
+		res, err := s.exec(ctx, `INSERT INTO events (`+eventCols+`) VALUES (?, 'default', '', ?, ?, ?, ?, TRUE, ?) ON CONFLICT(id) DO NOTHING`,
+			id, p.project, card.RunID, EventRunCard, marshalJSON(c), time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err == nil && n > 0 {
+			s.notify(ctx, PulseStreamEvent, p.project, id)
+		}
 	}
 	return nil
 }

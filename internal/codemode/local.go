@@ -18,7 +18,7 @@ type LocalToolResponse struct {
 }
 
 // LocalBridge executes Mouth-only local.* operations on the user's connected workstation.
-// Background workers and Restate workflows NEVER receive a LocalBridge.
+// Background workers and durable runs NEVER receive a LocalBridge.
 type LocalBridge interface {
 	Call(ctx context.Context, req LocalToolRequest) (LocalToolResponse, error)
 }

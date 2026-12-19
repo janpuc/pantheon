@@ -52,7 +52,7 @@ type sparkArgs struct {
 	Idea      string `json:"idea" jsonschema:"Idea, goal, or task brief to capture as a Spark or start as a durable worker run"`
 	ProjectID string `json:"project_id,omitempty" jsonschema:"Optional target project slug"`
 	Title     string `json:"title,omitempty" jsonschema:"Optional short title for the Spark or new project"`
-	Build     bool   `json:"build,omitempty" jsonschema:"When true, immediately dispatch a durable Restate worker run"`
+	Build     bool   `json:"build,omitempty" jsonschema:"When true, immediately dispatch a durable worker run"`
 	RepoURL   string `json:"repo_url,omitempty" jsonschema:"Optional repository URL to attach or target"`
 }
 
@@ -144,7 +144,7 @@ func NewWorkspace(cm *codemode.Engine, backend WorkspaceBackend, version ...stri
 	}, nil)
 
 	registerWorkspaceTool(srv, backend, "pantheon_status",
-		"Return live Pantheon control-plane status: version, namespace, database driver, Restate status, project count, open inbox count, active runs, and quota pools.",
+		"Return live Pantheon control-plane status: version, namespace, database driver, project count, open inbox count, active runs, and quota pools.",
 		func(ctx context.Context, b WorkspaceBackend, _ statusArgs) (any, error) {
 			return b.Status(ctx)
 		})
@@ -193,7 +193,7 @@ func NewWorkspace(cm *codemode.Engine, backend WorkspaceBackend, version ...stri
 		})
 
 	registerWorkspaceTool(srv, backend, "pantheon_spark",
-		"Capture a Spark into Inbox or set build=true to immediately kick off a durable Restate worker run.",
+		"Capture a Spark into Inbox or set build=true to immediately kick off a durable worker run.",
 		func(ctx context.Context, b WorkspaceBackend, args sparkArgs) (any, error) {
 			idea, err := requireField(args.Idea, "idea")
 			if err != nil {

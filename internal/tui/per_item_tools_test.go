@@ -2,13 +2,14 @@ package tui
 
 import (
 	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/muesli/termenv"
-	"strings"
-	"testing"
-	"time"
 )
 
 func TestPerItemToolExpansionLiveClickAndCtrlO(t *testing.T) {

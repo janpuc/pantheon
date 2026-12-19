@@ -1,12 +1,12 @@
 package tui
 
 import (
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/janpuc/pantheon/internal/config"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/janpuc/pantheon/internal/config"
 )
 
 func TestSovereignAndCompactBasilicaExactGeometryAndZeroBackgroundANSI(t *testing.T) {
@@ -141,22 +141,7 @@ func TestHeaderPhiBrandMarkAndEmptyCanvasTickHygiene(t *testing.T) {
 	if tabZones != 1 {
 		t.Fatalf("expected exactly 1 tab hitzone in the header, got %d", tabZones)
 	}
-	// With the change history open, a click on the title closes it back to the Stream.
-	m.activeTab = TabChanges
-	_, zones = m.headerLayout(120)
-	for _, z := range zones {
-		if z.ID == "tab:stream" {
-			updated, _ := m.Update(tea.MouseMsg{X: z.X1 + 1, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
-			m = updated.(Model)
-			if m.activeTab != TabStream {
-				t.Fatalf("clicking tab:stream zone %+v did not close the change history", z)
-			}
-			break
-		}
-	}
-
 	// Switch back to empty Stream -> tickMsg continues animating the empty canvas.
-	m.activeTab = TabStream
 	m.items = nil
 	m.refreshViewportContent()
 	_, cmd := m.Update(tickMsg{gen: m.tickGen, at: time.Now()})

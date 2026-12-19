@@ -177,7 +177,7 @@ export default function ProjectDrawer({
 
           {(project.claims?.length || 0) > 0 && (
             <section className="space-y-2">
-              <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">Active memories ({project.claims.length})</h4>
+              <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">Notes ({project.claims.length})</h4>
               <div className="divide-y divide-[var(--hairline)] rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)]">
                 {project.claims.map((c) => <div key={c.id} className="p-3 text-xs space-y-1"><span className="tabular-nums text-xs text-[var(--oculus)]">{c.layer}</span><p className="text-[var(--ink-primary)]/85 leading-relaxed">{sanitizeHumanText(c.statement)}</p></div>)}
               </div>
@@ -231,7 +231,7 @@ export default function ProjectDrawer({
                 </form>
                 <div className="pt-3 border-t border-[var(--hairline)] flex flex-wrap items-center justify-between gap-3">
                   <div className="text-xs text-[var(--ink-secondary)]">
-                    {confirmDeleteId === project.project.id ? `Confirm permanent deletion of "${project.project.id}", its runs, artifacts, and project memories.` : "Permanently remove this project, its runs, and project memories."}
+                    {confirmDeleteId === project.project.id ? `Confirm permanent deletion of "${project.project.id}", its runs, artifacts, and project notes.` : "Permanently remove this project, its runs, and project memories."}
                   </div>
                   {confirmDeleteId === project.project.id ? (
                     <div className="flex items-center gap-2 shrink-0">

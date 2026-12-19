@@ -12,6 +12,7 @@ func (s *Server) handleRetainClaim() http.HandlerFunc {
 		if strings.TrimSpace(c.Statement) == "" {
 			return nil, errStatus(http.StatusBadRequest, "statement is required")
 		}
+		c.Author = firstNonEmptyStr(c.Author, "api client")
 		err := s.Brain.Retain(r.Context(), &c)
 		return map[string]any{"claim": c, "embedded": len(c.Embedding) > 0, "embedding_dims": len(c.Embedding)}, err
 	})

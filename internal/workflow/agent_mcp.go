@@ -107,19 +107,6 @@ func (m *Manager) verifyAgentMCPSessionToken(ctx context.Context, id string, sel
 	return true
 }
 
-// verifyAgentMCPToken binds every MCP request to the active session epoch and, when a
-// durable Agent row exists, to its current lease_epoch so reclaimed workers get 401.
-func (m *Manager) verifyAgentMCPToken(ctx context.Context, id, token string) bool {
-	if m.agentMCP == nil {
-		return false
-	}
-	val, ok := m.agentMCP.active.Load(id)
-	if !ok {
-		return false
-	}
-	return m.verifyAgentMCPSessionToken(ctx, id, val.(agentMCPSession), token)
-}
-
 func (m *Manager) agentMCPCredentials(runID string, epoch int64) (string, string, error) {
 	u, err := url.Parse(m.AgentMCPURL)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
@@ -182,11 +169,7 @@ func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base st
 			if len(sensors) > 0 {
 				verdicts, ok = runtime.RunSensors(ctx, m.Runtime, h, sensors)
 			}
-			if rv, ran := m.checkedRulesVerdict(ctx, in.ProjectID, h, m.sandboxChangedPaths(ctx, h, base)); ran {
-				verdicts = append(verdicts, rv)
-				ok = ok && rv.Passed
-			}
-			return verdicts, ok
+			return m.extraVerdicts(ctx, in, h, m.sandboxChangedPaths(ctx, h, base), verdicts, ok)
 		},
 		ForkAgent: func(ctx context.Context, spaceID, intent, model string) (string, error) {
 			return m.forkAgent(ctx, in, spaceID, intent, model)
@@ -197,7 +180,7 @@ func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base st
 			if in.MCPRoutePolicy != nil {
 				ctx = codemode.WithMCPRoutePolicy(ctx, in.MCPRoutePolicy)
 			}
-			res, err := m.CodeMode.ExecuteCode(ctx, codemode.ExecRequest{Code: script, ProjectID: in.ProjectID, RunID: in.RunID})
+			res, err := m.CodeMode.ExecuteCode(ctx, codemode.ExecRequest{Code: script, ProjectID: in.ProjectID, RunID: in.RunID, Model: in.Model})
 			if err != nil {
 				return "", err
 			}
@@ -210,6 +193,9 @@ func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base st
 	}
 	opts.AskAdvisor = func(ctx context.Context, kind, question, evidence string) (string, error) {
 		return m.adviseAgent(ctx, in, a, kind, question, evidence)
+	}
+	opts.AskUser = func(ctx context.Context, question string, options []string, def string) (string, error) {
+		return m.askUser(ctx, in, question, options, def)
 	}
 	opts.PublishPreview = func(ctx context.Context, req agenttools.PreviewRequest) (agenttools.PreviewResult, error) {
 		return m.publishAgentPreview(ctx, in, h, req)

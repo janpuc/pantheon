@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/janpuc/pantheon/internal/modelinfo"
+
 	"github.com/janpuc/pantheon/internal/usage"
 	"go.yaml.in/yaml/v3"
 )
@@ -50,6 +52,8 @@ type ModelConfig struct {
 	Tier            ModelTier `yaml:"tier,omitempty" json:"tier,omitempty"`
 	Priority        int       `yaml:"priority,omitempty" json:"priority,omitempty"`
 	Enabled         *bool     `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	// Info is what the config says about the model itself: family, wire quirks and list price.
+	modelinfo.Info `yaml:",inline"`
 }
 
 // LogicalModel returns the canonical model identifier from either id or logical_model.
@@ -161,6 +165,7 @@ func SanitizeModelsConfig(in []ModelConfig) []ModelConfig {
 			Tier:            tier,
 			Priority:        raw.Priority,
 			Enabled:         raw.Enabled,
+			Info:            raw.Info,
 		})
 	}
 	if len(out) == 0 {

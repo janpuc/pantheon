@@ -29,8 +29,8 @@ func TestStreamKeepsReplyMetaAtCompactHeights(t *testing.T) {
 		if !strings.Contains(view, "Local model  6.5s  9 tok  thought") {
 			t.Errorf("%v: missing reply meta in %s", size, view)
 		}
-		if size[0] == 80 && !strings.Contains(view, "^D quit") {
-			t.Errorf("missing idle quit hint in %s", view)
+		if strings.Contains(view, "^D quit") {
+			t.Errorf("the idle footer must stay quiet in %s", view)
 		}
 	}
 }

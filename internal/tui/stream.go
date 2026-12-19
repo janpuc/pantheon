@@ -110,7 +110,6 @@ func hashNums(h hash.Hash64, vals ...int64) {
 func b2i(b bool) int64 { return pick(b, int64(1), int64(0)) }
 
 var (
-	rlmCallRe    = regexp.MustCompile(`llm\.(query|map)\s*\(`)
 	localReadRe  = regexp.MustCompile(`local\.readFile\(\s*["']([^"']+)["']`)
 	localListRe  = regexp.MustCompile(`local\.listDir\(\s*["']([^"']*)["']`)
 	localWriteRe = regexp.MustCompile(`local\.writeFile\(\s*["']([^"']+)["']`)
@@ -235,7 +234,7 @@ func renderLocalCmdBlock(theme Theme, it ChatItem, spinnerView string, width int
 		return head + "\n" + theme.MetaText.Render("  "+spinnerView+" running locally"+elapsed), -1
 	}
 	statusBadge := pick(it.ExitCode == 0, theme.BadgeOK.Render("exit 0"), theme.BadgeErr.Render(fmt.Sprintf("exit %d", it.ExitCode)))
-	triage := pick(it.ExitCode != 0 && strings.TrimSpace(it.TriageSummary) != "", "  "+theme.BadgeWarn.Render(clipText(strings.TrimSpace(it.TriageSummary), max(20, width/2))), "")
+	triage := pick(it.ExitCode != 0 && strings.TrimSpace(it.TriageSummary) != "", "  "+theme.BadgeNote.Render(clipText(strings.TrimSpace(it.TriageSummary), max(20, width/2))), "")
 	headerLine := head + "  " + statusBadge + theme.MetaText.Render(formatDurTag(it.DurationMs)) + triage
 	var outLines []string
 	if trimmed := strings.TrimRight(it.Text, "\n"); trimmed != "" {
@@ -522,22 +521,6 @@ func ComputeTurnTokPerSec(outputTokens, inputTokens, cachedTokens int, durationM
 		return ComputeOutputTokPerSec(outputTokens, durationMs, ttftMs)
 	}
 	return SanitizeTokPerSec(reported)
-}
-
-func FormatLiveSpeed(start time.Time, ttftMs int64, tokSec float64, approxTok int) string {
-	elapsed := time.Since(start).Seconds()
-	genSec := elapsed
-	if ttftMs > 0 {
-		if ttftSec := float64(ttftMs) / 1000.0; elapsed > ttftSec {
-			genSec = elapsed - ttftSec
-		}
-	}
-	rateVal := SanitizeTokPerSec(tokSec)
-	if rateVal == 0 && approxTok > 0 && genSec >= minGenSeconds {
-		rateVal = SanitizeTokPerSec(float64(approxTok) / genSec)
-	}
-	rate := pick(rateVal > 0, fmt.Sprintf("%.1f t/s", rateVal), "")
-	return strings.Join(appendNonEmpty(nil, rate, pick(ttftMs > 0, fmt.Sprintf("%.2fs TTFT", float64(ttftMs)/1000.0), ""), fmt.Sprintf("%.1fs", elapsed)), "  ")
 }
 
 func singleLine(s string, maxLen int) string {

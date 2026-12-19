@@ -3,14 +3,15 @@ package tui
 import (
 	"context"
 	"fmt"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/janpuc/pantheon/internal/brain"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/janpuc/pantheon/internal/brain"
 )
 
 func TestStreamThinkingRenderedOnceAndClickablePerItem(t *testing.T) {
@@ -185,8 +186,8 @@ func TestPlatinumStreamUserBandMemoriesItalicThinkingJumpPillAndFooter(t *testin
 	if gotLightBg := LightTheme().UserBand.GetBackground(); gotLightBg != lipgloss.Color("#e6ebf1") {
 		t.Fatalf("expected light #e6ebf1 UserBand background, got %v", gotLightBg)
 	}
-	if !strings.Contains(docClean, "▌") {
-		t.Fatalf("expected crisp ▌ Oculus accent edge on user band, got:\n%s", docClean)
+	if !strings.Contains(docClean, "┃") {
+		t.Fatalf("expected crisp ┃ Oculus accent edge on user band, got:\n%s", docClean)
 	}
 	if strings.Contains(docClean, "\nyou\n") || strings.Contains(docClean, "pantheon") {
 		t.Fatalf("expected zero 'you' or 'pantheon' labels in Platinum Stream, got:\n%s", docClean)
@@ -214,7 +215,7 @@ func TestPlatinumStreamUserBandMemoriesItalicThinkingJumpPillAndFooter(t *testin
 	}
 
 	// 3. Ultra-quiet clickable "✓ 2 memories" line (no redundant "recalled") expands ONLY when clicked.
-	if !strings.Contains(docClean, "recalled 2 memories") || strings.Contains(docClean, "memories recalled") {
+	if !strings.Contains(docClean, "recalled 2 notes") || strings.Contains(docClean, "notes recalled") {
 		t.Fatalf("expected ultra-quiet '✓ 2 memories' line without redundant word, got:\n%s", docClean)
 	}
 	if strings.Contains(docClean, "Cluster uses Flux GitOps") {
@@ -328,7 +329,7 @@ func TestV1181VisualCraftShimmerZeroClutterTopBarAndFencedCode(t *testing.T) {
 	m.items = nil
 	m.refreshViewportContent()
 	emptyView := stripOSCAndCSI(m.View())
-	if !strings.Contains(emptyView, "Φ  P A N T H E O N") || !strings.Contains(emptyView, "/ commands   ? side question   ! shell   @ file   ^P picker   F1 keys") {
+	if !strings.Contains(emptyView, "Φ  P A N T H E O N") || !strings.Contains(emptyView, "? side question   @ file   ! shell   ^P switch   /keys") {
 		t.Fatalf("expected monumental empty state with Φ  P A N T H E O N and single hint line, got:\n%s", emptyView)
 	}
 	headerLine, _ := m.headerLayout(110)
@@ -344,12 +345,12 @@ func TestV1181VisualCraftShimmerZeroClutterTopBarAndFencedCode(t *testing.T) {
 		Tanks:           []EnrichedTank{{LogicalModel: "sub/agy/gemini-4-neon", CostTier: "included", RemainingPct: 75}},
 	}
 	m.forgeChanges = []brain.ForgeChange{
-		{ID: "c1", SpaceID: "api", Title: "Change 1", Status: brain.ForgeStatusReady},
-		{ID: "c2", SpaceID: "web", Title: "Change 2", Status: brain.ForgeStatusGate},
+		{ID: "c1", RunID: "r1", SpaceID: "api", Title: "Change 1", Status: brain.ForgeStatusReady},
+		{ID: "c2", RunID: "r2", SpaceID: "web", Title: "Change 2", Status: brain.ForgeStatusGate},
 	}
 	header, zones := m.headerLayout(110)
 	topLine := stripOSCAndCSI(header)
-	if strings.Contains(topLine, "Forge") || !strings.Contains(topLine, "needs you") {
+	if strings.Contains(topLine, "Forge") || !strings.Contains(topLine, "waiting") {
 		t.Fatalf("expected the change counters on the header and no Forge tab, got %q", topLine)
 	}
 	var counterZone HitZone
@@ -363,8 +364,8 @@ func TestV1181VisualCraftShimmerZeroClutterTopBarAndFencedCode(t *testing.T) {
 	}
 	updated, _ = m.Update(tea.MouseMsg{X: counterZone.X1 + 1, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 	m = updated.(Model)
-	if m.activeTab != TabChanges {
-		t.Fatalf("expected clicking the needs-you counter to open the Forge, got tab %v", m.activeTab)
+	if m.focusedAgentID == "" && !m.transcriptFocus {
+		t.Fatalf("expected clicking the waiting counter to open the work")
 	}
 
 	// 5. Fenced code block gets crisp ▎ rail + language header; zero tutorial parentheticals on expanded tools.

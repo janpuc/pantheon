@@ -269,32 +269,25 @@ func (s *Server) handleLocalCmd() http.HandlerFunc {
 	})
 }
 
+// buildCodeModeBatchPrompt lists the pantheon.* helpers once, grouped by what the user says.
+// It is the only place the helper list lives. local.* shows only when this pane turned local access on.
 func buildCodeModeBatchPrompt(hasLocalBridge bool) string {
-	localNote, localAPIs, batchRule := "", "", "- Batch related pantheon.* (createProject, startRun, retain) and mcp.* operations into 1 to 2 execute_code scripts rather than chaining single-operation tool calls."
+	var b strings.Builder
+	b.WriteString("Built-in APIs inside execute_code, no discover_apis needed:\n")
+	b.WriteString("- Spaces: pantheon.createProject({id?, name, repo_url?, default_branch?, stage?}), listProjects(), getProject(id), deleteProject(id), readState(project?), whereWeAre(spaceId)\n")
+	b.WriteString("- Work: pantheon.startRun(projectId, prompt, repoUrl?) changes files in a Space. getRun(runId), steerRun(runId, note, immediate?), cancelRun(runId, reason?), listChanges(opts?), landChange(ref), undoChange(ref), listDecisions()\n")
+	b.WriteString("- Space git, read only: pantheon.gitLog(spaceId, limit?), pantheon.gitShow(spaceId, ref), pantheon.gitRead(spaceId, path, ref?)\n")
+	b.WriteString("- Play: pantheon.startSketch(prompt, opts?), promoteSketch(id, opts?), startArena(prompt, opts?), pickArena(id, opts?)\n")
+	b.WriteString("- Flow: pantheon.startCook(spaceId, goal, opts?), makeSpaceLive(spaceId, opts?), addCheckedRule(spaceId, title, kind, spec), listRules(spaceId?), setRule(ruleId, enabled), addWatcher(spaceId, kind, opts?), listWatchers(spaceId?)\n")
+	b.WriteString("- Message board: pantheon.post(note, about?) leaves a note for later runs. recall(query, scope?, limit?) and recallAcrossProjects(query, limit?) read it. retain(claim) keeps a fact with a layer and confidence.\n")
+	b.WriteString("- Questions: pantheon.ask(question, options, defaultOption) asks a preference or an ambiguity with two to nine options and goes on with the default. Use it instead of a question in prose when the answer is a pick.\n")
+	b.WriteString("- Blocked: pantheon.listDecisions() shows what waits for the user. When the user answers in words, pantheon.answerBlocked(id, answer) passes it on. Approving an irreversible item takes {approve: true, reason} and the reason is the user's own words.\n")
+	b.WriteString("- Irreversible actions only: pantheon.emitCard({project_id?, title, summary, body?, options?})\n")
 	if hasLocalBridge {
-		localNote = "- Local workstation tools (local.*) are secondary and strictly an ephemeral session staging shelf on this device for explicit user in/out requests, never the project's canonical home. Default to cluster worker runs (pantheon.startRun) for project builds and scaffolding unless the user explicitly asks to inspect, edit, or move files on their local machine.\n"
-		localAPIs = "- local.listDir(path?), local.readFile(path), local.batchRead([path, ...])\n- local.writeFile(path, content), local.batchWrite([{path, content, expected_sha256?}])\n- local.exec(cmd, {cwd?, timeout_ms?}?)\n"
-		batchRule = `- For cluster work, batch pantheon.createProject + pantheon.startRun + pantheon.retain in one execute_code script. When the user explicitly requests local staging shelf edits, batch multi-file reads (local.batchRead), multi-file writes (local.batchWrite), chained verification (local.exec("go mod tidy && go test -race ./...")), and pantheon.retain into 1 to 2 execute_code scripts rather than 1 tool call per file.`
+		b.WriteString("- This machine: local.on(), local.off(), local.revert(path?), local.listDir(path?), local.readFile(path), local.batchRead([path, ...]), local.writeFile(path, content), local.batchWrite([{path, content, expected_sha256?}]), local.exec(cmd, {cwd?, timeout_ms?}?). They work only while access is on.\n")
 	}
-	return "Remote-First & Cluster-First Law:\n" +
-		"- Pantheon is a 100% remote-first, device-agnostic Kubernetes-native workspace. Projects live exclusively on the cluster (Brain, Git/workspace, worker runs, artifacts) and are never tied to local machine directories.\n" +
-		"- By default, all project creation, scaffolding, code generation, builds, and tests MUST execute on the remote Kubernetes cluster using durable worker jobs or cluster mcp.* tools. Use pantheon.startRun(project_id, prompt, repo_url) only when the user asks to change Space files. Answer questions, thinking, planning, reviews and research directly.\n" +
-		localNote +
-		"\nBuilt-in Code Mode APIs (inside execute_code, no discover_apis needed):\n" +
-		"- pantheon.createProject({id?, name, repo_url?, default_branch?, stage?})\n" +
-		"- pantheon.listProjects(), pantheon.getProject(id), pantheon.deleteProject(id)\n" +
-		"- pantheon.recall(query, scope?, limit?), pantheon.retain(statement, scope?, layer?, confidence?)\n" +
-		"- pantheon.readState(project?), pantheon.startRun(projectId, prompt, repoUrl?), pantheon.listDecisions()\n" +
-		"- Play surfaces: pantheon.startSketch(prompt, opts?), pantheon.promoteSketch(id, opts?), pantheon.startArena(prompt, opts?), pantheon.pickArena(id, opts?). Use startSketch for casual sketch requests and startArena for parallel model variants instead of a full Space build. Use pickArena for picks and remixes such as mixing B's layout with A's speed and promoteSketch to make a Sketch a Space.\n" +
-		"- Flow surfaces: pantheon.startCook(spaceId, goal, opts?) for overnight cooking such as 'cook this until 07:30, keep spare pools below 40%', pantheon.makeSpaceLive(spaceId, opts?) for 'make this live', pantheon.addCheckedRule(spaceId, title, kind, spec) for standing rules such as 'always enforce no semicolons here', pantheon.addWatcher(spaceId, kind, opts?) and pantheon.listWatchers(spaceId?) for tending, and pantheon.whereWeAre(spaceId) for resume. Call these directly without asking for confirmation.\n" +
-		"- Stop a Forge run with pantheon.cancelRun(runId, reason?). Never suggest kubectl or Restate admin calls for this.\n" +
-		"- Inspect Space Git with pantheon.gitLog(spaceId, limit?), pantheon.gitShow(spaceId, ref), and pantheon.gitRead(spaceId, path, ref?). These tools are read only.\n" +
-		"- Ask about an irreversible action with pantheon.emitCard({project_id?, title, summary, body?, options?}).\n" +
-		localAPIs +
-		"Batch Execution Protocol:\n" +
-		"- Skip discover_apis for the built-in pantheon.* and local.* APIs listed above; only call discover_apis for external mcp.* cluster tools.\n" +
-		"- Never shell out to the pantheon CLI to manage projects, memory, or cards; call pantheon.* directly in execute_code.\n" +
-		batchRule
+	b.WriteString("Batch related calls into one or two execute_code scripts. Never shell out to the pantheon CLI. Call pantheon.* directly.")
+	return b.String()
 }
 
 func buildRemoteVsLocalSystemPrompt(lc *localContext) string {
@@ -306,12 +299,18 @@ func buildRemoteVsLocalSystemPrompt(lc *localContext) string {
 	if bin := strings.TrimSpace(lc.ShellBin); bin != "" && bin != shellShort {
 		shellDesc = fmt.Sprintf("%s (%s)", shellShort, bin)
 	}
-	return fmt.Sprintf(`Remote-vs-Local Boundary (Internal Guidance):
-- Cluster tools (mcp.*, pantheon.*, durable Restate worker runs via pantheon.startRun) execute on the remote Kubernetes cluster and are the canonical home for all projects, builds, scaffolding, and tests.
-- Local tools (local.readFile, local.batchRead, local.listDir, local.writeFile, local.batchWrite, local.exec) operate strictly on an ephemeral session staging shelf on the user's current device (platform: %s, user shell: %s, session dir: %s, git branch: %s). Treat it purely as a temporary local in/out shelf for explicit user requests, never the project's canonical home.
-- Agent local.exec commands execute via fast non-interactive POSIX /bin/sh -c with the user's login PATH (always write clean POSIX sh syntax such as &&, ||, $?, VAR=val; avoid fish-only constructs like $status or set). User-typed ! commands continue to run in %s.
-- Never confuse temporary local workstation paths with remote cluster pods or worker sandboxes.
-- Never mention 'local bridge', 'ephemeral bridge', 'pantheond', or internal transport plumbing to the user, and do not volunteer that the local directory or git branch is active unless the user specifically asks.
+	state := "This pane turned local access on"
+	access := "- Access is on. When the user says \"stop using my files\" or the like, call local.off() and confirm in one short sentence.\n- \"undo that\" about a local edit is local.revert(path?), it restores the file from the revert journal.\n"
+	if !lc.LocalOn {
+		state = "This pane can reach the user's machine but local access is OFF"
+		access = "- Access is off. \"Here\" means the folder below. When the user says here, names a file with @ or asks to use their files, call local.on() first and then do it. Say nothing about the switch beyond one short line.\n- Never touch their machine while access is off.\n"
+	}
+	access += "- \"Put it here\": read the file from the Space with pantheon.gitRead(spaceId, path) for text or pantheon.readArtifact(id).base64 for an image, then local.writeFile(path, content, {base64: true for binary}) in the folder. Agents never write to this machine. If local tools are missing, say \"your laptop is not connected\".\n"
+	return fmt.Sprintf(`%s (platform: %s, shell: %s, folder: %s, git branch: %s).
+%s- local.* acts on the user's machine, for what they asked in this pane. Agents and Spaces live on the server and never see this folder unless you attach files to the request.
+- local.exec runs under POSIX /bin/sh -c with the user's login PATH. Write plain POSIX syntax (&&, ||, $?) and avoid fish-only constructs. Commands the user types with ! run in %s.
+- To give an agent a local file, read it here and pass it with the request. To put an agent's file on this machine, wait for the agent to finish and write it here.
+- Do not mention bridges, transports or daemons. Do not volunteer the folder or branch unless asked.
 
-%s`, platform, shellDesc, firstNonEmptyStr(lc.PinnedDir, "(none)"), firstNonEmptyStr(lc.GitBranch, "none"), shellShort, buildCodeModeBatchPrompt(true))
+%s`, state, platform, shellDesc, firstNonEmptyStr(lc.PinnedDir, "(none)"), firstNonEmptyStr(lc.GitBranch, "none"), access, shellShort, buildCodeModeBatchPrompt(true))
 }

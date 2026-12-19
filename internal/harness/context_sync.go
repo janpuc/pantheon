@@ -209,6 +209,7 @@ func SyncToBrain(ctx context.Context, eng *brain.Engine, projectID string, wc Wo
 				Layer:      brain.LayerConstraint,
 				Statement:  stmt,
 				Confidence: 0.95,
+				Author:     "repository sync",
 			})
 		}
 	}

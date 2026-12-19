@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 )
@@ -34,27 +33,24 @@ func (m *Manager) cleanupCancelledRun(ctx context.Context, id string) error {
 	return errors.Join(err, m.Brain.Store.RecordRunCancellationAttempt(ctx, id, err == nil))
 }
 
+// stopCancelledExecution stops what a cancelled run left behind: the execution in this
+// process, and its sandbox. Another process notices the cancelled status at its next step.
 func (m *Manager) stopCancelledExecution(ctx context.Context, id string) error {
-	run, err := m.Brain.Store.GetRun(ctx, id)
-	if err != nil {
+	if _, err := m.Brain.Store.GetRun(ctx, id); err != nil {
 		return err
 	}
-	if run.RestateInvocationID == "" {
-		payload, err := m.Brain.Store.GetRunDispatch(ctx, id)
-		if err == nil {
-			// The same workflow key recovers the invocation ID if the send response was lost.
-			run, err = m.sendRecordedRun(ctx, id, payload)
-		}
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
+	if m.inflight != nil {
+		m.inflight.mu.Lock()
+		cancel := m.inflight.runCancel[id]
+		m.inflight.mu.Unlock()
+		if cancel != nil {
+			cancel()
 		}
 	}
-	killErr := m.CancelInvocation(ctx, run.RestateInvocationID)
-	var sandboxErr error
 	if runtime, ok := m.Runtime.(interface {
 		DestroyRun(context.Context, string, string) error
 	}); ok {
-		sandboxErr = runtime.DestroyRun(ctx, m.Namespace, id)
+		return runtime.DestroyRun(ctx, m.Namespace, id)
 	}
-	return errors.Join(killErr, sandboxErr)
+	return nil
 }

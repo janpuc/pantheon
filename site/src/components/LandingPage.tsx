@@ -18,8 +18,8 @@ const V2_PILLARS = [
     icon: GitBranch,
     eyebrow: "Two-Surface Architecture",
     title: "Stream + The Forge",
-    description: "Replace pull request ceremony with a living jj Change Graph, built-in /git origins, 1-click Land to main, atomic jj undo, Freeze and Fork Here time-travel, and live X-Ray telemetry.",
-    specs: ["jj Change Graph", "1-click Land / Undo", "Freeze + Fork Here", "Live X-Ray"],
+    description: "Replace pull request ceremony with a living change graph, built-in /git origins, 1-click Land to main, atomic undo, Freeze and Fork Here time-travel, and live X-Ray telemetry.",
+    specs: ["Change graph", "1-click Land / Undo", "Freeze + Fork Here", "Live X-Ray"],
   },
   {
     icon: ShieldCheck,
@@ -199,7 +199,7 @@ export function LandingPage({ onNavigate }: { onNavigate: (path: string) => void
                 </span>
               </h1>
               <p className="mt-4 sm:mt-6 max-w-2xl text-sm sm:text-lg leading-relaxed text-[var(--ink-secondary)]">
-                A self-hosted Kubernetes AI operating system with two surfaces (Stream and The Forge), Landlock sandboxes claimed in under a second, a living jj Change Graph, and 0ms offline-first sync.
+                A self-hosted Kubernetes AI operating system with two surfaces (Stream and The Forge), Landlock sandboxes claimed in under a second, a living change graph, and 0ms offline-first sync.
               </p>
               <CtaStrip primaryLabel="Get Started" onNavigate={onNavigate} compact className="mt-5 sm:mt-8" />
               <InstallBar className="mt-5 sm:mt-10" />

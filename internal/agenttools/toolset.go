@@ -28,14 +28,16 @@ type Limits struct {
 }
 
 type Options struct {
-	WorkDir        string
-	BaseCommit     string
-	RunSensors     func(ctx context.Context) ([]brain.SensorVerdict, bool)
-	QueryMetrics   func(ctx context.Context, promql string) (string, error)
-	QueryLogs      func(ctx context.Context, logsql string, limit int) (string, error)
-	PantheonGET    func(ctx context.Context, path string) (string, error)
-	ExecCode       func(ctx context.Context, script string) (string, error)
-	AskAdvisor     func(ctx context.Context, kind, question, evidence string) (string, error)
+	WorkDir      string
+	BaseCommit   string
+	RunSensors   func(ctx context.Context) ([]brain.SensorVerdict, bool)
+	QueryMetrics func(ctx context.Context, promql string) (string, error)
+	QueryLogs    func(ctx context.Context, logsql string, limit int) (string, error)
+	PantheonGET  func(ctx context.Context, path string) (string, error)
+	ExecCode     func(ctx context.Context, script string) (string, error)
+	AskAdvisor   func(ctx context.Context, kind, question, evidence string) (string, error)
+	// AskUser puts a question to the user without stopping. The work goes on with def.
+	AskUser        func(ctx context.Context, question string, options []string, def string) (string, error)
 	PublishPreview func(ctx context.Context, req PreviewRequest) (PreviewResult, error)
 	// ForkAgent spawns a child Agent in the current or another Space and returns its summary and result ID.
 	ForkAgent func(ctx context.Context, spaceID, intent, model string) (string, error)
@@ -223,7 +225,7 @@ func (t *Toolset) tools() []tool {
 			argument{"script", "string", "JavaScript or TypeScript body to execute.", true}))
 	}
 	if t.opts.PublishPreview != nil {
-		tools = append(tools, newTool("preview", "Publish a living static or dynamic Preview behind /preview/{agentID}/ and optionally capture a Chromium screenshot.", t.preview,
+		tools = append(tools, newTool("preview", "Publish the page the user will open, behind /preview/{agentID}/. Use kind static only for plain files that need no server. When your app has its own server or renders templates (Go html/template, Node, Python), start it, then publish kind dynamic with its port. A static preview of a template shows raw template text. A browser opens the page you publish and the page check in run_sensors fails if it is blank or shows template text.", t.preview,
 			argument{"kind", "string", "Preview kind: static or dynamic.", true},
 			argument{"path", "string", "Static preview directory or entry file relative to the work dir. Defaults to the work dir.", false},
 			argument{"files", "array", "Optional static file paths relative to the work dir.", false},
@@ -235,6 +237,12 @@ func (t *Toolset) tools() []tool {
 			argument{"intent", "string", "Concise task intent for the child Agent.", true},
 			argument{"space_id", "string", "Target Space ID. Omit to fork in the current Space.", false},
 			argument{"model", "string", "Optional explicit model override for the child Agent.", false}))
+	}
+	if t.opts.AskUser != nil {
+		tools = append(tools, newTool("ask_user", "Ask the user a preference or an ambiguity question without stopping. Give two to nine short options and the one you will go on with. You continue at once with that default and receive the answer as a steering note if the user answers.", t.askUser,
+			argument{"question", "string", "One short question.", true},
+			argument{"options", "array", "Two to nine short answer options.", true},
+			argument{"default", "string", "The option you continue with until the user answers.", true}))
 	}
 	if t.opts.AskAdvisor != nil {
 		tools = append(tools, newTool("ask_advisor", "Request compact frontier advice when stuck or reviewing. The deterministic arbiter may decline with a reason.", t.askAdvisor,
@@ -249,6 +257,18 @@ func (t *Toolset) tools() []tool {
 			return args.Summary, nil
 		},
 		argument{"summary", "string", "Summary of changes and verification.", true}))
+}
+
+func (t *Toolset) askUser(ctx context.Context, args struct {
+	Question string   `json:"question"`
+	Options  []string `json:"options"`
+	Default  string   `json:"default"`
+}) (string, error) {
+	q, def := strings.TrimSpace(args.Question), strings.TrimSpace(args.Default)
+	if q == "" || len(args.Options) < 2 || len(args.Options) > 9 || def == "" {
+		return "", fmt.Errorf("ask_user needs a question, two to nine options and a default")
+	}
+	return t.opts.AskUser(ctx, q, args.Options, def)
 }
 
 func (t *Toolset) code(ctx context.Context, args struct {

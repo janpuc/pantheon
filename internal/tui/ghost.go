@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
@@ -62,20 +61,6 @@ func (c *ghostLRU) Put(key, suffix string, now time.Time) {
 	if len(c.entries) > ghostLRUMaxEntries {
 		c.entries = c.entries[len(c.entries)-ghostLRUMaxEntries:]
 	}
-}
-
-func nextWordFromSuffix(suffix string) (accepted, rest string) {
-	runes, i := []rune(suffix), 0
-	for i < len(runes) && unicode.IsSpace(runes[i]) {
-		i++
-	}
-	for i < len(runes) && !unicode.IsSpace(runes[i]) {
-		i++
-	}
-	if i == 0 {
-		return "", suffix
-	}
-	return string(runes[:i]), string(runes[i:])
 }
 
 func localGhostMatch(prefix string, history []string, projects []brain.Project) string {
@@ -242,7 +227,7 @@ func composerModeString(mode ComposerMode) string {
 func composerModePromptAndColor(mode ComposerMode, theme Theme) (string, lipgloss.Color) {
 	switch mode {
 	case modeQuestion:
-		return "› ", theme.Warning
+		return "› ", theme.Note
 	case modeCommand:
 		return "› ", theme.Command
 	default:
@@ -380,14 +365,14 @@ func (m Model) activeAtMatches() (start, end int, query string, matches []string
 		return 0, 0, "", nil
 	}
 	if IsBeyondPinnedQuery(query) {
-		return start, end, query, ListBeyondPinnedDir(query, m.pinnedDir, 6)
+		return start, end, query, ListBeyondPinnedDir(query, m.hereDir(), 6)
 	}
-	if m.pinnedDir == "" {
+	if m.hereDir() == "" || m.isSSH {
 		return 0, 0, "", nil
 	}
 	entries := m.localFiles
-	if m.localFilesRoot != m.pinnedDir {
-		entries = ScanWorkspaceFiles(m.pinnedDir, 4000)
+	if m.localFilesRoot != m.hereDir() {
+		entries = ScanWorkspaceFiles(m.hereDir(), 4000)
 	}
 	return start, end, query, RankWorkspaceMatches(entries, query, 6)
 }
@@ -415,7 +400,7 @@ func (m *Model) clearGhost() {
 }
 
 func (m Model) matchesGhostContext(seq int, scope string, mode ComposerMode, prefix string) bool {
-	return m.autocompleteEnabled && seq == m.ghostSeq && m.activeTab == TabStream && !m.streaming &&
+	return m.autocompleteEnabled && seq == m.ghostSeq && !m.streaming &&
 		scope == m.project && mode == m.composerMode && m.composer.Value() == prefix && composerCursorAtEnd(m.composer)
 }
 
@@ -857,7 +842,7 @@ func renderRiskBadge(theme Theme, r *localai.CommandRisk) string {
 		return ""
 	}
 	pill := pick(r.Risk == localai.RiskDestructive, theme.BadgeErr.Render("destructive"),
-		pick(r.Risk == localai.RiskMutating, theme.BadgeWarn.Render("mutating"), theme.MetaText.Render("read-only")))
+		pick(r.Risk == localai.RiskMutating, theme.BadgeNote.Render("mutating"), theme.MetaText.Render("read-only")))
 	gloss := strings.TrimSpace(r.Gloss)
 	return pill + pick(gloss != "", "  "+theme.MetaText.Render(gloss), "")
 }

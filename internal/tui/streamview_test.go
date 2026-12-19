@@ -6,9 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/x/ansi"
-	"github.com/janpuc/pantheon/internal/engine"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +13,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/janpuc/pantheon/internal/engine"
 )
 
 func TestStreamChatSSEClient(t *testing.T) {
@@ -211,8 +212,8 @@ func TestStreamSlashAutocompleteKeepsComposerVisible(t *testing.T) {
 	if !strings.Contains(v, "/model") && !strings.Contains(v, "/in") {
 		t.Fatalf("expected slash command autocomplete suggestions in View(), got:\n%s", v)
 	}
-	if !strings.Contains(v, "global") || !strings.Contains(v, "gemini-4-neon") {
-		t.Fatalf("expected the scope and the model to remain visible, got:\n%s", v)
+	if !strings.Contains(v, "gemini-4-neon") {
+		t.Fatalf("expected the model to remain visible, got:\n%s", v)
 	}
 }
 
@@ -418,7 +419,7 @@ func TestBangHistoryPasteAndEnterRoutingNeverCallsLLM(t *testing.T) {
 	m.width = 100
 	m.height = 30
 	m.ready = true
-	m.pinnedDir = t.TempDir()
+	m.herePath = t.TempDir()
 	m.history = []string{"normal prompt", "!echo FROM_HISTORY"}
 
 	// 1. Pressing Up onto a "!..." history entry enters modeCommand with stripped command text.
@@ -486,7 +487,7 @@ func TestStreamMicroCraftHeaderQuietMetaSlashNavAndOSC52(t *testing.T) {
 	if len(strings.Split(v, "\n")) != 30 {
 		t.Fatalf("expected exact height 30 during slash nav")
 	}
-	matches := MatchingSlashCommands("/")
+	matches := m.matchingSlashCommands("/")
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
 	m = updated.(Model)
 	if m.composer.Value() != matches[1].Cmd+" " {

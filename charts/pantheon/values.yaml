@@ -23,7 +23,6 @@ rbac:
 service:
   type: ClusterIP
   port: 8080
-  restatePort: 9080
 
 ssh:
   enabled: false
@@ -47,32 +46,13 @@ persistence:
   storageClass: ""
   size: 2Gi
 
-restate:
-  enabled: true
-  externalIngressUrl: ""
-  externalAdminUrl: ""
-  image:
-    repository: docker.io/restatedev/restate
-    tag: "1.8.1"
-    pullPolicy: IfNotPresent
-  persistence:
-    enabled: false
-    storageClass: ""
-    size: 1Gi
-  resources:
-    requests:
-      cpu: 25m
-      memory: 128Mi
-    limits:
-      memory: 512Mi
-
 worker:
   mode: auto
   budget: {} # Per-field defaults for bundle runs. See docs/configuration.md.
   agentBudget: {} # Agent-only overrides.
   maxInputTokens: 0 # Use 40 times the output token budget by default.
   driver: k8s-job # k8s-job | agent-sandbox | local
-  image: ghcr.io/janpuc/pantheon-worker:v2.5.1
+  image: ghcr.io/janpuc/pantheon-worker:v2.6.0
   toolCachePvc: ""
   toolCache:
     enabled: false
@@ -206,6 +186,11 @@ providers: {}
 # Declarative model catalog (optional). Adapter, costTier, and quota pool are inferred
 # from model prefixes (sub/claude/*, sub/codex/*, sub/agy/*, sub/google-ai-ultra/*, local/*)
 # when omitted. Set tier to "frontier", "workhorse", "fast", or "micro".
+# The code knows no model names. Everything specific to a model comes from here:
+#   family: used to keep a reviewer from the same family as the author
+#   omitTemperature, anthropicWire, chatML: wire quirks, all false when omitted
+#   pricing: { inputPerMTok, cachedPerMTok, outputPerMTok } in USD, list price for savings
+# A model with no pricing counts as unpriced, and one with no family has none.
 models: []
 
 roles:

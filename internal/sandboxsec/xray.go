@@ -532,15 +532,6 @@ func NewTetragonIngestor(store *brain.Store, cfg TetragonIngestorConfig) *Tetrag
 	}
 }
 
-// NewTetragonIngestorFromEnv creates a TetragonIngestor configured via PANTHEON_TETRAGON_LOG
-// and PANTHEON_TETRAGON_ENDPOINT environment variables.
-func NewTetragonIngestorFromEnv(store *brain.Store) *TetragonIngestor {
-	return NewTetragonIngestor(store, TetragonIngestorConfig{
-		LogPath:  os.Getenv(EnvTetragonLog),
-		Endpoint: os.Getenv(EnvTetragonEndpoint),
-	})
-}
-
 // Start launches the ingestor background goroutine(s) bound to ctx.
 // Calling Start when neither LogPath nor Endpoint is set is a safe no-op.
 func (t *TetragonIngestor) Start(ctx context.Context) error {

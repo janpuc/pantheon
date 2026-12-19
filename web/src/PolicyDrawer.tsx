@@ -166,7 +166,7 @@ export default function PolicyDrawer({
               <span className="font-medium text-[var(--ink-primary)]">Use spare quota</span>
               <Switch checked={harvestEnabled} disabled={harvestBusy} onChange={(c) => void handleToggleHarvest(c)} label={harvestEnabled ? "enabled" : "off"} />
             </div>
-            <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">Before a subscription quota resets, spend what is left on memory upkeep. Chat quota is never touched.</p>
+            <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">Before a subscription quota resets, spend what is left on note upkeep. Chat quota is never touched.</p>
             <Button variant="secondary" size="sm" loading={harvestBusy} onClick={() => void handleRunHarvestCheck()}>Check now</Button>
           </div>
         </>

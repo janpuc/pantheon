@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -150,122 +149,6 @@ func (m Model) cmdFetchWhereWeAre(spaceID string) tea.Cmd {
 	})
 }
 
-func (m Model) cmdStartCook(in CookRequest) tea.Cmd {
-	client := m.client
-	return withTimeoutCmd(5*time.Minute, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return flowResultMsg{kind: flowKindCook, err: fmt.Errorf("not connected to Pantheon")}
-		}
-		reveal, err := client.StartCook(ctx, in)
-		return flowResultMsg{kind: flowKindCook, reveal: reveal, err: err}
-	})
-}
-
-func (m Model) cmdMakeSpaceLive(spaceID string, in MakeLiveRequest) tea.Cmd {
-	client := m.client
-	return withTimeoutCmd(7*time.Minute, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return flowResultMsg{kind: flowKindLive, err: fmt.Errorf("not connected to Pantheon")}
-		}
-		live, err := client.MakeSpaceLive(ctx, spaceID, in)
-		return flowResultMsg{kind: flowKindLive, live: live, err: err}
-	})
-}
-
-func (m Model) cmdAddRule(spaceID, title, pattern string) tea.Cmd {
-	client := m.client
-	return withTimeoutCmd(30*time.Second, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return flowResultMsg{kind: flowKindRule, err: fmt.Errorf("not connected to Pantheon")}
-		}
-		rule, err := client.CreateRule(ctx, RuleRequest{SpaceID: spaceID, Title: title, Kind: brain.CheckedRuleRegexForbid, Spec: map[string]any{"pattern": pattern}})
-		if err != nil {
-			return flowResultMsg{kind: flowKindRule, err: err}
-		}
-		return flowResultMsg{kind: flowKindRule, note: "Rule added: " + rule.Title}
-	})
-}
-
-func (m Model) cmdManageRules(spaceID, target string, enabled *bool) tea.Cmd {
-	client := m.client
-	return withTimeoutCmd(30*time.Second, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return flowResultMsg{kind: flowKindRules, err: fmt.Errorf("not connected to Pantheon")}
-		}
-		rules, err := client.ListRules(ctx, spaceID)
-		if err != nil {
-			return flowResultMsg{kind: flowKindRules, err: err}
-		}
-		if enabled == nil {
-			return flowResultMsg{kind: flowKindRules, rules: rules}
-		}
-		ref := resolveRuleRef(rules, target)
-		if ref == "" {
-			return flowResultMsg{kind: flowKindRules, err: fmt.Errorf("Rule not found: %s", target)}
-		}
-		if _, err := client.SetRuleEnabled(ctx, ref, *enabled); err != nil {
-			return flowResultMsg{kind: flowKindRules, err: err}
-		}
-		rules, err = client.ListRules(ctx, spaceID)
-		if err != nil {
-			return flowResultMsg{kind: flowKindRules, err: err}
-		}
-		return flowResultMsg{kind: flowKindRules, rules: rules, note: pick(*enabled, "Rule enabled", "Rule disabled")}
-	})
-}
-
-func resolveRuleRef(rules []brain.CheckedRule, target string) string {
-	target = strings.TrimSpace(target)
-	if target == "" {
-		return ""
-	}
-	if n, err := strconv.Atoi(target); err == nil && n >= 1 && n <= len(rules) {
-		return rules[n-1].ID
-	}
-	for _, rule := range rules {
-		if strings.EqualFold(rule.ID, target) || strings.EqualFold(strings.TrimSpace(rule.Title), target) {
-			return rule.ID
-		}
-	}
-	return ""
-}
-
-func (m Model) cmdAddWatcher(spaceID string, in WatcherRequest) tea.Cmd {
-	client := m.client
-	return withTimeoutCmd(30*time.Second, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return flowResultMsg{kind: flowKindWatch, err: fmt.Errorf("not connected to Pantheon")}
-		}
-		watcher, err := client.CreateWatcher(ctx, in)
-		if err != nil {
-			return flowResultMsg{kind: flowKindWatch, err: err}
-		}
-		return flowResultMsg{kind: flowKindWatch, note: "Watcher added: " + watcher.Kind}
-	})
-}
-
-func (m Model) cmdFetchLatestReveal(spaceID string) tea.Cmd {
-	client := m.client
-	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return flowResultMsg{kind: flowKindReveal, err: fmt.Errorf("not connected to Pantheon")}
-		}
-		reveal, err := client.LatestReveal(ctx, spaceID)
-		return flowResultMsg{kind: flowKindReveal, reveal: reveal, err: err}
-	})
-}
-
-func (m Model) cmdFetchAgentsV2(spaceID string) tea.Cmd {
-	if !m.v2Available() {
-		return nil
-	}
-	client := m.client
-	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
-		agents, err := client.ListAgents(ctx, spaceID, 200)
-		return v2AgentsMsg{agents: agents, err: err}
-	})
-}
-
 func (m Model) cmdFetchAgentDetail(ref, spaceID string) tea.Cmd {
 	if !m.v2Available() || strings.TrimSpace(ref) == "" {
 		return nil
@@ -274,133 +157,6 @@ func (m Model) cmdFetchAgentDetail(ref, spaceID string) tea.Cmd {
 	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
 		detail, err := client.GetAgent(ctx, ref, spaceID)
 		return v2AgentDetailMsg{ref: ref, detail: detail, err: err}
-	})
-}
-
-func (m Model) cmdSteerAgent(id, message string) tea.Cmd {
-	id, message = strings.TrimSpace(id), strings.TrimSpace(message)
-	client := m.client
-	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return v2SteerMsg{id: id, message: message}
-		}
-		return v2SteerMsg{id: id, message: message, err: client.SteerAgent(ctx, id, message)}
-	})
-}
-
-func (m Model) cmdAnswerBlocked(id, text string) tea.Cmd {
-	id, text = strings.TrimSpace(id), strings.TrimSpace(text)
-	client := m.client
-	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return v2AnswerMsg{id: id, text: text}
-		}
-		return v2AnswerMsg{id: id, text: text, err: client.AnswerBlocked(ctx, id, text)}
-	})
-}
-
-func (m Model) cmdStartSketch(prompt string) tea.Cmd {
-	prompt = strings.TrimSpace(prompt)
-	client := m.client
-	return withTimeoutCmd(2*time.Minute, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return playResultMsg{kind: playKindSketch, err: fmt.Errorf("not connected to Pantheon")}
-		}
-		sk, err := client.StartSketch(ctx, SketchInput{Prompt: prompt})
-		return playResultMsg{kind: playKindSketch, sketch: sk, err: err}
-	})
-}
-
-func (m Model) cmdPromoteSketch(sketchID, spaceName string) tea.Cmd {
-	sketchID, spaceName = strings.TrimSpace(sketchID), strings.TrimSpace(spaceName)
-	client := m.client
-	return withTimeoutCmd(2*time.Minute, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return playResultMsg{kind: playKindPromote, err: fmt.Errorf("not connected to Pantheon")}
-		}
-		id := sketchID
-		if id == "" {
-			sketches, err := client.ListSketches(ctx)
-			if err != nil {
-				return playResultMsg{kind: playKindPromote, err: err}
-			}
-			for _, sk := range sketches {
-				if strings.EqualFold(strings.TrimSpace(sk.Status), "active") {
-					id = sk.ID
-					break
-				}
-			}
-			if id == "" && len(sketches) > 0 {
-				id = sketches[0].ID
-			}
-		}
-		if id == "" {
-			return playResultMsg{kind: playKindPromote, err: fmt.Errorf("no Sketch to promote. Start one with /sketch <idea>.")}
-		}
-		in := PromoteSketchInput{}
-		if spaceName != "" {
-			in.Name = spaceName
-			in.SpaceID = sanitizeSpaceSlug(spaceName)
-		}
-		sk, err := client.PromoteSketch(ctx, id, in)
-		return playResultMsg{kind: playKindPromote, sketch: sk, err: err}
-	})
-}
-
-func (m Model) cmdStartArena(prompt string) tea.Cmd {
-	prompt = strings.TrimSpace(prompt)
-	spaceID := strings.TrimSpace(m.project)
-	client := m.client
-	return withTimeoutCmd(3*time.Minute, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return playResultMsg{kind: playKindArena, err: fmt.Errorf("not connected to Pantheon")}
-		}
-		space := spaceID
-		if space == "" {
-			space = "play"
-			_, _ = client.CreateProject(ctx, brain.Project{ID: space, Name: "Play", Stage: brain.StageBuilding, DefaultBranch: "main"})
-		}
-		arena, err := client.StartArena(ctx, ArenaInput{SpaceID: space, Prompt: prompt})
-		return playResultMsg{kind: playKindArena, arena: arena, err: err}
-	})
-}
-
-func (m Model) cmdPickArena(arenaID, winner string) tea.Cmd {
-	arenaID, winner = strings.TrimSpace(arenaID), strings.TrimSpace(winner)
-	client := m.client
-	return withTimeoutCmd(2*time.Minute, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return playResultMsg{kind: playKindPick, err: fmt.Errorf("not connected to Pantheon")}
-		}
-		arena, err := client.PickArena(ctx, arenaID, ArenaPickInput{WinnerAgentID: winner})
-		return playResultMsg{kind: playKindPick, arena: arena, err: err}
-	})
-}
-
-func (m Model) cmdRemixArena(arenaID, instruction string) tea.Cmd {
-	arenaID, instruction = strings.TrimSpace(arenaID), strings.TrimSpace(instruction)
-	client := m.client
-	return withTimeoutCmd(2*time.Minute, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return playResultMsg{kind: playKindRemix, err: fmt.Errorf("not connected to Pantheon")}
-		}
-		arena, err := client.PickArena(ctx, arenaID, ArenaPickInput{RemixPrompt: instruction})
-		return playResultMsg{kind: playKindRemix, arena: arena, err: err}
-	})
-}
-
-func (m Model) cmdGuardOverride(item brain.BlockedItem, reason string) tea.Cmd {
-	client := m.client
-	in := GuardOverrideInput{
-		SpaceID: item.SpaceID, AgentID: item.AgentID, BlockedID: item.ID,
-		Command: item.Command, Rule: item.Rule, Reason: strings.TrimSpace(reason),
-	}
-	return withTimeoutCmd(20*time.Second, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return playResultMsg{kind: playKindOverride, blockedID: item.ID, err: fmt.Errorf("not connected to Pantheon")}
-		}
-		_, err := client.GuardOverride(ctx, in)
-		return playResultMsg{kind: playKindOverride, blockedID: item.ID, err: err}
 	})
 }
 
@@ -496,18 +252,6 @@ func isAgentActiveStatus(status string) bool {
 		return true
 	}
 	return false
-}
-
-func agentStatusBadge(theme Theme, status string) string {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "running", "queued", "waiting", "pending", "claimed", "active":
-		return theme.BadgeInfo.Render("● " + defaultIfEmpty(strings.TrimSpace(status), "running"))
-	case "succeeded", "done", "completed", "ready":
-		return theme.BadgeOK.Render("● " + defaultIfEmpty(strings.TrimSpace(status), "done"))
-	case "failed", "cancelled", "error", "timed_out":
-		return theme.BadgeErr.Render("● " + defaultIfEmpty(strings.TrimSpace(status), "failed"))
-	}
-	return theme.MetaText.Render(pick(status != "", "● "+status, "● idle"))
 }
 
 func (m Model) agentByRef(ref string) *V2Agent {
@@ -615,10 +359,6 @@ func (m *Model) upsertV2Agent(ag V2Agent) {
 		ag.Name = agentDisplayName(ag)
 	}
 	m.agents = append(m.agents, ag)
-}
-
-func (m *Model) removeV2Agent(id string) {
-	m.agents = slices.DeleteFunc(m.agents, func(ag V2Agent) bool { return ag.ID == id })
 }
 
 func previewKey(p brain.Preview) string {
@@ -784,18 +524,30 @@ func (m Model) agentHasPreview(ag V2Agent) bool {
 	return strings.TrimSpace(ag.PreviewURL) != ""
 }
 
+// blockedItems lists what truly waits for the user. A Question never does, it has its own line.
+func (m Model) blockedItems() []brain.BlockedItem {
+	var out []brain.BlockedItem
+	for _, b := range m.blocked {
+		if !b.IsQuestion() {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
 func (m Model) focusedBlockedItem() *brain.BlockedItem {
-	if len(m.blocked) == 0 {
+	blocked := m.blockedItems()
+	if len(blocked) == 0 {
 		return nil
 	}
 	if m.focusedAgentID != "" {
-		for i := range m.blocked {
-			if strings.EqualFold(m.blocked[i].AgentID, m.focusedAgentID) {
-				return &m.blocked[i]
+		for i := range blocked {
+			if strings.EqualFold(blocked[i].AgentID, m.focusedAgentID) {
+				return &blocked[i]
 			}
 		}
 	}
-	return &m.blocked[0]
+	return &blocked[0]
 }
 
 func (m *Model) removeV2Blocked(id string) {
@@ -1304,13 +1056,13 @@ func (m Model) blockedBannerLines(width int) []string {
 	if resume == "" {
 		resume = "Waiting for your answer"
 	}
-	hint := "/answer <text>"
+	hint := "say your answer"
 	irreversible := strings.EqualFold(strings.TrimSpace(item.Kind), "irreversible")
 	if irreversible {
-		hint = "/answer <reason>"
+		hint = "say yes and why, or no"
 	}
-	line1 := " " + m.theme.BadgeWarn.Render("◆ Blocked") + "  " + m.theme.AsstLabel.Render(clipText(singleLine(title, 120), max(12, width-30)))
-	if extra := len(m.blocked) - 1; extra > 0 {
+	line1 := " " + m.theme.AmberPill.Render("◆ Blocked") + "  " + m.theme.AsstLabel.Render(clipText(singleLine(title, 120), max(12, width-30)))
+	if extra := len(m.blockedItems()) - 1; extra > 0 {
 		line1 += m.theme.MetaText.Render(fmt.Sprintf("  +%d more", extra))
 	}
 	lines := []string{clampPaneLine(line1, width)}
@@ -1460,37 +1212,48 @@ func (m Model) renderMorningRevealCard(width int) string {
 	return strings.Join(lines, "\n")
 }
 
+// whereWeAreLines is the return card shown on /in until the first keystroke: the Space and its
+// stage, what was last said here, and the latest work. Quiet and at most four rows.
 func (m Model) whereWeAreLines(width int) []string {
 	card := m.whereWeAre
-	if card == nil {
+	if card == nil || m.project == "" {
 		return nil
 	}
-	stage := strings.TrimSpace(string(card.Stage))
-	if stage == "" {
-		stage = "idea"
+	theme := m.theme
+	_, h := m.dims()
+	head := " " + theme.AsstLabel.Render(m.project) + theme.MetaText.Render(" · "+defaultIfEmpty(strings.TrimSpace(string(card.Stage)), "idea"))
+	if n := len(card.ActiveAgents); n > 0 {
+		head += theme.MetaText.Render(" · ") + theme.CyanPill.Render(fmt.Sprintf("%d working", n))
 	}
-	last := strings.TrimSpace(card.LastLanded)
-	if last == "" {
-		last = "none yet"
+	lines := []string{clampPaneLine(head, width)}
+	if said := strings.TrimSpace(card.LastSaid); said != "" && h >= 20 {
+		ago := ""
+		if card.LastSaidAt != nil {
+			ago = "  " + formatAgo(*card.LastSaidAt, m.now())
+		}
+		lines = append(lines, clampPaneLine("   "+theme.MetaText.Render("You said ")+theme.TextStyle.Render(clipText(singleLine(said, 160), max(12, width-20-len(ago))))+theme.MetaText.Render(ago), width))
 	}
-	head := " " + m.theme.BadgeInfo.Render("Where we are") + "  " + m.theme.AsstLabel.Render(stage) + "  "
-	avail := max(10, width-ansi.StringWidth(ansi.Strip(head))-2)
-	line1 := head + m.theme.MetaText.Render(clipText(singleLine("Last landed  "+last, 160), avail))
-	active := "none"
-	if len(card.ActiveAgents) > 0 {
-		active = strings.Join(card.ActiveAgents, ", ")
+	limit := pick(h >= 24, 2, 1)
+	for i, ch := range card.Recent {
+		if i >= limit {
+			break
+		}
+		glyph, word := theme.TextStyle.Render("✓"), "landed"
+		switch ch.Status {
+		case brain.ForgeStatusLanded:
+		case brain.ForgeStatusFailed:
+			glyph, word = theme.BadgeErr.Render("×"), "failed"
+		case brain.ForgeStatusReady:
+			glyph, word = theme.AmberPill.Render("◆"), "ready to land"
+		case brain.ForgeStatusForging:
+			glyph, word = theme.CyanPill.Render("○"), "working"
+		default:
+			glyph, word = theme.MetaText.Render("·"), strings.ToLower(string(ch.Status))
+		}
+		left := "   " + glyph + " " + theme.MetaText.Render(brain.ForgeDisplayID(ch.Number)+" ") + theme.TextStyle.Render(clipText(ch.Title, max(12, width-34)))
+		lines = append(lines, rowWithRight(left, theme.MetaText.Render(word+"  "+formatAgo(ch.UpdatedAt, m.now()))+" ", width))
 	}
-	next := "Type to continue"
-	switch {
-	case card.OpenBlocked > 0:
-		next = fmt.Sprintf("Answer %d Blocked", card.OpenBlocked)
-	case len(card.ActiveAgents) > 0:
-		next = "Watch active Agents"
-	case strings.TrimSpace(card.LatestPreview) != "":
-		next = "Open latest Preview"
-	}
-	line2 := "   " + m.theme.MetaText.Render("Active  "+clipText(singleLine(active, 80), max(10, width/3))) + "  " + m.theme.BadgeInfo.Render("Next  "+next)
-	return []string{clampPaneLine(line1, width), clampPaneLine(line2, width)}
+	return lines
 }
 
 func (m Model) renderWhereWeAre(width int) string {
@@ -1532,7 +1295,7 @@ func previewStatusBadge(theme Theme, status string) string {
 	case "ready", "live", "active":
 		return theme.BadgeOK.Render("● " + s)
 	case "expired", "deleted", "abandoned":
-		return theme.BadgeWarn.Render("● " + s)
+		return theme.BadgeNote.Render("● " + s)
 	case "failed", "error":
 		return theme.BadgeErr.Render("● " + s)
 	}
@@ -1672,6 +1435,9 @@ func (m Model) renderStreamExtras(width int) string {
 	if previews := m.renderStreamPreviews(width); previews != "" {
 		sections = append(sections, previews)
 	}
+	if qs := m.orphanQuestionLines(width); len(qs) > 0 {
+		sections = append(sections, strings.Join(qs, "\n"))
+	}
 	return strings.Join(sections, "\n\n")
 }
 
@@ -1695,255 +1461,6 @@ func (m Model) renderStreamPreviews(width int) string {
 	}
 	if len(lines) == 0 {
 		return ""
-	}
-	return strings.Join(lines, "\n")
-}
-
-func (m Model) focusedAgentEvents() []V2Event {
-	var events []V2Event
-	seen := map[int64]bool{}
-	if m.focusedAgentDetail != nil {
-		for _, oe := range m.focusedAgentDetail.Events {
-			ev := V2Event{Seq: oe.Seq, ID: oe.ID, Kind: oe.Kind, Event: oe.Kind, SpaceID: oe.SpaceID, AgentID: oe.AgentID, Data: oe.Data}
-			populateV2Event(&ev)
-			if ev.Seq > 0 {
-				seen[ev.Seq] = true
-			}
-			events = append(events, ev)
-		}
-	}
-	for _, ev := range m.focusedEvents {
-		if ev.Seq > 0 && seen[ev.Seq] {
-			continue
-		}
-		events = append(events, ev)
-	}
-	slices.SortStableFunc(events, func(a, b V2Event) int {
-		if a.Seq == b.Seq {
-			return 0
-		}
-		if a.Seq < b.Seq {
-			return -1
-		}
-		return 1
-	})
-	return events
-}
-
-func summarizeV2EventForStream(ev V2Event) string {
-	fields := v2EventFields(ev)
-	switch ev.Kind {
-	case brain.EventAgentStarted:
-		name := firstNonEmptyString(decodeStringField(fields, "name"), "Agent")
-		rest := firstNonEmptyString(decodeStringField(fields, "intent"), decodeStringField(fields, "purpose"))
-		return strings.TrimSpace("Started " + name + pick(rest != "", "  "+rest, ""))
-	case brain.EventAgentStep:
-		return "Step  " + stepSummaryFromEvent(ev, fields)
-	case brain.EventAgentWaiting:
-		return "Waiting  " + firstNonEmptyString(decodeStringField(fields, "wait_reason"), decodeStringField(fields, "reason"), stepSummaryFromEvent(ev, fields))
-	case brain.EventAgentStalled:
-		return "Stalled  " + firstNonEmptyString(decodeStringField(fields, "reason"), stepSummaryFromEvent(ev, fields))
-	case brain.EventAgentSteered:
-		msg := firstNonEmptyString(decodeStringField(fields, "message"), decodeStringField(fields, "steer"))
-		return strings.TrimSpace("Steered  " + msg)
-	case brain.EventAgentFinished:
-		return "Finished  " + firstNonEmptyString(decodeStringField(fields, "status"), "done")
-	case brain.EventPreviewReady, brain.EventPreviewUpdated, brain.EventPreviewExpired:
-		url := decodeStringField(fields, "url")
-		status := firstNonEmptyString(decodeStringField(fields, "status"), strings.TrimPrefix(ev.Kind, "preview."))
-		return strings.TrimSpace("Preview  " + status + pick(url != "", "  "+url, ""))
-	case brain.EventBlockedOpened:
-		return "Blocked  " + firstNonEmptyString(decodeStringField(fields, "title"), "Needs your answer")
-	case brain.EventBlockedClosed:
-		return "Unblocked  " + firstNonEmptyString(decodeStringField(fields, "title"), "Answered")
-	case brain.EventResultLanded:
-		return "Result  landed"
-	case brain.EventResultUndone:
-		return "Result  undone"
-	case brain.EventResultReady, brain.EventResultPublished, brain.EventResultDeployed:
-		return "Result  " + strings.TrimPrefix(ev.Kind, "result.")
-	case brain.EventSpaceCreated, brain.EventSpaceUpdated, brain.EventSpaceStage, brain.EventSpaceHealth:
-		return "Space  " + strings.TrimPrefix(ev.Kind, "space.")
-	}
-	return ev.Kind
-}
-
-func (m Model) focusedAgentHeader(width int) string {
-	ag := m.focusedAgent
-	if ag == nil {
-		if found := m.agentByRef(m.focusedAgentID); found != nil {
-			ag = found
-		}
-	}
-	name := m.focusedAgentName
-	modelName, status, intent := "", "", ""
-	summary := ""
-	if ag != nil {
-		if name == "" {
-			name = agentDisplayName(*ag)
-		}
-		modelName = shortName(ag.Model)
-		status = ag.Status
-		intent = ag.Intent
-		summary = ag.LatestStepSummary
-	}
-	if m.focusedAgentDetail != nil {
-		da := m.focusedAgentDetail.Agent
-		if name == "" {
-			name = agentDisplayName(da)
-		}
-		if modelName == "" {
-			modelName = shortName(da.Model)
-		}
-		if status == "" {
-			status = da.Status
-		}
-		if intent == "" {
-			intent = da.Intent
-		}
-		if summary == "" {
-			summary = da.LatestStepSummary
-		}
-	}
-	if name == "" {
-		name = "Agent"
-	}
-	parts := []string{" " + m.theme.BadgeInfo.Render("Agent") + " " + m.theme.AsstLabel.Render(clipText(name, 24))}
-	if modelName != "" {
-		parts = append(parts, m.theme.MetaText.Render(clipText(modelName, 20)))
-	}
-	if status != "" {
-		parts = append(parts, agentStatusBadge(m.theme, status))
-	}
-	line := strings.Join(parts, "  ")
-	if width > 0 {
-		line = clampPaneLine(line, width)
-	}
-	return line
-}
-
-func (m Model) focusedTraceLines(width int) []string {
-	var lines []string
-	head := " " + m.theme.BadgeWarn.Render("Trace") + "  " + m.theme.MetaText.Render("raw glass-floor steps and events")
-	lines = append(lines, clampPaneLine(head, width))
-	events := m.focusedAgentEvents()
-	for _, ev := range events {
-		seq := ""
-		if ev.Seq > 0 {
-			seq = fmt.Sprintf("#%d ", ev.Seq)
-		}
-		data := singleLine(string(ev.Data), max(20, width-24))
-		line := fmt.Sprintf("   %s%s  %s", seq, m.theme.AsstLabel.Render(ev.Kind), m.theme.MetaText.Render(data))
-		lines = append(lines, clampPaneLine(line, width))
-	}
-	if m.focusedAgentDetail != nil {
-		for _, st := range m.focusedAgentDetail.Steps {
-			summary := firstNonEmptyString(st.Summary, st.Detail, st.StepName, st.Phase)
-			line := fmt.Sprintf("   step %d  %s  %s  %s", st.Seq, defaultIfEmpty(st.Phase, st.StepName), defaultIfEmpty(st.Status, "done"), summary)
-			lines = append(lines, clampPaneLine(" "+m.theme.MetaText.Render(line), width))
-		}
-	}
-	if len(lines) == 1 {
-		lines = append(lines, " "+m.theme.MetaText.Render("No trace events yet."))
-	}
-	return lines
-}
-
-func (m Model) focusedAgentDocument(width int) string {
-	var lines []string
-	lines = append(lines, m.focusedAgentHeader(width))
-	if ag := m.focusedAgent; ag != nil {
-		if intent := strings.TrimSpace(ag.Intent); intent != "" {
-			for _, wl := range wrapPlainLines(intent, max(20, width-6)) {
-				lines = append(lines, "   "+m.theme.TextStyle.Render(wl))
-			}
-		}
-		if summary := strings.TrimSpace(ag.LatestStepSummary); summary != "" {
-			lines = append(lines, "   "+m.theme.MetaText.Render("Now  "+clipText(singleLine(summary, 120), max(20, width-12))))
-		}
-	}
-	if m.focusedTraceOpen {
-		lines = append(lines, "")
-		lines = append(lines, m.focusedTraceLines(width)...)
-		return strings.Join(lines, "\n")
-	}
-	detail := m.focusedAgentDetail
-	if detail != nil && len(detail.Steps) > 0 {
-		lines = append(lines, "")
-		lines = append(lines, " "+m.theme.BadgeInfo.Render("Steps"))
-		steps := slices.Clone(detail.Steps)
-		slices.SortStableFunc(steps, func(a, b brain.RunStep) int { return a.Seq - b.Seq })
-		for _, st := range steps {
-			glyph := m.theme.BadgeOK.Render("✓")
-			switch strings.ToLower(strings.TrimSpace(st.Status)) {
-			case "failed", "error":
-				glyph = m.theme.BadgeErr.Render("✕")
-			case "running", "", "pending":
-				glyph = m.theme.BadgeInfo.Render("»")
-			}
-			label := firstNonEmptyString(st.StepName, st.Phase, "step")
-			summary := firstNonEmptyString(st.Summary, st.Detail, st.StdoutTail)
-			meta := appendNonEmpty(nil, defaultIfEmpty(st.Status, ""), formatDurationMs(st.ElapsedMs))
-			line := fmt.Sprintf("   %s %s", glyph, defaultIfEmpty(label, "step"))
-			if len(meta) > 0 {
-				line += "  " + m.theme.MetaText.Render(strings.Join(meta, "  "))
-			}
-			if summary != "" {
-				line += "  " + m.theme.MetaText.Render(clipText(singleLine(summary, 120), max(16, width-34)))
-			}
-			lines = append(lines, clampPaneLine(line, width))
-		}
-	}
-	events := m.focusedAgentEvents()
-	if len(events) > 0 {
-		lines = append(lines, "")
-		lines = append(lines, " "+m.theme.BadgeInfo.Render("Narration"))
-		for _, ev := range events {
-			switch ev.Kind {
-			case brain.EventAgentStarted, brain.EventAgentFinished:
-				continue
-			}
-			summary := summarizeV2EventForStream(ev)
-			if strings.TrimSpace(summary) == "" {
-				continue
-			}
-			lines = append(lines, clampPaneLine("   "+m.theme.MetaText.Render(clipText(singleLine(summary, 200), max(20, width-4))), width))
-		}
-	}
-	previews := m.focusedAgentPreviews()
-	if len(previews) > 0 {
-		lines = append(lines, "")
-		for _, p := range previews {
-			display := defaultIfEmpty(strings.TrimSpace(p.URL), pick(p.AgentID != "", "/preview/"+p.AgentID+"/", ""))
-			if display == "" {
-				continue
-			}
-			resolved := resolvePreviewURL(m.baseURL(), display)
-			left := " " + m.theme.BadgeInfo.Render("Preview") + "  " + previewStatusBadge(m.theme, p.Status) + "  "
-			avail := max(12, width-ansi.StringWidth(ansi.Strip(left))-2)
-			lines = append(lines, clampPaneLine(left+FormatOSC8Link(resolved, clipText(display, avail)), width))
-			if artID := strings.TrimSpace(firstNonEmptyString(p.ArtifactID, m.focusedScreenshotArtifactID())); artID != "" {
-				art := brain.Artifact{ID: strings.TrimPrefix(artID, "artifact://"), Filename: "preview.png", MimeType: "image/png"}
-				if img := renderAttachmentImages(m.theme, []brain.Artifact{art}, max(30, width-2), m.inlineImagesEnabled, m.kittyCache); img != "" {
-					lines = append(lines, indentBlock(img, "   "))
-				}
-			}
-		}
-	}
-	if detail != nil && detail.Result != nil {
-		r := detail.Result
-		lines = append(lines, "")
-		summary := firstNonEmptyString(r.Status, "done")
-		if !r.StartedAt.IsZero() && !r.FinishedAt.IsZero() {
-			summary = strings.TrimSpace(summary + "  " + formatLiveTimer(r.FinishedAt.Sub(r.StartedAt)))
-		}
-		lines = append(lines, clampPaneLine(" "+m.theme.BadgeInfo.Render("Result")+"  "+m.theme.AsstLabel.Render(summary), width))
-	} else if ag := m.focusedAgent; ag != nil && ag.Status != "" && !isAgentActiveStatus(ag.Status) {
-		lines = append(lines, "")
-		lines = append(lines, clampPaneLine(" "+m.theme.BadgeInfo.Render("Result")+"  "+agentStatusBadge(m.theme, ag.Status), width))
-	}
-	if len(lines) <= 2 {
-		lines = append(lines, " "+m.theme.MetaText.Render("Waiting for the Agent to report steps."))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -2048,13 +1565,6 @@ func (m Model) agentHistoryItems() []PaletteItem {
 	return items
 }
 
-func (m Model) openAgentHistory() (tea.Model, tea.Cmd) {
-	m.closeAllOverlays()
-	m.palette = PaletteState{Open: true, Scope: pickerScopeAll, History: true}
-	m.refreshPaletteItems()
-	return m, m.cmdFetchAgentsV2(m.project)
-}
-
 func (m Model) diveAgent(ag V2Agent) (tea.Model, tea.Cmd) {
 	if strings.TrimSpace(ag.Name) == "" {
 		ag.Name = agentDisplayName(ag)
@@ -2066,13 +1576,17 @@ func (m Model) diveAgent(ag V2Agent) (tea.Model, tea.Cmd) {
 	if ag.ID == "" {
 		ag.ID = id
 	}
+	if m.focusedAgentID != "" && !strings.EqualFold(m.focusedAgentID, id) && !m.agentRestoring {
+		m.agentStack = append(m.agentStack, agentFrame{id: m.focusedAgentID, yoff: m.viewport.YOffset})
+	}
+	m.agentRestoring = false
+	m.agentSeen, m.agentHelperIdx, m.agentFresh = 0, 0, true
 	m.focusedAgentID = id
 	m.focusedAgentName = agentDisplayName(ag)
 	copy := ag
 	m.focusedAgent = &copy
 	m.focusedAgentDetail = nil
 	m.focusedEvents = nil
-	m.focusedTraceOpen = false
 	if existing := m.agentByRef(id); existing == nil {
 		m.agents = append(m.agents, ag)
 	}
@@ -2083,16 +1597,28 @@ func (m Model) diveAgent(ag V2Agent) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) clearAgentFocus() {
+	m.agentStack = nil
 	m.focusedAgentID, m.focusedAgentName = "", ""
 	m.focusedAgent, m.focusedAgentDetail = nil, nil
 	m.focusedEvents = nil
-	m.focusedTraceOpen = false
 	m.autoScroll = true
 }
 
+// stepOutAgent goes back one level: out of a nested helper to the agent that started it at
+// the same spot, else out of the agent view to the Stream.
 func (m Model) stepOutAgent() (tea.Model, tea.Cmd) {
 	if m.focusedAgentID == "" {
 		return m, nil
+	}
+	if n := len(m.agentStack); n > 0 {
+		f := m.agentStack[n-1]
+		m.agentStack = m.agentStack[:n-1]
+		ag := V2Agent{Agent: brain.Agent{ID: f.id}}
+		if found := m.agentByRef(f.id); found != nil {
+			ag = *found
+		}
+		m.agentRestoring, m.agentRestoreY = true, f.yoff
+		return m.diveAgent(ag)
 	}
 	m.clearAgentFocus()
 	m.refreshViewportContent()
@@ -2109,7 +1635,7 @@ func (m Model) handleV2Snapshot(msg v2SnapshotMsg) (tea.Model, tea.Cmd) {
 		m.v2EventsStarted = true
 		cmds = append(cmds, m.cmdStartV2Events(msg.snap.WatermarkSeq))
 	}
-	if len(m.liveAgents()) > 0 || len(m.blocked) > 0 || len(m.allActivePreviews()) > 0 {
+	if len(m.liveAgents()) > 0 || len(m.blockedItems()) > 0 || len(m.allActivePreviews()) > 0 {
 		cmds = append(cmds, m.ensureAnimTick())
 	}
 	return m, batchNonNil(cmds...)
@@ -2118,10 +1644,14 @@ func (m Model) handleV2Snapshot(msg v2SnapshotMsg) (tea.Model, tea.Cmd) {
 func (m Model) handleV2EventMsg(msg v2EventMsg) (tea.Model, tea.Cmd) {
 	m.applyV2Event(msg.ev)
 	var cmds []tea.Cmd
+	if m.focusedAgentID != "" && strings.EqualFold(msg.ev.AgentID, m.focusedAgentID) && m.now().Sub(m.agentFetchedAt) > time.Second {
+		m.agentFetchedAt = m.now()
+		cmds = append(cmds, m.cmdFetchAgentDetail(m.focusedAgentID, ""))
+	}
 	if m.v2EventsCh != nil {
 		cmds = append(cmds, waitV2Event(m.v2EventsCh))
 	}
-	if len(m.liveAgents()) > 0 || len(m.blocked) > 0 {
+	if len(m.liveAgents()) > 0 || len(m.blockedItems()) > 0 {
 		cmds = append(cmds, m.ensureAnimTick())
 	}
 	return m, batchNonNil(cmds...)
@@ -2301,22 +1831,6 @@ func arenaVariantName(arena *Arena, ref string) string {
 			if n := firstNonEmptyString(v.Name, v.AgentID); n != "" {
 				return n
 			}
-		}
-	}
-	return ref
-}
-
-func arenaVariantRef(arena *Arena, ref string) string {
-	ref = strings.TrimSpace(ref)
-	if arena == nil || ref == "" {
-		return ref
-	}
-	for _, v := range append(append([]ArenaVariant(nil), arena.Variants...), arena.Remixes...) {
-		if strings.EqualFold(v.AgentID, ref) || strings.EqualFold(v.Name, ref) || strings.EqualFold(v.Label, ref) {
-			if v.AgentID != "" {
-				return v.AgentID
-			}
-			return firstNonEmptyString(v.Name, ref)
 		}
 	}
 	return ref

@@ -8,12 +8,13 @@ import (
 	"strings"
 	"testing"
 
+	"path/filepath"
+
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/mcpserver"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"path/filepath"
 )
 
 // mockACPAgent implements acp.Agent and actually calls the attached pantheon-codemode MCP server!

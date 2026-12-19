@@ -307,13 +307,6 @@ func UniqueDownloadDest(filename string) string {
 	return uniqueDestInDir(dir, filename)
 }
 
-func UniqueCwdDownloadDest(filename string) string {
-	if wd, err := os.Getwd(); err == nil && strings.TrimSpace(wd) != "" {
-		return uniqueDestInDir(wd, filename)
-	}
-	return UniqueDownloadDest(filename)
-}
-
 var openLocalTargetFn = func(target string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -508,6 +501,7 @@ type LocalContext struct {
 	ShellBin        string             `json:"shell_bin,omitempty"`
 	GitBranch       string             `json:"git_branch,omitempty"`
 	BridgeConnected bool               `json:"bridge_connected,omitempty"`
+	LocalOn         bool               `json:"local_on,omitempty"`
 	Files           []LocalContextFile `json:"files,omitempty"`
 }
 
@@ -808,23 +802,6 @@ func resolveUserPath(raw, baseDir string) string {
 	return ""
 }
 
-func ExpandAndValidateDir(raw, baseDir string) (string, error) {
-	resolved := resolveUserPath(raw, baseDir)
-	if resolved == "" {
-		return "", fmt.Errorf("empty directory path")
-	}
-	abs, err := filepath.Abs(resolved)
-	if err != nil {
-		return "", err
-	}
-	if st, err := os.Stat(abs); err != nil {
-		return "", err
-	} else if !st.IsDir() {
-		return "", fmt.Errorf("%s is not a directory", abs)
-	}
-	return abs, nil
-}
-
 func ShortenLocalPath(absPath string) string {
 	p := strings.TrimSpace(absPath)
 	if p == "" {
@@ -871,7 +848,7 @@ func DetectLocalGitBranch(dir string) string {
 	}
 }
 
-func BuildLocalContextWithBridge(sessionID string, bridgeConnected bool, pinnedDir string, files []LocalContextFile, shellOverrideOpt ...string) *LocalContext {
+func BuildLocalContextWithBridge(sessionID string, bridgeConnected, localOn bool, pinnedDir string, files []LocalContextFile, shellOverrideOpt ...string) *LocalContext {
 	if strings.TrimSpace(pinnedDir) == "" && len(files) == 0 && !bridgeConnected {
 		return nil
 	}
@@ -883,6 +860,6 @@ func BuildLocalContextWithBridge(sessionID string, bridgeConnected bool, pinnedD
 	return &LocalContext{
 		SessionID: strings.TrimSpace(sessionID), PinnedDir: pinnedDir, OS: runtime.GOOS, Arch: runtime.GOARCH,
 		Shell: shellShort, ShellBin: shellBin, GitBranch: DetectLocalGitBranch(pinnedDir),
-		BridgeConnected: bridgeConnected, Files: files,
+		BridgeConnected: bridgeConnected, LocalOn: localOn, Files: files,
 	}
 }

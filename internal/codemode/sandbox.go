@@ -69,6 +69,8 @@ func resolveQJSCacheDir() string {
 
 type LLMCaller interface {
 	Query(ctx context.Context, role, prompt, text string) (string, error)
+	// Ask puts one question to one exact configured model, for comparing models.
+	Ask(ctx context.Context, model, prompt, text string) (string, error)
 }
 
 // Reject only single, clearly informational questions. Ambiguous requests stay with the Mouth policy.
@@ -283,6 +285,16 @@ type RunCanceller interface {
 	CancelRun(ctx context.Context, runID, reason string) (*brain.Run, error)
 }
 
+// BlockedAnswerer answers an open Blocked item or question for the user.
+type BlockedAnswerer interface {
+	AnswerBlocked(ctx context.Context, id string, answer json.RawMessage) (*brain.BlockedItem, error)
+}
+
+// RunSteerer sends a note to a running agent. It reads the note at its next step, or at once.
+type RunSteerer interface {
+	SteerRunImmediate(ctx context.Context, runID, message string, immediate bool) (*brain.RunSteer, error)
+}
+
 type ForgeController interface {
 	LandChange(ctx context.Context, changeID string) (any, error)
 	UndoChange(ctx context.Context, changeID string) (any, error)
@@ -336,7 +348,7 @@ type CookInput struct {
 	MaxRuns        int       `json:"max_runs,omitempty"`
 }
 
-// MakeLiveInput renders the Spark-to-Live template from Code Mode.
+// MakeLiveInput deploys the landed source of a Space and verifies it, from Code Mode.
 type MakeLiveInput struct {
 	SpaceID string `json:"space_id"`
 	Slug    string `json:"slug,omitempty"`
@@ -353,6 +365,8 @@ type ExecRequest struct {
 	TimeoutMs int    `json:"timeout_ms,omitempty"`
 	ProjectID string `json:"project_id,omitempty"`
 	RunID     string `json:"run_id,omitempty"`
+	// Model is the exact model that is running this code. Notes it leaves carry it.
+	Model string `json:"model,omitempty"`
 }
 
 type ExecResult struct {
@@ -521,6 +535,8 @@ func (e *Engine) acquireIsolate(runCtx context.Context, timeoutMs int) (*pooledI
 const baseAPIDecls = `// Pantheon Code Mode API declarations
 declare const llm: {
   query(prompt: string, text?: string, role?: 'fast' | 'code' | 'deep' | 'chat'): string;
+  // Ask one exact configured model. Use it twice to compare two models.
+  ask(model: string, prompt: string, text?: string): string;
   map(items: any[], prompt: string, opts?: { role?: 'fast' | 'code' | 'deep' | 'chat'; concurrency?: number }): string[];
 };
 declare const artifacts: {
@@ -535,11 +551,15 @@ declare const pantheon: {
   deleteProject(id: string): { deleted: boolean; id: string };
   readProjectResume(projectId: string): { current_state: string; last_verified_artifact?: string; next_suggested_action: string } | null;
   recall(query: string, scope?: string, limit?: number): Array<{ id: string; scope: string; layer: string; statement: string; score: number }>;
-  retain(statementOrClaim: string | { scope?: string; layer?: string; statement: string; confidence?: number }, scope?: string, layer?: string, confidence?: number): { id: string };
+  retain(statementOrClaim: string | { scope?: string; layer?: string; statement: string; confidence?: number; about?: string[] }, scope?: string, layer?: string, confidence?: number): { id: string };
+  // Leave a note on the message board for the next run. about names other Spaces that should read it too.
+  post(note: string, about?: string[]): { id: string };
   recallAcrossProjects(query: string, limit?: number): Array<{ id: string; scope: string; layer: string; statement: string; score: number }>;
   // Start a worker only when the user asks to change files in a Space. Answer questions, planning, reviews and research in the conversation.
   startRun(projectId: string, prompt: string, repoUrl?: string, budget?: { max_steps?: number; max_wall_sec?: number; max_tokens?: number; max_input_tokens?: number; max_cost_usd?: number }): { id: string; project_id: string; status: string; model?: string; budget: any };
   cancelRun(runId: string, reason?: string): { id: string; status: string; status_reason?: string };
+  // Send a note to a running agent. It is read at the next step, or at once when immediate is true.
+  steerRun(runId: string, note: string, immediate?: boolean): any;
   getRun(runId: string): { run: any; steps: any[]; steers: any[] } | null;
   listDecisions(): Array<{ id: string; project_id: string; title: string; status: string; card?: any }>;
   gitLog(spaceId: string, limit?: number): string;
@@ -564,6 +584,12 @@ declare const pantheon: {
   startCook(spaceId: string, goal: string, opts?: { until_at?: string; max_pool_used_pct?: number; max_runs?: number }): any;
   makeSpaceLive(spaceId: string, opts?: { slug?: string; dry_run?: boolean }): any;
   addCheckedRule(spaceId: string, title: string, kind: 'regex_forbid' | 'regex_require' | 'path_forbid' | 'command', spec: { pattern?: string; patterns?: string[]; paths?: string[]; command?: string; message?: string }): { rule: any };
+  // Ask the user a preference question with options. The conversation goes on with the default.
+  ask(question: string, options: string[], defaultOption: string): { id: string };
+  // Answer a Blocked item for the user. Approving an irreversible one takes { approve: true, reason }.
+  answerBlocked(id: string, answer: any): any;
+  listRules(spaceId?: string): Array<{ id: string; title: string; kind: string; enabled: boolean }>;
+  setRule(ruleId: string, enabled: boolean): any;
   listWatchers(spaceId?: string): Array<any>;
   addWatcher(spaceId: string, kind: 'ci' | 'live' | 'schedule' | 'deps' | 'logs' | 'upstream', opts?: { config?: any; every_sec?: number; next_at?: string; cooldown_sec?: number; max_attempts?: number; enabled?: boolean }): { watcher: any };
   whereWeAre(spaceId: string): any;
@@ -580,10 +606,14 @@ declare const web: {
 `
 
 const localAPIDecls = `declare const local: {
+  // Turn access to the user's files on or off, and undo the last local edit from the journal.
+  on(): { enabled: boolean; folder: string };
+  off(): { enabled: boolean };
+  revert(path?: string): { message: string };
   readFile(path: string): { path: string; content: string; sha256?: string; size_bytes: number };
   batchRead(paths: string[]): { files: Array<{ path: string; content?: string; sha256?: string; size_bytes?: number; truncated?: boolean; error?: string }>; read_count: number; error_count: number };
   listDir(path?: string): { path: string; entries: Array<{ name: string; is_dir: boolean; size_bytes?: number }> };
-  writeFile(path: string, content: string): { path: string; bytes_written: number; sha256?: string; added?: number; removed?: number };
+  writeFile(path: string, content: string, opts?: { base64?: boolean }): { path: string; bytes_written: number; sha256?: string; added?: number; removed?: number };
   batchWrite(files: Array<{ path: string; content: string; expected_sha256?: string }>): { files: Array<{ path: string; bytes_written: number; sha256?: string; added?: number; removed?: number }>; count: number; total_added: number; total_removed: number };
   exec(cmd: string, opts?: { cwd?: string; timeout_ms?: number }): { stdout: string; stderr: string; exit_code: number; duration_ms: number; truncated?: boolean };
 };
@@ -1061,36 +1091,47 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 		}
 		return webClient().Search(ctx, a.str(0, ""), limit)
 	}}
-	retainFn := bindHostMethod(1, true, func(a hostArgs) (any, error) {
-		var in struct {
-			Scope      string  `json:"scope"`
-			Layer      string  `json:"layer"`
-			Statement  string  `json:"statement"`
-			Confidence float64 `json:"confidence"`
-		}
-		if a[0].IsObject() {
-			if err := a.jsonInto(0, &in); err != nil {
+	retainNote := func(post bool) hostMethod {
+		return bindHostMethod(1, true, func(a hostArgs) (any, error) {
+			var in struct {
+				Scope      string  `json:"scope"`
+				Layer      string  `json:"layer"`
+				Statement  string  `json:"statement"`
+				Confidence float64 `json:"confidence"`
+				// About addresses the note to other Spaces. Their next run reads it.
+				About []string `json:"about"`
+			}
+			if a[0].IsObject() {
+				if err := a.jsonInto(0, &in); err != nil {
+					return nil, err
+				}
+			} else if post {
+				in.Statement, in.Layer = a.str(0, ""), "experience"
+				if a.has(1) && a[1].IsObject() {
+					_ = a.jsonInto(1, &in.About)
+				}
+			} else {
+				in.Statement, in.Scope, in.Layer = a.str(0, ""), a.str(1, ""), a.str(2, "")
+				if a.has(3) {
+					in.Confidence = a[3].Float64()
+				}
+			}
+			if in.Scope == "" {
+				if req.ProjectID != "" {
+					in.Scope = "project:" + req.ProjectID
+				} else {
+					in.Scope = "global"
+				}
+			}
+			author, model := e.noteAuthor(ctx, req)
+			c := &brain.Claim{Scope: in.Scope, Layer: brain.ClaimLayer(in.Layer), Statement: router.RedactSecrets(in.Statement), Confidence: in.Confidence, About: in.About, Author: author, Model: model}
+			if err := e.Brain.Retain(ctx, c); err != nil {
 				return nil, err
 			}
-		} else {
-			in.Statement, in.Scope, in.Layer = a.str(0, ""), a.str(1, ""), a.str(2, "")
-			if a.has(3) {
-				in.Confidence = a[3].Float64()
-			}
-		}
-		if in.Scope == "" {
-			if req.ProjectID != "" {
-				in.Scope = "project:" + req.ProjectID
-			} else {
-				in.Scope = "global"
-			}
-		}
-		c := &brain.Claim{Scope: in.Scope, Layer: brain.ClaimLayer(in.Layer), Statement: router.RedactSecrets(in.Statement), Confidence: in.Confidence}
-		if err := e.Brain.Retain(ctx, c); err != nil {
-			return nil, err
-		}
-		return map[string]string{"id": c.ID}, nil
-	})
+			return map[string]string{"id": c.ID}, nil
+		})
+	}
+	retainFn, postFn := retainNote(false), retainNote(true)
 	doRecall := func(scope, query string, limit int) (any, error) {
 		if !hasBrain {
 			return nil, nil
@@ -1112,6 +1153,12 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 				return nil, fmt.Errorf("llm caller not configured")
 			}
 			return e.LLM.Query(ctx, a.trimStr(2, "fast"), a.str(0, ""), a.str(1, ""))
+		}},
+		"ask": {minArgs: 2, rawStr: true, redact: true, fn: func(a hostArgs) (any, error) {
+			if e.LLM == nil {
+				return nil, fmt.Errorf("llm caller not configured")
+			}
+			return e.LLM.Ask(ctx, a.trimStr(0, ""), a.str(1, ""), a.str(2, ""))
 		}},
 		"map": bindHostMethod(2, false, func(a hostArgs) (any, error) { return e.runLLMMap(ctx, a) }),
 	})
@@ -1164,6 +1211,7 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 		}),
 		"proposeClaim": retainFn,
 		"retain":       retainFn,
+		"post":         postFn,
 		"emitCard": bindHostMethod(1, true, func(a hostArgs) (any, error) {
 			type cardIn struct {
 				ProjectID string             `json:"project_id"`
@@ -1373,6 +1421,18 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 				return nil, fmt.Errorf("Forge run cancellation is not configured")
 			}
 			return runs.CancelRun(ctx, id, router.RedactSecrets(a.trimStr(1, "")))
+		}),
+		"steerRun": bindHostMethod(2, false, func(a hostArgs) (any, error) {
+			id, note := a.trimStr(0, ""), router.RedactSecrets(a.trimStr(1, ""))
+			if id == "" || note == "" {
+				return nil, fmt.Errorf("pantheon.steerRun requires a run ID and a note")
+			}
+			runs, ok := e.Runs.(RunSteerer)
+			if !ok {
+				return nil, fmt.Errorf("steering runs is not configured")
+			}
+			immediate := a.has(2) && a[2].Bool()
+			return runs.SteerRunImmediate(ctx, id, note, immediate)
 		}),
 		"getRun": {minArgs: 1, softBrain: true, fn: func(a hostArgs) (any, error) {
 			runID := a.trimStr(0, "")
@@ -1599,6 +1659,43 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			}
 			return map[string]any{"rule": rule}, nil
 		}),
+		"ask": bindHostMethod(3, true, func(a hostArgs) (any, error) {
+			var options []string
+			if err := a.jsonInto(1, &options); err != nil || len(options) < 2 || len(options) > 9 {
+				return nil, fmt.Errorf("pantheon.ask needs two to nine options")
+			}
+			q, def := router.RedactSecrets(a.trimStr(0, "")), a.trimStr(2, "")
+			if q == "" || def == "" {
+				return nil, fmt.Errorf("pantheon.ask needs a question and a default")
+			}
+			item := &brain.BlockedItem{SpaceID: req.ProjectID, Kind: brain.KindQuestion, Title: q, Options: options, Default: def, Resume: "chat"}
+			if err := e.Brain.Store.OpenBlockedItem(ctx, item); err != nil {
+				return nil, err
+			}
+			return map[string]string{"id": item.ID}, nil
+		}),
+		"answerBlocked": bindHostMethod(2, false, func(a hostArgs) (any, error) {
+			id := a.trimStr(0, "")
+			asker, ok := e.Runs.(BlockedAnswerer)
+			if id == "" || !ok {
+				return nil, fmt.Errorf("pantheon.answerBlocked needs the ID of an open Blocked item")
+			}
+			raw, err := a[1].JSONStringify()
+			if err != nil {
+				return nil, fmt.Errorf("decode answer: %w", err)
+			}
+			return asker.AnswerBlocked(ctx, id, json.RawMessage(raw))
+		}),
+		"listRules": {softBrain: true, emptyList: true, fn: func(a hostArgs) (any, error) {
+			return e.Brain.Store.ListCheckedRules(ctx, firstStr(a.trimStr(0, ""), req.ProjectID))
+		}},
+		"setRule": bindHostMethod(2, true, func(a hostArgs) (any, error) {
+			id := a.trimStr(0, "")
+			if id == "" {
+				return nil, fmt.Errorf("pantheon.setRule requires a rule ID")
+			}
+			return e.Brain.Store.SetCheckedRuleEnabled(ctx, id, a[1].Bool())
+		}),
 		"listWatchers": {softBrain: true, emptyList: true, fn: func(a hostArgs) (any, error) {
 			return e.Brain.Store.ListWatchers(ctx, a.trimStr(0, ""))
 		}},
@@ -1661,9 +1758,21 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			})
 		}
 		reg("local", map[string]hostMethod{
-			"readFile":   localFn("readFile", func(a hostArgs) map[string]any { return map[string]any{"path": a.str(0, "")} }),
-			"listDir":    localFn("listDir", func(a hostArgs) map[string]any { return map[string]any{"path": a.str(0, "")} }),
-			"writeFile":  localFn("writeFile", func(a hostArgs) map[string]any { return map[string]any{"path": a.str(0, ""), "content": a.str(1, "")} }),
+			"on":       localFn("on", func(hostArgs) map[string]any { return map[string]any{} }),
+			"off":      localFn("off", func(hostArgs) map[string]any { return map[string]any{} }),
+			"revert":   localFn("revert", func(a hostArgs) map[string]any { return map[string]any{"path": a.str(0, "")} }),
+			"readFile": localFn("readFile", func(a hostArgs) map[string]any { return map[string]any{"path": a.str(0, "")} }),
+			"listDir":  localFn("listDir", func(a hostArgs) map[string]any { return map[string]any{"path": a.str(0, "")} }),
+			"writeFile": localFn("writeFile", func(a hostArgs) map[string]any {
+				p := map[string]any{"path": a.str(0, ""), "content": a.str(1, "")}
+				var opts struct {
+					Base64 bool `json:"base64"`
+				}
+				if a.jsonInto(2, &opts) == nil && opts.Base64 {
+					p["encoding"] = "base64"
+				}
+				return p
+			}),
 			"batchRead":  localFn("batchRead", func(a hostArgs) map[string]any { return map[string]any{"paths": a.slice(0)} }),
 			"batchWrite": localFn("batchWrite", func(a hostArgs) map[string]any { return map[string]any{"files": a.slice(0)} }),
 			"exec": localFn("exec", func(a hostArgs) map[string]any {
@@ -1761,4 +1870,25 @@ func normalizeProjectStage(raw string) brain.ProjectStage {
 		return s
 	}
 	return brain.StageSpark
+}
+
+// noteAuthor names who leaves a note, the agent of the run or the chat, and the exact model.
+func (e *Engine) noteAuthor(ctx context.Context, req ExecRequest) (author, model string) {
+	author, model = "chat", strings.TrimSpace(req.Model)
+	if req.RunID == "" || e.Brain == nil || e.Brain.Store == nil {
+		return author, model
+	}
+	author = "run " + req.RunID
+	if ag, err := e.Brain.Store.GetAgent(ctx, req.RunID); err == nil && ag != nil {
+		author = defaultOr(strings.TrimSpace(ag.Name), author)
+		model = defaultOr(model, ag.Model)
+	}
+	return author, model
+}
+
+func defaultOr(s, fallback string) string {
+	if s != "" {
+		return s
+	}
+	return fallback
 }

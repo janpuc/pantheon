@@ -119,7 +119,7 @@ func TestChatDispatchStableBindingWarmReuseAndSurvival(t *testing.T) {
 	if urls["build-one"] != urls["build-two"] || urls["build-two"] != urls["build-fail"] || urls["build-one"] == urls["build-peek"] || !strings.Contains(urls["build-one"], "other=keep") {
 		t.Fatalf("bad turn binding URLs: %+v", urls)
 	}
-	events, err := store.ListEvents(t.Context(), "stream-1", "demo", 12)
+	events, err := store.ListEvents(t.Context(), "demo", 12)
 	if err != nil || len(events) != 6 || events[5].Kind != brain.EventTurnError || !strings.Contains(string(events[5].Payload), `"dispatches":[{"run_id":"build-fail"`) || !strings.Contains(string(events[5].Payload), `"survived":"Your build was sent before that`) {
 		t.Fatalf("failure not recorded: %+v %v", events, err)
 	}

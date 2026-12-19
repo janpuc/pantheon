@@ -81,7 +81,7 @@ func TestTerminalFrameColorProfiles(t *testing.T) {
 			if (tc.want == "" && len(families) != 0) || (tc.want != "" && (len(families) != 1 || !families[tc.want])) {
 				t.Errorf("wanted %q SGR family, got %v", tc.want, families)
 			}
-			if tc.noColor != "" && (!emphasis["1"] || !emphasis["4"] || !emphasis["7"]) {
+			if tc.noColor != "" && !emphasis["1"] {
 				t.Errorf("lost emphasis in no color: %v", emphasis)
 			}
 		})

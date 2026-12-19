@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/janpuc/pantheon/internal/modelinfo"
+
 	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/httpclient"
 	"github.com/janpuc/pantheon/internal/telemetry"
@@ -160,18 +162,10 @@ func (a *APIAdapter) CanRoute(model string) bool {
 	return base != ""
 }
 
-func IsAnthropicModel(model string) bool {
-	lm := strings.ToLower(strings.TrimSpace(model))
-	return strings.Contains(lm, "anthropic/") || strings.Contains(lm, "claude")
-}
+// IsAnthropicModel reports the anthropicWire trait the config gives the model.
+func IsAnthropicModel(model string) bool { return modelinfo.TraitsOf(model).AnthropicWire }
 
-func modelOmitsTemperature(model string) bool {
-	lm := strings.ToLower(strings.TrimSpace(model))
-	if strings.Contains(lm, "claude") && (strings.Contains(lm, "5-5") || strings.Contains(lm, "5.5")) {
-		return true
-	}
-	return strings.Contains(lm, "kimi-k3.1-pro") || strings.Contains(lm, "minimax-m4")
-}
+func modelOmitsTemperature(model string) bool { return modelinfo.TraitsOf(model).OmitTemperature }
 
 func (a *APIAdapter) Complete(ctx context.Context, model, systemPrompt, userPrompt string) (string, error) {
 	text, _, err := a.CompleteWithUsage(ctx, model, systemPrompt, userPrompt)
@@ -438,7 +432,7 @@ func (a *APIAdapter) dispatchTool(ctx context.Context, req TurnRequest, tc ToolC
 		if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
 			return fmt.Sprintf("invalid execute_code arguments: %v", err), true
 		}
-		out, err := a.CodeMode.ExecuteCode(ctx, codemode.ExecRequest{Code: args.Code, TimeoutMs: args.TimeoutMs, ProjectID: req.ProjectID, RunID: req.RunID})
+		out, err := a.CodeMode.ExecuteCode(ctx, codemode.ExecRequest{Code: args.Code, TimeoutMs: args.TimeoutMs, ProjectID: req.ProjectID, RunID: req.RunID, Model: req.Model})
 		if err != nil {
 			return err.Error(), true
 		}

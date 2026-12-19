@@ -90,7 +90,7 @@ func TestChatPeekUsesFastRoleAndSlimContext(t *testing.T) {
 		!strings.Contains(start, `"effort":"low"`) || strings.Count(body, `"effort":"low"`) < 2 {
 		t.Fatalf("bad peek SSE: %s", body)
 	}
-	if events, err := store.ListEvents(ctx, session, space, 10); err != nil || len(events) != 1 {
+	if events, err := store.ListEvents(ctx, space, 10); err != nil || len(events) != 1 {
 		t.Fatalf("peek was stored: %+v %v", events, err)
 	}
 }
@@ -130,7 +130,7 @@ func TestChatDisconnectPersistsCancellationWithoutRunnerError(t *testing.T) {
 	if !strings.Contains(logs.String(), "stream_turn_cancelled") || strings.Contains(logs.String(), "turn_error") || strings.Contains(w.Body.String(), "event: error") {
 		t.Fatalf("cancellation became an error: logs %s SSE %s", &logs, w.Body)
 	}
-	events, err := srv.Brain.Store.ListEvents(t.Context(), "cancel-test", "", 10)
+	events, err := srv.Brain.Store.ListEvents(t.Context(), "", 10)
 	if err != nil || len(events) != 2 || events[1].Kind != brain.EventAssistantMsg {
 		t.Fatalf("missing cancellation event: %+v %v", events, err)
 	}

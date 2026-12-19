@@ -184,7 +184,6 @@ func (m Model) buildPaletteItems() []PaletteItem {
 		items = append(items, PaletteItem{Section: "Actions", Label: "Back to the global Stream", Detail: "/out", Kind: "leave_project"})
 	}
 	items = append(items,
-		PaletteItem{Section: "Actions", Label: pick(m.activeTab == TabStream, "Change history", "Back to the Stream"), Detail: pick(m.activeTab == TabStream, "/changes", "Esc"), Kind: "change_history"},
 		act("Quotas", "usage", "usage"),
 		act("Keys and settings", "help", "shortcuts"),
 		act("Side question", "side_peek", "fork"),
@@ -373,7 +372,7 @@ func (m Model) renderPicker(w, regionH int) string {
 		sel, hov := r.item == cursor, m.hoveredTarget == fmt.Sprintf("palette:%d", r.item)
 		lblSt, dimSt := m.theme.TextStyle, m.theme.MetaText
 		if it.Warn {
-			dimSt = m.theme.WarnStyle
+			dimSt = m.theme.NoteStyle
 		}
 		if sel || hov {
 			lblSt, dimSt = m.theme.RowBandBold, pick(it.Warn, m.theme.RowBandWarn, m.theme.RowBandMeta)
@@ -428,7 +427,7 @@ func (m Model) renderSpacePreview(filtered []PaletteItem, cursor, width, height 
 	}
 	it := filtered[cursor]
 	if it.Kind == "create_space" {
-		return []string{m.theme.AsstLabel.Render(it.Payload), m.theme.MetaText.Render("A new Space with its own git origin,"), m.theme.MetaText.Render("memory and change history."), "", m.theme.KeyCap.Render("⏎") + m.theme.MetaText.Render(" create and mount")}
+		return []string{m.theme.AsstLabel.Render(it.Payload), m.theme.MetaText.Render("A new Space with its own git origin,"), m.theme.MetaText.Render("notes and work."), "", m.theme.KeyCap.Render("⏎") + m.theme.MetaText.Render(" create and mount")}
 	}
 	id := it.Payload
 	lines := []string{m.theme.AsstLabel.Render(clipText(id, width))}
@@ -444,17 +443,17 @@ func (m Model) renderSpacePreview(filtered []PaletteItem, cursor, width, height 
 		}
 	}
 	if d := m.spacePreview[id]; d != nil {
-		lines = append(lines, m.theme.MetaText.Render(pluralize(len(d.Claims), "memory", "memories")))
+		lines = append(lines, m.theme.MetaText.Render(pluralize(len(d.Claims), "note", "notes")))
 	}
 	var changes []string
 	for _, ch := range m.forgeChanges {
 		if ch.SpaceID == id && len(changes) < max(1, height-len(lines)-4) {
-			glyph, _ := forgeStatusStyle(m.theme, ch.Status, m.animFrame)
+			glyph, _ := cardState(m.theme, RunCardView{State: changeCardState(ch.Status)}, StreamRenderOptions{})
 			changes = append(changes, glyph+" "+m.theme.TextStyle.Render(clipText(forgeDisplayTitle(ch), max(8, width-3))))
 		}
 	}
 	if len(changes) > 0 {
-		lines = append(lines, "", m.theme.MetaText.Render("Changes"))
+		lines = append(lines, "", m.theme.MetaText.Render("Recent work"))
 		lines = append(lines, changes...)
 	}
 	lines = append(lines, "", m.theme.MetaText.Render(clipText(forgeCloneCommand(m.baseURL(), id), width)))
@@ -534,12 +533,6 @@ func (m Model) executePaletteSelection() (tea.Model, tea.Cmd) {
 	}
 	chosen := filtered[m.palette.Cursor]
 	switch chosen.Kind {
-	case "change_history":
-		if m.activeTab == TabChanges {
-			m.closeChangeHistory()
-			return m, nil
-		}
-		return m.openChangeHistory()
 	case "clear_canvas":
 		return m.clearStreamCanvas()
 	case "shortcuts":
@@ -564,7 +557,7 @@ func (m Model) executePaletteSelection() (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "select_model":
-		return m, m.cmdSelectModel(chosen.Payload)
+		return m.setPaneModel(chosen.Payload)
 	}
 	return m, nil
 }
@@ -620,7 +613,7 @@ func (m Model) handleCockpitKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func quotaLeftStyle(theme Theme, left int) lipgloss.Style {
-	return pick(left < 10, theme.BadgeErr, pick(left < 25, theme.BadgeWarn, theme.BadgeOK))
+	return pick(left < 10, theme.BadgeErr, pick(left < 25, theme.BadgeNote, theme.BadgeOK))
 }
 
 func (m Model) quotaBar(left int) string {
@@ -689,7 +682,7 @@ func (m Model) cockpitQuotaLines(innerW int, compact bool) []string {
 			notes = append(notes, "stale"+age+", r refresh")
 		}
 		if len(notes) > 0 && !compact {
-			lines = append(lines, strings.Repeat(" ", nameW+3)+m.theme.WarnStyle.Render(strings.Join(notes, "   ")))
+			lines = append(lines, strings.Repeat(" ", nameW+3)+m.theme.NoteStyle.Render(strings.Join(notes, "   ")))
 		}
 	}
 	return lines
@@ -721,13 +714,13 @@ func (m Model) cockpitRoutingLines(innerW int) []string {
 			}
 		}
 		row := m.theme.AsstLabel.Render(fmt.Sprintf("%-7s", p.Role)) + " " + pick(p.Enabled, m.theme.TextStyle, m.theme.MetaText).Render(fmt.Sprintf("%-22s", clipText(name, 22))) + " " +
-			pick(tier == "Frontier", m.theme.WarnStyle, m.theme.MetaText).Render(fmt.Sprintf("%-10s", tier)) + " " + m.theme.MetaText.Render(poolNote)
+			pick(tier == "Frontier", m.theme.NoteStyle, m.theme.MetaText).Render(fmt.Sprintf("%-10s", tier)) + " " + m.theme.MetaText.Render(poolNote)
 		if !p.Enabled {
 			row += m.theme.MetaText.Render("   off")
 		}
 		lines = append(lines, row)
 		if p.IsOverride {
-			lines = append(lines, "        "+m.theme.BadgeWarn.Render("override")+m.theme.MetaText.Render(", config says "+defaultIfEmpty(shortName(p.ConfigPrimary), "nothing")))
+			lines = append(lines, "        "+m.theme.BadgeNote.Render("override")+m.theme.MetaText.Render(", config says "+defaultIfEmpty(shortName(p.ConfigPrimary), "nothing")))
 		}
 		if len(p.Fallbacks) > 0 {
 			names := make([]string, len(p.Fallbacks))
@@ -743,7 +736,7 @@ func (m Model) cockpitRoutingLines(innerW int) []string {
 			if p.CostHint.LeftPct != nil {
 				hint += fmt.Sprintf(", %d%% left", *p.CostHint.LeftPct)
 			}
-			lines = append(lines, "        "+m.theme.WarnStyle.Render(clipText("/deep spends "+hint, max(20, innerW-10))))
+			lines = append(lines, "        "+m.theme.NoteStyle.Render(clipText("/deep spends "+hint, max(20, innerW-10))))
 		}
 		if d := strings.TrimSpace(p.Description); d != "" {
 			for _, wl := range wrapPlainLines(sanitizeForgeDisplayText(d), max(20, innerW-10)) {
@@ -837,14 +830,6 @@ type shortcutRow struct {
 
 // screenActions lists the actions that act right now on the current surface and selection.
 func (m Model) screenActions() []string {
-	if m.activeTab == TabChanges {
-		acts, nav := m.forgeHints()
-		var out []string
-		for _, h := range append(acts, nav...) {
-			out = append(out, strings.TrimPrefix(h.id, "hint:"))
-		}
-		return out
-	}
 	out := []string{"send", "newline", "peek_char", "focus_blocks", "copy_reply", "undo", "retry", "scroll_page"}
 	if m.streaming {
 		out = []string{"send", "send_now", "queue_edit", "close"}
@@ -877,15 +862,8 @@ func (m Model) shortcutRows() []shortcutRow {
 			}
 		}
 	}
-	order := []string{config.SurfaceGlobal, config.SurfaceStream, config.SurfaceTranscript, config.SurfacePeek, config.SurfaceForge, config.SurfaceOverlay}
-	// Without a filter the list shows the keys of the current screen. A filter searches all.
-	if q == "" {
-		order = []string{config.SurfaceGlobal, config.SurfaceStream, config.SurfaceTranscript, config.SurfacePeek, config.SurfaceOverlay}
-	}
-	if m.activeTab == TabChanges {
-		order = pick(q == "", []string{config.SurfaceForge, config.SurfaceGlobal}, []string{config.SurfaceForge, config.SurfaceGlobal, config.SurfaceStream, config.SurfaceTranscript, config.SurfacePeek, config.SurfaceOverlay})
-	}
-	names := map[string]string{config.SurfaceGlobal: "Everywhere", config.SurfaceStream: "Stream", config.SurfaceTranscript: "Stream blocks", config.SurfacePeek: "Side question", config.SurfaceForge: "Change history", config.SurfaceOverlay: "Overlays"}
+	order := []string{config.SurfaceGlobal, config.SurfaceStream, config.SurfaceTranscript, config.SurfacePeek, config.SurfaceOverlay}
+	names := map[string]string{config.SurfaceGlobal: "Everywhere", config.SurfaceStream: "Stream", config.SurfaceTranscript: "Stream blocks", config.SurfacePeek: "Side question", config.SurfaceOverlay: "Overlays"}
 	for _, surface := range order {
 		header := false
 		for _, spec := range all {
@@ -1134,7 +1112,7 @@ func (m Model) renderShortcuts(w, regionH int) (string, int) {
 			label = "Press the new key. Backspace restores " + displayKey(r.spec.DefaultKey) + ". Esc cancels"
 			tail = "  " + r.spec.Action
 		}
-		keySt := pick(r.spec.Guarded, m.theme.BadgeWarn, m.theme.KeyCap)
+		keySt := pick(r.spec.Guarded, m.theme.BadgeNote, m.theme.KeyCap)
 		line := pick(isSel, m.theme.UserEdgeAccent, " ") + " " + keySt.Render(fmt.Sprintf("%-*s", keyW, keys)) + " " +
 			pick(isSel, m.theme.AsstLabel, m.theme.TextStyle).Render(clipText(label, max(8, colW-keyW-4-lipgloss.Width(tail)))) + m.theme.MetaText.Render(tail)
 		return line
@@ -1231,7 +1209,7 @@ func (m Model) peekContentLines(width int) []string {
 		model = m.displayModelName(m.peek.Turns[n-1].Model)
 	}
 	scope := pick(m.peek.ChangeID != "", "this change", pick(m.project != "", m.project, "global"))
-	title := " " + m.theme.BadgeWarn.Render("? Side question") + "  " + m.theme.MetaText.Render(strings.Join(appendNonEmpty(nil, scope, model), "  "))
+	title := " " + m.theme.BadgeNote.Render("? Side question") + "  " + m.theme.MetaText.Render(strings.Join(appendNonEmpty(nil, scope, model), "  "))
 	if m.peek.Streaming && !m.peek.StartedAt.IsZero() {
 		title = spreadLine(title, m.theme.MetaText.Render(m.pulse()+" "+formatLiveTimer(m.now().Sub(m.peek.StartedAt))+" "), width, 1)
 	}
@@ -1241,12 +1219,12 @@ func (m Model) peekContentLines(width int) []string {
 	}
 	for _, t := range m.peek.Turns {
 		for i, wl := range wrapPlainLines(strings.TrimSpace(t.Question), max(10, innerW-3)) {
-			lines = append(lines, " "+pick(i == 0, m.theme.BadgeWarn.Render("? "), "  ")+m.theme.WarnStyle.Render(wl))
+			lines = append(lines, " "+pick(i == 0, m.theme.BadgeNote.Render("? "), "  ")+m.theme.NoteStyle.Render(wl))
 		}
 		if strings.TrimSpace(t.Answer) != "" {
 			ans := RenderMarkdownWithTheme(t.Answer, max(24, innerW-2), m.theme.Light)
 			if t.Streaming {
-				ans = strings.TrimRight(t.Answer, "\n") + m.theme.WarnStyle.Render(ghostCaretGlyph)
+				ans = strings.TrimRight(t.Answer, "\n") + m.theme.NoteStyle.Render(ghostCaretGlyph)
 			}
 			lines = append(lines, strings.Split(indentBlock(ans, "   "), "\n")...)
 		}
@@ -1413,15 +1391,4 @@ func (m *Model) offerUndo(label string, run func(Model) (tea.Model, tea.Cmd)) te
 	cmd := m.setNotice(label+"   u undo", undoNoticeTTL)
 	m.undo = &undoOffer{seq: m.noticeSeq, label: label, run: run}
 	return cmd
-}
-
-// takeUndo runs the pending undo when its notice is still showing.
-func (m Model) takeUndo() (tea.Model, tea.Cmd, bool) {
-	if m.undo == nil || m.undo.seq != m.noticeSeq || m.notice == "" {
-		return m, nil, false
-	}
-	run := m.undo.run
-	m.undo, m.notice = nil, ""
-	next, cmd := run(m)
-	return next, cmd, true
 }

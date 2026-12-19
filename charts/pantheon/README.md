@@ -1,6 +1,6 @@
 # Pantheon Helm Chart
 
-Deploys [Pantheon](https://pantheon.is), a Kubernetes-native AI operating system combining Universal Code Mode, recursive language model (RLM) execution, durable Restate workflows, a persistent Space Brain, an interactive TUI, and an iOS-ready PWA.
+Deploys [Pantheon](https://pantheon.is), a Kubernetes-native AI operating system combining Universal Code Mode, recursive language model (RLM) execution, durable workflows on Postgres, a persistent Space Brain, an interactive TUI, and an iOS-ready PWA.
 
 - Homepage: [https://pantheon.is](https://pantheon.is)
 - Source: [https://github.com/janpuc/pantheon](https://github.com/janpuc/pantheon)
@@ -28,7 +28,6 @@ For GitOps deployments with Flux v2, pair an `OCIRepository` pointing at `oci://
 | `image.repository` | `ghcr.io/janpuc/pantheon` | Control plane container image |
 | `database.driver` | `sqlite` | Storage backend (`sqlite` or `postgres` via `database.dsnSecretRef`) |
 | `persistence.enabled` | `true` | Persistent volume for SQLite state, artifacts, and workspaces |
-| `restate.enabled` | `true` | Embedded Restate server for durable journaled workflows |
 | `worker.driver` | `k8s-job` | Isolated worker runtime (`k8s-job` or `local`) |
 | `sandboxWarmPool.enabled` | `false` | Optional reusable worker sandboxes. Observed claims take roughly 0.3 to 0.9 seconds, far faster than a cold Job |
 | `worker.toolCache.enabled` | `false` | Optional shared `mise` tool-cache PVC co-located with the server |
@@ -56,7 +55,7 @@ For GitOps deployments with Flux v2, pair an `OCIRepository` pointing at `oci://
 
 ## Selector Migration
 
-`selectorIncludesComponent` adds `app.kubernetes.io/component: server` to the selector of the server Deployment. That keeps `kubectl logs deploy/pantheon` and `kubectl get pods -l app.kubernetes.io/name=pantheon` away from the Restate and sub runner pods. The selector of a Deployment is immutable, so an existing install needs one migration step.
+`selectorIncludesComponent` adds `app.kubernetes.io/component: server` to the selector of the server Deployment. That keeps `kubectl logs deploy/pantheon` and `kubectl get pods -l app.kubernetes.io/name=pantheon` away from the sub runner pods. The selector of a Deployment is immutable, so an existing install needs one migration step.
 
 New installs set the flag to `true` from the start. An existing install first orphans its Deployment, then upgrades with the flag on. The pods keep running during the whole move and the new Deployment adopts them.
 
@@ -70,6 +69,6 @@ helm upgrade --install pantheon oci://ghcr.io/janpuc/charts/pantheon \
 
 ## Images
 
-- `ghcr.io/janpuc/pantheon` (control plane, embedded PWA, Restate worker)
+- `ghcr.io/janpuc/pantheon` (control plane, embedded PWA, worker)
 - `ghcr.io/janpuc/pantheon-worker` (isolated build and verification worker)
 - `ghcr.io/janpuc/pantheon-sub-runner` (optional subscription CLI runner sidecar)

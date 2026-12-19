@@ -38,7 +38,7 @@ func TestDispatchEventShowsTheBuildWhileTheTurnRuns(t *testing.T) {
 	if !strings.Contains(plain, "Add the guard") || !strings.Contains(plain, "demo #12") {
 		t.Fatalf("expected the dispatch row with the build, got:\n%s", plain)
 	}
-	if !strings.Contains(plain, "Started") || strings.Contains(plain, "Forge") {
+	if !strings.Contains(plain, "working") || strings.Contains(plain, "Forge") {
 		t.Fatalf("expected the dispatch row to say the work started, got:\n%s", plain)
 	}
 }

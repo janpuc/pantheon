@@ -19,33 +19,24 @@ type streamDockHitMap struct {
 	slashStart, slashIdx0, slashCount int
 	atStart, atIdx0, atCount          int
 	attachStart, attachCount          int
-	stripStart, stripCount            int
 	agentStart, agentCount            int
 	railLine, composerLine            int
-	stripIDs, agentIDs                []string
+	agentIDs                          []string
 }
 
 // composerChip names the target of the composer on its left: the Space, a mode or a change.
 func (m Model) composerChip() (string, lipgloss.Color) {
 	switch {
 	case m.peek.Open:
-		return "? side question", m.theme.Warning
-	case m.focusedAgentID != "":
-		name := m.focusedAgentName
-		if name == "" {
-			name = m.agentDisplayNameForID(m.focusedAgentID)
-		}
-		return clipText("in "+name, 20), m.theme.Accent
-	case m.forgeComposerFocused():
-		return m.forgeComposerChip(), m.theme.Accent
+		return "? side question", m.theme.Note
 	case m.composerMode == modeQuestion:
-		return "? side question", m.theme.Warning
+		return "? side question", m.theme.Note
 	case m.composerMode == modeCommand:
 		return "! shell", m.theme.Command
 	case strings.HasPrefix(strings.TrimSpace(m.composer.Value()), "/deep"):
-		return "Frontier", m.theme.Warning
-	case m.project != "":
-		return clipText(m.project, 20), m.theme.Accent
+		return "Frontier", m.theme.Note
+	case m.localOn:
+		return "⇄", m.theme.Accent
 	default:
 		return "", m.theme.Accent
 	}
@@ -83,9 +74,9 @@ func (m Model) renderComposerBand(width int) string {
 	innerW := m.composerInnerWidth()
 	var body string
 	if m.peek.Open {
-		body = m.theme.BadgeWarn.Render("› ") + pick(m.peek.Input == "",
-			renderGhostFirstRune(pick(len(m.peek.Turns) > 0, "Follow up", "Quick question, gone on Esc"), m.theme.WarnStyle.Underline(true), m.theme.MetaText),
-			m.theme.TextStyle.Render(m.peek.Input)+m.theme.WarnStyle.Render(ghostCaretGlyph))
+		body = m.theme.BadgeNote.Render("› ") + pick(m.peek.Input == "",
+			renderGhostFirstRune(pick(len(m.peek.Turns) > 0, "Follow up", "Quick question, gone on Esc"), m.theme.NoteStyle.Underline(true), m.theme.MetaText),
+			m.theme.TextStyle.Render(m.peek.Input)+m.theme.NoteStyle.Render(ghostCaretGlyph))
 	} else {
 		body = renderComposerWithGhostAndAttachments(m.composer, m.theme, m.ghostSuffix, innerW, m.composerMode, m.composerAttachments, m.armedDeleteAttID, m.animFrame, m.composerMaxRows())
 	}
@@ -97,6 +88,15 @@ func (m Model) renderComposerBand(width int) string {
 	}
 	for i := range lines {
 		lines[i] = clampPaneLine(pick(i == 0, prefix, pad)+lines[i], width)
+	}
+	if m.localOn && !m.peek.Open {
+		// The third mark: what is open and where, once, at the right of the first row.
+		path := ShortenLocalPath(m.pinnedDir)
+		mark := m.theme.CyanPill.Render("local read/write " + path)
+		if ansi.StringWidth(lines[0])+2+ansi.StringWidth(mark) > width {
+			mark = m.theme.CyanPill.Render("local " + clipText(path, max(6, width/4)))
+		}
+		lines[0] = rowWithRight(lines[0], mark+" ", width)
 	}
 	return strings.Join(lines, "\n")
 }
@@ -169,7 +169,10 @@ func (m Model) renderSlashMenu(matches []SlashCommand, width int) (lines []strin
 func (m Model) streamBottomDockLayout(width int) (string, streamDockHitMap) {
 	var dock []string
 	lineOffset := 0
-	hit := streamDockHitMap{slashStart: -1, atStart: -1, attachStart: -1, stripStart: -1, agentStart: -1, railLine: -1, composerLine: -1}
+	hit := streamDockHitMap{slashStart: -1, atStart: -1, attachStart: -1, agentStart: -1, railLine: -1, composerLine: -1}
+	if m.focusedAgentID != "" {
+		return "", hit
+	}
 	appendBlock := func(s string) {
 		dock = append(dock, s)
 		lineOffset += strings.Count(s, "\n") + 1
@@ -248,10 +251,6 @@ func (m Model) streamBottomDockLayout(width int) (string, streamDockHitMap) {
 		}
 		appendBlock(clampPaneLine("  "+strings.Join(tokens, "  "), width))
 	}
-	if rows, ids := m.runStripRows(width); len(rows) > 0 {
-		hit.stripStart, hit.stripCount, hit.stripIDs = lineOffset, len(rows), ids
-		appendBlock(strings.Join(rows, "\n"))
-	}
 	if rows := m.queuedRows(width); len(rows) > 0 {
 		appendBlock(strings.Join(rows, "\n"))
 	}
@@ -300,8 +299,6 @@ func (m Model) streamDockTargetAt(y, vpEndY int, hit streamDockHitMap) (kind str
 		return "at", hit.atIdx0 + (rel - hit.atStart)
 	case hit.attachStart >= 0 && rel >= hit.attachStart && rel < hit.attachStart+hit.attachCount:
 		return "attach", rel - hit.attachStart
-	case hit.stripStart >= 0 && rel >= hit.stripStart && rel < hit.stripStart+hit.stripCount:
-		return "strip", rel - hit.stripStart
 	case hit.agentStart >= 0 && rel >= hit.agentStart && rel < hit.agentStart+hit.agentCount:
 		return "agent", rel - hit.agentStart
 	case rel == hit.railLine:
@@ -328,7 +325,7 @@ func (m Model) renderPeekSheet(width, bodyH int) []string {
 		contentLines = append(contentLines, "")
 	}
 	out := make([]string, 0, len(contentLines)+1)
-	out = append(out, m.theme.RuleColored(width, m.theme.Warning))
+	out = append(out, m.theme.RuleColored(width, m.theme.Note))
 	for _, ln := range contentLines {
 		out = append(out, m.theme.TextStyle.Width(width).MaxWidth(width).Render(clampPaneLine(ln, width)))
 	}
@@ -346,10 +343,7 @@ func (m Model) renderBaseView(w, h int) string {
 		return s
 	}
 	var body string
-	if m.activeTab == TabChanges && !m.peek.Open {
-		rendered, _ := RenderForgeView(m.theme, &m, w, l.bodyH)
-		body = highlight(rendered, "forge", 0)
-	} else {
+	{
 		bottomDock, _ := m.streamBottomDockLayout(w)
 		banner := m.renderTopBanner(w)
 		bannerH := 0
@@ -358,7 +352,7 @@ func (m Model) renderBaseView(w, h int) string {
 		}
 		vp := m.viewport
 		vp.Height = max(1, l.bodyH-bannerH-lipgloss.Height(bottomDock))
-		if m.autoScroll {
+		if m.autoScroll && len(m.items) > 0 {
 			vp.GotoBottom()
 		}
 		vpView := highlight(vp.View(), "stream", vp.YOffset)
@@ -452,13 +446,13 @@ func (m Model) View() string {
 // renderSanctuary is the idle screen. It keeps one status row whenever something runs or
 // needs the user, so idle never hides work.
 func (m Model) renderSanctuary(w, h int) string {
-	att := m.attention()
+	working, waiting := m.forgeCounts()
 	line := ""
 	switch {
-	case att.needsYou > 0:
-		line = "◆ " + pluralize(att.needsYou, "change needs you", "changes need you")
-	case att.running > 0:
-		line = m.pulse() + " " + pluralize(att.running, "change running", "changes running")
+	case waiting > 0:
+		line = fmt.Sprintf("◆ %d waiting on you", waiting)
+	case working > 0:
+		line = fmt.Sprintf("%s %d working", m.pulse(), working)
 	}
 	forgingTitle, forgeReadyN := m.forgeSanctuaryState()
 	return RenderSanctuaryScreenWithForge(m.theme, w, h, m.animFrame, line, forgingTitle, forgeReadyN)
@@ -538,7 +532,7 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		}
 		pane, anchorRow, anchorCol := m.selection.View, m.selection.AnchorRow, m.selection.AnchorCol
 		m.selection = TextSelection{}
-		if pane == "stream" && m.activeTab == TabStream && !m.peek.Open {
+		if pane == "stream" && !m.peek.Open {
 			for _, lh := range m.streamLinks {
 				if lh.Line == anchorRow && anchorCol >= lh.StartCol && anchorCol < lh.EndCol {
 					return m.openClickedLink(lh)
@@ -551,7 +545,6 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		if next := m.hoverTargetAt(msg.X, msg.Y, w, h); next != m.hoveredTarget {
 			prev := m.hoveredTarget
 			m.hoveredTarget = next
-			m.forgeHoverTarget = pick(strings.HasPrefix(next, "forge:"), next, "")
 			m.haptics.TriggerHover(next)
 			if isViewportHoverTarget(prev) || isViewportHoverTarget(next) {
 				m.refreshViewportContent()
@@ -601,9 +594,6 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	if m.activeTab == TabChanges && !m.peek.Open {
-		return m.handleForgeClick(msg.X, msg.Y, l.bodyTop, w, h)
-	}
 	return m.handleStreamClick(msg.X, msg.Y, l.bodyTop)
 }
 
@@ -612,18 +602,14 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 func (m Model) activateChrome(id string) (tea.Model, tea.Cmd) {
 	switch id {
 	case "tab:stream":
-		if m.activeTab == TabChanges {
-			m.closeChangeHistory()
-		}
-		return m, nil
-	case "space":
 		return m.openPickerScoped(pickerScopeSpaces), nil
 	case "count:running":
-		return m.openForgeOnChange(m.attention().firstRunning)
+		return m.openWork(m.offscreenWork().firstWorking)
 	case "count:needs":
-		return m.openForgeOnChange(m.attention().firstNeeds)
-	case "count:ready":
-		return m.openForgeOnChange(m.attention().firstReady)
+		return m.openWork(m.offscreenWork().firstWaiting)
+	case "count:questions":
+		m.focusQuestion(0)
+		return m, nil
 	case "rail:quotas":
 		m.openOverlay("usage")
 		return m, nil
@@ -652,8 +638,6 @@ func (m Model) runHintAction(action string) (tea.Model, tea.Cmd) {
 	case "block_back":
 		m.setTranscriptFocus(false)
 		return m, nil
-	case "changes":
-		return m.openChangeHistory()
 	}
 	key := m.keys.First(action)
 	if key == "" {
@@ -667,7 +651,7 @@ func keyMsgFromString(key string) tea.KeyMsg {
 	named := map[string]tea.KeyType{
 		"enter": tea.KeyEnter, "esc": tea.KeyEsc, "tab": tea.KeyTab, "shift+tab": tea.KeyShiftTab, "up": tea.KeyUp, "down": tea.KeyDown,
 		"left": tea.KeyLeft, "right": tea.KeyRight, "home": tea.KeyHome, "end": tea.KeyEnd, "pgup": tea.KeyPgUp, "pgdown": tea.KeyPgDown,
-		"f1": tea.KeyF1, "f2": tea.KeyF2, "f3": tea.KeyF3, "f4": tea.KeyF4, "f5": tea.KeyF5, "f6": tea.KeyF6, "f7": tea.KeyF7,
+		"ctrl+n": tea.KeyCtrlN, "ctrl+t": tea.KeyCtrlT, "ctrl+x": tea.KeyCtrlX, "ctrl+r": tea.KeyCtrlR, "ctrl+f": tea.KeyCtrlF, "ctrl+s": tea.KeyCtrlS,
 		"ctrl+p": tea.KeyCtrlP, "ctrl+l": tea.KeyCtrlL, "ctrl+g": tea.KeyCtrlG, "ctrl+o": tea.KeyCtrlO, "ctrl+d": tea.KeyCtrlD,
 		"ctrl+/": tea.KeyCtrlUnderscore, "ctrl+home": tea.KeyCtrlHome, "ctrl+end": tea.KeyCtrlEnd, "ctrl+j": tea.KeyCtrlJ,
 	}
@@ -702,10 +686,10 @@ func (m Model) handleStreamClick(x, y, topY int) (tea.Model, tea.Cmd) {
 					toggleMapBool(&m.expandedMemories, rng.ItemIdx, lookupBoolOverride(m.expandedMemories, rng.ItemIdx, m.toolsExpanded))
 				case "dispatch":
 					m.haptics.TriggerClick()
-					return m.openForgeOnChange(rng.Ref)
+					return m.openWork(rng.Ref)
 				case "run_card":
 					m.haptics.TriggerClick()
-					return m, m.toggleRunCard(rng.Ref)
+					return m.watchAgent(rng.Ref, "")
 				case "run_card_undo", "run_card_deliver":
 					m.haptics.TriggerClick()
 					return m.runCardAction(rng.Ref, strings.TrimPrefix(rng.Kind, "run_card_"))
@@ -741,12 +725,6 @@ func (m Model) handleStreamClick(x, y, topY int) (tea.Model, tea.Cmd) {
 			m.removePendingAttachment(idx)
 			m.haptics.TriggerClick()
 		}
-	case "strip":
-		m.haptics.TriggerClick()
-		if idx >= 0 && idx < len(hit.stripIDs) {
-			return m.openForgeOnChange(hit.stripIDs[idx])
-		}
-		return m.openChangeHistory()
 	case "agent":
 		if idx >= 0 && idx < hit.agentCount {
 			m.agentSel = idx
@@ -798,9 +776,6 @@ func (m Model) hoverTargetAt(x, y, w, h int) string {
 		return ""
 	}
 	topY := l.bodyTop
-	if m.activeTab == TabChanges {
-		return m.forgeHoverAt(x, y, topY, w, h)
-	}
 	vpEndY, hit := m.streamViewportEndY(topY, w, h)
 	vpTopY := topY + m.streamBannerHeight(w)
 	if y >= vpTopY && y < vpEndY {

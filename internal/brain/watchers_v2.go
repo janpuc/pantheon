@@ -245,8 +245,7 @@ func (s *Store) RecordIncidentFinding(ctx context.Context, spaceID, watcherID, f
 							oneLineIncidentText(inc.Fingerprint, 120) + ".",
 						OpenedAt: now,
 					}
-					if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO blocked_items (`+blockedCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`),
-						item.ID, item.SpaceID, item.AgentID, item.Kind, item.Title, item.Body, item.Resume, item.OpenedAt, "", "", ""); err != nil {
+					if err := s.insertBlockedTx(ctx, tx, item); err != nil {
 						return err
 					}
 					inc.BlockedID, inc.State = item.ID, "blocked"

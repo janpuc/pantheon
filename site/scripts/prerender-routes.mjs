@@ -13,7 +13,7 @@ const routes = [
   {
     dir: "docs/quickstart",
     title: "Quickstart | Pantheon Docs",
-    description: "Run Pantheon locally in two minutes with SQLite or deploy to Kubernetes with Helm OCI, PostgreSQL, and Restate.",
+    description: "Run Pantheon locally in two minutes with SQLite or deploy to Kubernetes with Helm OCI, and PostgreSQL.",
   },
   {
     dir: "docs/concepts",
@@ -23,7 +23,7 @@ const routes = [
   {
     dir: "docs/architecture",
     title: "Architecture | Pantheon Docs",
-    description: "Single-binary control plane topology, interactive Stream vs Restate durable workflows, storage schema, and AG-UI SSE.",
+    description: "Single-binary control plane topology, interactive Stream vs durable runs, storage schema, and AG-UI SSE.",
   },
   {
     dir: "docs/configuration",
@@ -43,7 +43,7 @@ const routes = [
   {
     dir: "docs/workflows-and-superpowers",
     title: "Workflows and Superpowers | Pantheon Docs",
-    description: "Restate Virtual Objects, mise-first worker Jobs, multi-language sensors, wake conditions, live previews, and Best-of-2 races.",
+    description: "Durable runs on Postgres, mise-first worker Jobs, multi-language sensors, wake conditions, live previews, and Best-of-2 races.",
   },
   {
     dir: "docs/cli-tui",

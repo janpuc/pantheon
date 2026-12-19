@@ -50,21 +50,6 @@ persistence:
   storageClass: ""
   size: 2Gi
 
-restate:
-  enabled: true                   # Deploys in-cluster Restate StatefulSet
-  externalIngressUrl: ""          # Optional external Restate ingress
-  externalAdminUrl: ""            # Optional external Restate admin
-  image:
-    repository: docker.io/restatedev/restate
-    tag: "1.8.1"
-  persistence:
-    enabled: true
-    storageClass: ""
-    size: 1Gi
-  resources:
-    requests: { cpu: 25m, memory: 128Mi }
-    limits: { memory: 512Mi }
-
 worker:
   mode: auto                      # auto | agent | bundle
   driver: k8s-job                 # k8s-job | agent-sandbox | local
@@ -118,7 +103,7 @@ gateway:
   mcpBaseUrl: ""                  # Optional MCP proxy base URL
   mcpRoutes: []                   # Allowed MCP route names (default empty)
   defaultModel: ""                # Default foreground model ID
-  models: []                      # String IDs or { id, costTier, pool, inputCostPerM, outputCostPerM }
+  models: []                      # { id, costTier, pool, family, pricing, omitTemperature, anthropicWire, chatML }
   apiKeySecretRef:
     name: ""
     key: token
@@ -221,7 +206,7 @@ The server config and Helm value `worker.mode` default to `auto`. Auto always us
 
 Set it with `PUT /api/v1/projects/{id}/delivery` and a JSON body such as `{"delivery":"review"}`. The create or update endpoint also accepts `delivery`. An omitted value preserves the existing setting on update. Project detail returns the setting as `project.delivery`.
 
-A mirrored Space pushes main without force. Configure `PANTHEON_GITHUB_TOKEN` with repository contents write permission, checks read permission and Actions read permission for job log tails on GitHub. Auto delivery watches check runs for up to 20 minutes per pushed commit. It tries one repair on red CI and reverts a delivery if the repair fails or also has red CI. Restate preserves the watch and repair dispatch across restarts. Without Restate, an in-flight watch or direct repair is not resumed after a restart. Recorded Git commits and delivery events remain.
+A mirrored Space pushes main without force. Configure `PANTHEON_GITHUB_TOKEN` with repository contents write permission, checks read permission and Actions read permission for job log tails on GitHub. Auto delivery watches check runs for up to 20 minutes per pushed commit. It tries one repair on red CI and reverts a delivery if the repair fails or also has red CI. The run journal preserves the watch and repair dispatch across restarts. Recorded Git commits and delivery events remain.
 
 ### Worker Budgets
 
@@ -265,7 +250,7 @@ In agent mode on an existing Space, the automatic Go sensors are scoped to the c
 ### Full-Stack Observability (`serviceMonitor`, `grafanaDashboard`, `telemetry`)
 
 - **Structured JSON logs:** emitted consistently by `pantheond`, `pantheon-sub-runner`, and `SandboxWarmPool` / `k8s-job` workers with trace and run correlation IDs.
-- **Distributed tracing (W3C `traceparent`):** propagated end to end across API, Restate, `pantheon-sub-runner`, and workers. Inspect traces at `GET /api/v1/traces/{trace_id}` or `GET /api/v1/runs/{id}/trace`, configure local retention via `telemetry.traceRetentionDays`, and optionally stream spans to an OTLP collector via `telemetry.otlpEndpoint` (`OTEL_EXPORTER_OTLP_ENDPOINT`).
+- **Distributed tracing (W3C `traceparent`):** propagated end to end across API, runs, `pantheon-sub-runner`, and workers. Inspect traces at `GET /api/v1/traces/{trace_id}` or `GET /api/v1/runs/{id}/trace`, configure local retention via `telemetry.traceRetentionDays`, and optionally stream spans to an OTLP collector via `telemetry.otlpEndpoint` (`OTEL_EXPORTER_OTLP_ENDPOINT`).
 - **Prometheus and Grafana:** enable `serviceMonitor.enabled: true` to scrape `/metrics` on both `pantheond` and `pantheon-sub-runner` (when `subscriptionRunner.enabled: true`), and enable `grafanaDashboard.enabled: true` to deploy the built-in `Pantheon AI Workspace` dashboard (`ConfigMap` + `grafana.integreatly.org/v1beta1` `GrafanaDashboard`).
 
 ---
@@ -393,7 +378,6 @@ On Apple Silicon macOS (`darwin/arm64`), the `pantheon` TUI links `AppKit` in-pr
 | --- | --- |
 | `PANTHEON_CONFIG` | Path to declarative server YAML config (`/etc/pantheon/config.yaml`) |
 | `PANTHEON_LISTEN_ADDR` | HTTP listen address (default `:8080`) |
-| `PANTHEON_RESTATE_LISTEN_ADDR` | Internal Restate service listen address (default `:9080`) |
 | `PANTHEON_DB_DRIVER` | Database backend: `sqlite` or `postgres` |
 | `PANTHEON_DB_DSN` | SQLite file path or PostgreSQL connection URI |
 | `PANTHEON_ARTIFACT_DIR` | Persistent directory for uploaded files and worker bundles (default `/data/artifacts`) |
@@ -439,9 +423,6 @@ On Apple Silicon macOS (`darwin/arm64`), the `pantheon` TUI links `AppKit` in-pr
 | `PANTHEON_GIT_HOST` | Custom forge hostname for GitHub Enterprise, Gitea, or Forgejo |
 | `PANTHEON_GIT_API_BASE` | Explicit forge REST API base URL override |
 | `PANTHEON_PROVIDER_<NAME>_API_KEY` | Bearer key for a named direct provider declared under `providers:` |
-| `PANTHEON_RESTATE_INGRESS_URL` | Restate Ingress URL (`http://pantheon-restate:8080`) |
-| `PANTHEON_RESTATE_ADMIN_URL` | Restate Admin URL (`http://pantheon-restate:9070`) |
-| `PANTHEON_RESTATE_SELF_URL` | Callback URL Restate uses to reach `pantheond` (`http://pantheon:9080`) |
 | `PANTHEON_WORKER_IMAGE` | Container image for ephemeral worker Jobs and WarmPool pods |
 | `PANTHEON_WORKER_NAMESPACE` | Kubernetes namespace where worker Jobs run (detected automatically in-cluster) |
 | `PANTHEON_WORKER_TOOL_CACHE_PVC` | Optional PVC name mounted as shared `mise` tool cache |

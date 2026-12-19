@@ -48,7 +48,7 @@ func TestVerifiedRunUsesSpaceDeliveryMode(t *testing.T) {
 			if err != nil || (files["main.go"] != "") != (tc.delivery == brain.DeliveryAuto) {
 				t.Fatalf("main: %+v %v", files, err)
 			}
-			items, err := m.Brain.Store.ListEvents(t.Context(), "conversation", "mounted", 10)
+			items, err := m.Brain.Store.ListEvents(t.Context(), "mounted", 10)
 			if err != nil || len(items) != 2 || items[0].Kind != brain.EventRunCard || items[1].Kind != brain.EventRunCard {
 				t.Fatalf("conversation: %+v %v", items, err)
 			}

@@ -42,7 +42,7 @@ func TestKeyTableReadlineSafeDefaults(t *testing.T) {
 		}
 	}
 	want := map[string]string{
-		"ctrl+p": "palette", "alt+u": "usage", "ctrl+g": "usage", "f1": "help", "ctrl+/": "help", "ctrl+_": "help",
+		"ctrl+p": "palette", "alt+u": "usage", "ctrl+g": "usage", "ctrl+/": "help", "ctrl+_": "help",
 		"alt+/": "side_peek",
 	}
 	for key, action := range want {
@@ -52,7 +52,7 @@ func TestKeyTableReadlineSafeDefaults(t *testing.T) {
 	}
 	// Every Alt chord of the global and Stream surfaces has a path that does not need Option as Meta.
 	nonOption := map[string][]string{
-		"usage": {"ctrl+g"}, "help": {"f1"}, "send_now": {"ctrl+enter"}, "focus_blocks": {"tab"},
+		"usage": {"ctrl+g"}, "help": {"ctrl+/"}, "send_now": {"ctrl+enter"}, "focus_blocks": {"tab"},
 	}
 	for action, keys := range nonOption {
 		for _, key := range keys {
@@ -167,33 +167,6 @@ func TestDocsKeyTablesMatchTheKeyTable(t *testing.T) {
 	}
 }
 
-func TestKeyTableCapitalsGuardDestructiveForgeActions(t *testing.T) {
-	kb := DefaultKeyMap()
-	for key, action := range map[string]string{"L": "forge_land", "A": "forge_abandon", "X": "forge_cancel"} {
-		if got := kb.ActionFor(key, SurfaceForge); got != action {
-			t.Fatalf("%s resolves to %q, want %q", key, got, action)
-		}
-		spec, _ := kb.Spec(action)
-		if !spec.Guarded {
-			t.Fatalf("%s must be guarded", action)
-		}
-	}
-	if got := kb.ActionFor("l", SurfaceForge); got != "forge_open" {
-		t.Fatalf("l must inspect, got %q", got)
-	}
-	if got := kb.ActionFor("enter", SurfaceForge); got != "forge_open" {
-		t.Fatalf("Enter must inspect, got %q", got)
-	}
-	for _, lower := range []string{"a", "x"} {
-		if got := kb.ActionFor(lower, SurfaceForge); got != "" {
-			t.Fatalf("%s must not act, got %q", lower, got)
-		}
-		if _, ok := kb.GuardedHint(lower, SurfaceForge); !ok {
-			t.Fatalf("%s must hint at the guarded capital", lower)
-		}
-	}
-}
-
 func TestKeyMapLoadsLegacyConfigCleanly(t *testing.T) {
 	dir := t.TempDir()
 	legacy := "theme = \"dark\"\n\n[keybindings]\npalette = \"ctrl+k\"\nusage = \"ctrl+u\"\nhelp = \"ctrl+/\"\nfork_mode = \"alt+f\"\n" +
@@ -202,7 +175,7 @@ func TestKeyMapLoadsLegacyConfigCleanly(t *testing.T) {
 		t.Fatal(err)
 	}
 	kb := LoadFromDir(dir).KeyBindings
-	for action, want := range map[string]string{"palette": "ctrl+p", "usage": "alt+u,ctrl+g", "help": "f1,ctrl+/", "side_peek": "alt+/", "scroll_top": "ctrl+home", "undo": "alt+x"} {
+	for action, want := range map[string]string{"palette": "ctrl+p", "usage": "alt+u,ctrl+g", "help": "ctrl+/", "side_peek": "alt+/", "scroll_top": "ctrl+home", "undo": "alt+x"} {
 		if got := kb.Key(action); got != want {
 			t.Fatalf("%s = %q, want %q", action, got, want)
 		}

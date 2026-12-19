@@ -356,19 +356,18 @@ type InboxCard struct {
 }
 
 type Task struct {
-	ID                 string     `json:"id"`
-	ProjectID          string     `json:"project_id"`
-	Title              string     `json:"title"`
-	Brief              string     `json:"brief"`
-	Kind               TaskKind   `json:"kind"`
-	Status             TaskStatus `json:"status"`
-	Priority           int        `json:"priority"`
-	ClaimedByRunID     string     `json:"claimed_by_run_id,omitempty"`
-	RestateAwakeableID string     `json:"restate_awakeable_id,omitempty"`
-	Card               *InboxCard `json:"card,omitempty"`
-	DependsOn          []string   `json:"depends_on,omitempty"`
-	CreatedAt          time.Time  `json:"created_at"`
-	UpdatedAt          time.Time  `json:"updated_at"`
+	ID             string     `json:"id"`
+	ProjectID      string     `json:"project_id"`
+	Title          string     `json:"title"`
+	Brief          string     `json:"brief"`
+	Kind           TaskKind   `json:"kind"`
+	Status         TaskStatus `json:"status"`
+	Priority       int        `json:"priority"`
+	ClaimedByRunID string     `json:"claimed_by_run_id,omitempty"`
+	Card           *InboxCard `json:"card,omitempty"`
+	DependsOn      []string   `json:"depends_on,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
 type EventKind string
@@ -437,10 +436,17 @@ type Claim struct {
 	Confidence   float64         `json:"confidence"`
 	VerifyCmd    string          `json:"verify_cmd,omitempty"`
 	ExpiresAt    *time.Time      `json:"expires_at,omitempty"`
-	Embedding    []float32       `json:"-"`
-	Score        float64         `json:"score,omitempty"`
-	CreatedAt    time.Time       `json:"created_at"`
-	UpdatedAt    time.Time       `json:"updated_at"`
+	// Author says who left the note: "chat" or an agent name. About lists other Spaces the
+	// note is addressed to, so their next run reads it. Nothing is delivered, nothing wakes.
+	Author string `json:"author,omitempty"`
+	// Model is the exact model that wrote the note, kept so later audits can judge whether
+	// notes help and which models write good ones.
+	Model     string    `json:"model,omitempty"`
+	About     []string  `json:"about,omitempty"`
+	Embedding []float32 `json:"-"`
+	Score     float64   `json:"score,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type CompiledContext struct {
@@ -487,34 +493,33 @@ type RunOrigin struct {
 }
 
 type Run struct {
-	Origin              *RunOrigin  `json:"origin,omitempty"`
-	ID                  string      `json:"id"`
-	TaskID              string      `json:"task_id,omitempty"`
-	ProjectID           string      `json:"project_id"`
-	RestateInvocationID string      `json:"restate_invocation_id,omitempty"`
-	Engine              string      `json:"engine"`
-	TankID              string      `json:"tank_id,omitempty"`
-	Role                string      `json:"role,omitempty"`
-	Model               string      `json:"model"`
-	RouteReason         string      `json:"route_reason,omitempty"`
-	WorkerDriver        string      `json:"worker_driver"`
-	Mode                string      `json:"mode"`
-	TraceID             string      `json:"trace_id,omitempty"`
-	Status              string      `json:"status"`
-	Brief               string      `json:"brief,omitempty"`
-	StatusReason        string      `json:"status_reason,omitempty"`
-	StatusActor         string      `json:"status_actor,omitempty"`
-	StatusChangedAt     *time.Time  `json:"status_changed_at,omitempty"`
-	Steps               int         `json:"steps"`
-	InputTokens         int         `json:"input_tokens"`
-	CachedTokens        int         `json:"cached_tokens"`
-	OutputTokens        int         `json:"output_tokens"`
-	CostUSD             float64     `json:"cost_usd"`
-	Budget              RunBudget   `json:"budget"`
-	Verdict             *RunVerdict `json:"verdict,omitempty"`
-	Error               string      `json:"error,omitempty"`
-	StartedAt           time.Time   `json:"started_at"`
-	FinishedAt          *time.Time  `json:"finished_at,omitempty"`
+	Origin          *RunOrigin  `json:"origin,omitempty"`
+	ID              string      `json:"id"`
+	TaskID          string      `json:"task_id,omitempty"`
+	ProjectID       string      `json:"project_id"`
+	Engine          string      `json:"engine"`
+	TankID          string      `json:"tank_id,omitempty"`
+	Role            string      `json:"role,omitempty"`
+	Model           string      `json:"model"`
+	RouteReason     string      `json:"route_reason,omitempty"`
+	WorkerDriver    string      `json:"worker_driver"`
+	Mode            string      `json:"mode"`
+	TraceID         string      `json:"trace_id,omitempty"`
+	Status          string      `json:"status"`
+	Brief           string      `json:"brief,omitempty"`
+	StatusReason    string      `json:"status_reason,omitempty"`
+	StatusActor     string      `json:"status_actor,omitempty"`
+	StatusChangedAt *time.Time  `json:"status_changed_at,omitempty"`
+	Steps           int         `json:"steps"`
+	InputTokens     int         `json:"input_tokens"`
+	CachedTokens    int         `json:"cached_tokens"`
+	OutputTokens    int         `json:"output_tokens"`
+	CostUSD         float64     `json:"cost_usd"`
+	Budget          RunBudget   `json:"budget"`
+	Verdict         *RunVerdict `json:"verdict,omitempty"`
+	Error           string      `json:"error,omitempty"`
+	StartedAt       time.Time   `json:"started_at"`
+	FinishedAt      *time.Time  `json:"finished_at,omitempty"`
 }
 
 type ModelPolicy struct {
@@ -673,7 +678,7 @@ type SplitProjectRequest struct {
 	ClaimIDs     []string `json:"claim_ids,omitempty"`
 }
 
-// ForgeChangeStatus tracks the lifecycle state of a living Jujutsu/Git change in The Forge.
+// ForgeChangeStatus tracks the lifecycle state of a living Git change in The Forge.
 type ForgeChangeStatus string
 
 const (
@@ -688,7 +693,7 @@ const (
 	ForgeStatusDeclined  ForgeChangeStatus = "declined"
 )
 
-// ForgeChange represents one node in a Space's living Jujutsu change graph.
+// ForgeChange represents one node in a Space's living change graph.
 type ForgeChange struct {
 	ID                   string            `json:"id"`
 	SpaceID              string            `json:"space_id"`
@@ -775,7 +780,7 @@ type ForgeXRayEvent struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// ForgeCheckpoint captures a durable freeze-time snapshot (CRIU archive or jj/workspace state) for a Forge Change.
+// ForgeCheckpoint captures a durable freeze-time snapshot (CRIU archive or workspace state) for a Forge Change.
 type ForgeCheckpoint struct {
 	ID         string    `json:"id"`
 	ChangeID   string    `json:"change_id"`
@@ -783,7 +788,6 @@ type ForgeCheckpoint struct {
 	StepNum    int       `json:"step_num"`
 	Kind       string    `json:"kind"` // criu | workspace
 	Blake3Hash string    `json:"blake3_hash,omitempty"`
-	JJOpID     string    `json:"jj_op_id,omitempty"`
 	CommitID   string    `json:"commit_id,omitempty"`
 	StateJSON  string    `json:"state_json,omitempty"`
 	SizeBytes  int64     `json:"size_bytes"`

@@ -3,18 +3,17 @@ package tui
 import (
 	"strings"
 	"testing"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/janpuc/pantheon/internal/config"
 )
 
-// TestFunctionKeysReachTheirAction checks the second key of every chord that can not
-// use the Option key of a Mac keyboard.
-func TestFunctionKeysReachTheirAction(t *testing.T) {
+// TestSecondKeysReachTheirAction checks the second key of every chord that can not use the
+// Option key of a Mac keyboard. There are no function keys.
+func TestSecondKeysReachTheirAction(t *testing.T) {
 	cases := map[string]string{
-		"f2": "peek_promote", "f3": "peek_save", "f4": "queue_edit",
-		"f5": "copy_reply", "f6": "undo", "f7": "retry",
+		"ctrl+f": "peek_promote", "ctrl+s": "peek_save", "ctrl+n": "queue_edit",
+		"ctrl+t": "copy_reply", "ctrl+x": "undo", "ctrl+r": "retry",
 	}
 	m := testModel(t, 120, 36)
 	for key, action := range cases {
@@ -25,17 +24,22 @@ func TestFunctionKeysReachTheirAction(t *testing.T) {
 			t.Fatalf("%s resolves to %q, want %q", key, got, action)
 		}
 	}
+	for _, spec := range m.keys.AllActions() {
+		if strings.Contains(m.keys.Key(spec.Action), "f1") || strings.Contains(m.keys.Key(spec.Action), ",f") {
+			t.Fatalf("%s is bound to a function key", spec.Action)
+		}
+	}
 }
 
-// TestFunctionKeyRestoresTheQueuedMessage checks that the queued message comes back
-// with the function key as well as with Alt+Up.
-func TestFunctionKeyRestoresTheQueuedMessage(t *testing.T) {
+// TestSecondKeyRestoresTheQueuedMessage checks that the queued message comes back
+// with Ctrl+N as well as with Alt+Up.
+func TestSecondKeyRestoresTheQueuedMessage(t *testing.T) {
 	m := testModel(t, 120, 36)
 	m.streaming = true
 	m.setComposerValue("a second question")
 	next, _ := m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyEnter})
 	m = next.(Model)
-	next, _ = m.handleKeyMsgCore(keyMsg("f4"))
+	next, _ = m.handleKeyMsgCore(keyMsg("ctrl+n"))
 	m = next.(Model)
 	if len(m.queued) != 0 {
 		t.Fatalf("expected the queue to be empty, got %v", m.queued)
@@ -59,9 +63,6 @@ func TestReadlineChordsEditTheComposerAndOpenNothing(t *testing.T) {
 		}
 		if m.peek.Open {
 			t.Fatalf("%s: expected the chord to open no Side-Peek", chord)
-		}
-		if m.activeTab != TabStream {
-			t.Fatalf("%s: expected the chord to stay on Stream", chord)
 		}
 	}
 }
@@ -124,7 +125,7 @@ func TestGlobalActionsOpenTheirOverlayWithEveryKey(t *testing.T) {
 		{"palette", []string{"ctrl+p"}, func(m Model) bool { return m.palette.Open }},
 		{"models", []string{"ctrl+l"}, func(m Model) bool { return m.palette.Open }},
 		{"usage", []string{"alt+u", "ctrl+g"}, func(m Model) bool { return m.usageOpen }},
-		{"help", []string{"f1", "ctrl+/"}, func(m Model) bool { return m.shortcutsOpen }},
+		{"help", []string{"ctrl+/"}, func(m Model) bool { return m.shortcutsOpen }},
 		{"side_peek", []string{"alt+/"}, func(m Model) bool { return m.peek.Open }},
 	}
 	for _, tc := range cases {
@@ -147,33 +148,6 @@ func TestGlobalActionsOpenTheirOverlayWithEveryKey(t *testing.T) {
 func m0(t *testing.T) Model {
 	t.Helper()
 	return testModel(t, 80, 24)
-}
-
-// TestChangeHistoryOpensOnDemandAndEscCloses checks that the Stream is the only surface:
-// the old surface keys do nothing, /changes opens the history and Esc closes it.
-func TestChangeHistoryOpensOnDemandAndEscCloses(t *testing.T) {
-	for _, k := range []string{"alt+2", "shift+tab"} {
-		m := testModel(t, 120, 36)
-		next, _ := m.handleKeyMsgCore(keyMsg(k))
-		if next.(Model).activeTab != TabStream {
-			t.Fatalf("%s: expected to stay in the Stream", k)
-		}
-	}
-	m := testModel(t, 120, 36)
-	m.composer.SetValue("/changes")
-	next, _ := m.handleComposerEnter()
-	m = next.(Model)
-	if m.activeTab != TabChanges {
-		t.Fatalf("/changes: expected the change history, got tab %d", m.activeTab)
-	}
-	if header := stripOSCAndCSI(viewLines(m)[0]); !strings.Contains(header, "Changes") || !strings.Contains(header, "Esc close") {
-		t.Fatalf("expected the header to name the change history and how to close it, got %q", header)
-	}
-	next, _ = m.handleKeyMsgCore(keyMsg("esc"))
-	m = next.(Model)
-	if m.activeTab != TabStream {
-		t.Fatalf("esc: expected the Stream, got tab %d", m.activeTab)
-	}
 }
 
 // TestEnterDuringATurnQueuesTheMessageAndTheQueuedRowRenders checks the queue path.
@@ -234,51 +208,22 @@ func TestEscapeClosesTheInnermostLayerFirst(t *testing.T) {
 	}
 }
 
-// TestEscapeIgnoresInterruptRightAfterItClosedALayer checks the 400 ms guard.
-func TestEscapeIgnoresInterruptRightAfterItClosedALayer(t *testing.T) {
-	m, advance := testClockModel(t, 120, 36)
-	m.streaming = true
-	m.streamCancel = func() {}
-	m.items = []ChatItem{{Role: "assistant", Text: "partial"}}
-	m.setComposerValue("/")
-
-	next, _ := m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyEsc})
-	m = next.(Model)
-
-	next, _ = m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyEsc})
-	m = next.(Model)
-	if !m.streaming || m.items[0].Cancelled {
-		t.Fatal("expected Esc to be ignored right after it closed the slash menu")
-	}
-
-	advance(escInterruptGuard + time.Millisecond)
-	next, _ = m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyEsc})
-	m = next.(Model)
-	if m.streaming {
-		t.Fatal("expected Esc to interrupt the turn after the guard")
-	}
-	if !m.items[0].Cancelled {
-		t.Fatal("expected the reply to be marked as interrupted")
-	}
-}
-
-// TestEscapeInterruptsTheTurnWhenNoLayerIsOpen checks the last step of the ladder.
-func TestEscapeInterruptsTheTurnWhenNoLayerIsOpen(t *testing.T) {
+// TestEscapeNeverStopsTheTurn checks that Esc only goes back and leaves the turn running.
+func TestEscapeNeverStopsTheTurn(t *testing.T) {
 	m := testModel(t, 120, 36)
 	m.streaming = true
 	m.streamCancel = func() {}
 	m.items = []ChatItem{{Role: "assistant", Text: "partial"}}
-	next, _ := m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyEsc})
-	m = next.(Model)
-	if m.streaming {
-		t.Fatal("expected Esc to interrupt the turn")
+	for range 3 {
+		next, _ := m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyEsc})
+		m = next.(Model)
 	}
-	if !m.items[0].Cancelled {
-		t.Fatal("expected the reply to be marked as interrupted")
+	if !m.streaming || m.items[0].Cancelled {
+		t.Fatal("expected Esc to leave the running turn alone, Ctrl+C interrupts")
 	}
 }
 
-// TestBangWithoutLocalDoesNotEnterCommandMode is Law 1: the shell needs /local first.
+// TestBangWithoutLocalDoesNotEnterCommandMode: the shell needs a folder to run in.
 func TestBangWithoutLocalDoesNotEnterCommandMode(t *testing.T) {
 	m := testModel(t, 120, 36)
 	next, _ := m.handleKeyMsgCore(runeKey('!'))
@@ -286,19 +231,19 @@ func TestBangWithoutLocalDoesNotEnterCommandMode(t *testing.T) {
 	if m.composerMode == modeCommand {
 		t.Fatal("expected the ! shell to stay closed without /local")
 	}
-	if !strings.Contains(m.notice, "/local") {
-		t.Fatalf("expected a notice that names /local, got %q", m.notice)
+	if !strings.Contains(m.notice, "folder") {
+		t.Fatalf("expected a notice that names the folder, got %q", m.notice)
 	}
 }
 
-// TestBangAfterLocalEntersCommandMode is the other side of Law 1.
-func TestBangAfterLocalEntersCommandMode(t *testing.T) {
+// TestBangInAFolderEntersCommandMode is the other side: with a folder, ! opens the shell.
+func TestBangInAFolderEntersCommandMode(t *testing.T) {
 	m := testModel(t, 120, 36)
-	m.pinnedDir = t.TempDir()
+	m.herePath = t.TempDir()
 	next, _ := m.handleKeyMsgCore(runeKey('!'))
 	m = next.(Model)
 	if m.composerMode != modeCommand {
-		t.Fatalf("expected the ! shell to open after /local, got mode %d", m.composerMode)
+		t.Fatalf("expected the ! shell to open in a folder, got mode %d", m.composerMode)
 	}
 	if m.notice != "" {
 		t.Fatalf("expected no notice, got %q", m.notice)
@@ -307,7 +252,7 @@ func TestBangAfterLocalEntersCommandMode(t *testing.T) {
 
 // TestEscapeWalksTheLadderFromTheInsideOut checks the order of the Esc ladder.
 func TestEscapeWalksTheLadderFromTheInsideOut(t *testing.T) {
-	m, advance := testClockModel(t, 120, 36)
+	m, _ := testClockModel(t, 120, 36)
 	m.streaming = true
 	m.streamCancel = func() {}
 	m.items = []ChatItem{{Role: "assistant", Text: "partial"}}
@@ -335,11 +280,10 @@ func TestEscapeWalksTheLadderFromTheInsideOut(t *testing.T) {
 		t.Fatal("expected the turn to survive the composer mode")
 	}
 
-	// With every layer closed, Esc interrupts the turn once the guard has passed.
-	advance(escInterruptGuard + time.Millisecond)
+	// With every layer closed, Esc still leaves the turn running.
 	next, _ = m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyEsc})
 	m = next.(Model)
-	if m.streaming {
-		t.Fatal("expected Esc to interrupt the turn")
+	if !m.streaming {
+		t.Fatal("expected Esc to leave the turn running")
 	}
 }

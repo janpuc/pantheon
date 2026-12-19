@@ -26,9 +26,6 @@ func (m *Manager) recordRunFork(ctx context.Context, in RunInput, kind string, a
 }
 
 func (m *Manager) recordRunOutcome(ctx context.Context, in RunInput, ch *brain.ForgeChange, state, diff, reason string) error {
-	if in.Origin == nil {
-		return nil
-	}
 	card := brain.RunCard{RunID: in.RunID, SpaceID: in.ProjectID, State: state, DiffStat: strings.TrimSpace(diff)}
 	card.SetChange(ch)
 	switch state {
@@ -53,9 +50,6 @@ func (m *Manager) recordRunOutcome(ctx context.Context, in RunInput, ch *brain.F
 }
 
 func (m *Manager) recordRunStart(ctx context.Context, in RunInput) error {
-	if in.Origin == nil {
-		return nil
-	}
 	card := brain.RunCard{RunID: in.RunID, SpaceID: in.ProjectID, State: "started", Text: "Started work in " + in.ProjectID + ".", Model: in.Model}
 	if ch, err := m.Brain.Store.GetForgeChangeByRun(ctx, in.RunID); err == nil {
 		card.SetChange(ch)

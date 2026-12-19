@@ -1,10 +1,8 @@
 package redact
 
 import (
-	"fmt"
 	"math"
 	"regexp"
-	"sort"
 	"strings"
 )
 
@@ -130,68 +128,6 @@ func ScanLabels(text string) []string {
 		}
 	}
 	return out
-}
-
-// ScanFiles inspects a map of relative file paths to contents for leaked credentials in deterministic order.
-func ScanFiles(files map[string]string) []FileFinding {
-	if len(files) == 0 {
-		return nil
-	}
-	paths := make([]string, 0, len(files))
-	for p := range files {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
-
-	var findings []FileFinding
-	for _, p := range paths {
-		for idx, line := range strings.Split(files[p], "\n") {
-			if strings.TrimSpace(line) == "" {
-				continue
-			}
-			for _, rule := range Rules {
-				if rule.ID == "jwt-token" || rule.ID == "bearer-header" {
-					continue
-				}
-				if loc := rule.Pattern.FindStringIndex(line); loc != nil {
-					findings = append(findings, FileFinding{
-						Path:    p,
-						Line:    idx + 1,
-						Rule:    rule.ID,
-						Snippet: RedactMatch(line, loc[0], loc[1]),
-					})
-					break
-				}
-			}
-		}
-	}
-	return findings
-}
-
-// FormatFileFindings returns a concise summary of detected file secrets.
-func FormatFileFindings(findings []FileFinding) string {
-	if len(findings) == 0 {
-		return ""
-	}
-	parts := make([]string, len(findings))
-	for i, f := range findings {
-		parts[i] = fmt.Sprintf("%s:%d [%s]", f.Path, f.Line, f.Rule)
-	}
-	return strings.Join(parts, ", ")
-}
-
-// RedactMatch redacts the matched slice [start:end] inside line, keeping at most a 6-byte prefix.
-func RedactMatch(line string, start, end int) string {
-	match := line[start:end]
-	prefix := ""
-	if len(match) > 6 {
-		prefix = match[:6]
-	}
-	redacted := strings.TrimSpace(line[:start] + prefix + "[REDACTED]" + line[end:])
-	if len(redacted) > 120 {
-		return redacted[:120]
-	}
-	return redacted
 }
 
 // IsLikelyPlaceholder reports whether v looks like an example/template placeholder value.

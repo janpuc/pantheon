@@ -368,8 +368,8 @@ func (s *Server) Handler() http.Handler {
 		{"guard.override", "POST /api/v1/guard/override", "Grant a single-use scoped override for one exact hard-denied command", s.handleGrantGuardOverride(), nil, ps("space_id|Space ID for the audit event", "agent_id|Agent ID that owns the blocked command", "blocked_id|Optional irreversible Blocked item to close", "command*|Exact blocked shell command", "rule|Hard-deny rule name", "reason*|Jan's reason for the single-use override")},
 
 		{"stream.events", "GET /api/v1/stream/events", "List recent Stream events", listEP("events", func(r *http.Request) ([]brain.Event, error) {
-			return s.Brain.Store.ListEvents(r.Context(), firstNonEmptyStr(r.URL.Query().Get("session_id"), "default"), r.URL.Query().Get("project_id"), 60)
-		}), ps("session_id|Session ID (default 'default')", "project_id|Optional project ID filter", "limit|integer|Maximum events to return"), nil},
+			return s.Brain.Store.ListEvents(r.Context(), r.URL.Query().Get("project_id"), 60)
+		}), ps("project_id|Space ID, empty for the global Stream", "limit|integer|Maximum events to return"), nil},
 		{"stream.chat", "POST /api/v1/stream/chat", "Send a Stream prompt or quick question", s.handleChat, nil, ps("message*|Prompt text", "project_id|Optional project context", "model|Optional explicit model override", "timezone|IANA time zone for this session", "fork|boolean|Run as quick question without saving to thread", "local_context|object|Optional local workspace metadata and @referenced files")},
 		{"stream.undo", "POST /api/v1/stream/undo", "Undo the last Stream turn", s.handleUndoLastTurn(), nil, ps("session_id|Session ID", "project_id|Optional project ID")},
 		{"stream.suggest", "POST /api/v1/stream/suggest", "Suggest inline ghost-text completion for the Stream composer", s.handleSuggestStream(), nil, ps("project_id|Optional mounted project ID for hot context", "prefix*|Current composer text before the cursor", "local_dir|Optional short path or basename of pinned local workspace", "git_branch|Optional active git branch in the pinned local workspace", "recent_files|array|Optional list of up to 6 recently referenced or edited filenames", "last_local_cmd|Optional summary of the most recent local command, exit code, and output snippet", "mode|Optional composer mode: normal, question, command, or next_step")},
@@ -396,7 +396,7 @@ func (s *Server) Handler() http.Handler {
 		{"runs.cancel", "POST /api/v1/runs/{id}/cancel", "Cancel an active worker run", s.handleCancelRun(), nil, nil},
 		{"traces.get", "GET /api/v1/traces/{trace_id}", "Get distributed trace waterfall spans by W3C trace ID", s.handleGetTrace(), ps("limit|integer|Maximum spans to return"), nil},
 
-		{"forge.list", "GET /api/v1/forge/changes", "List living Jujutsu/Git changes in The Forge", s.handleListForgeChanges(), ps("space_id|Optional Space ID filter", "status|Optional status filter (forging, gate, ready, landed, abandoned, conflict)", "limit|integer|Maximum changes to return"), nil},
+		{"forge.list", "GET /api/v1/forge/changes", "List changes", s.handleListForgeChanges(), ps("space_id|Optional Space ID filter", "status|Optional status filter (forging, gate, ready, landed, abandoned, conflict)", "limit|integer|Maximum changes to return"), nil},
 		{"forge.get", "GET /api/v1/forge/changes/{id}", "Get details, structural diff, and preview metadata for a Forge change", s.handleGetForgeChange(), ps("space_id|Space for an unqualified change number"), nil},
 		{"forge.sync", "POST /api/v1/forge/changes", "Create or synchronize a living Forge change node", s.handleSyncForgeChange(), nil, ps("space_id*|Target Space slug", "title*|Short change title", "summary|Change summary", "status|Change status (forging, gate, ready, conflict)", "parent_ids|array|Parent change or commit IDs", "files|object|Map of relative file paths to contents", "preview_url|Optional live preview URL", "screenshot_artifact_id|Optional screenshot artifact ID")},
 		{"forge.land", "POST /api/v1/forge/changes/{id}/land", "Land a Forge change directly onto the Space main branch and refresh SCIP symbols", s.handleLandForgeChange(), ps("space_id|Space for an unqualified change number"), nil},
@@ -810,7 +810,7 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "degraded", "error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ready", "database_driver": s.Brain.Store.Driver(), "restate_enabled": s.Workflows.RestateEnabled()})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ready", "database_driver": s.Brain.Store.Driver()})
 }
 
 type jsonRPCReq struct {

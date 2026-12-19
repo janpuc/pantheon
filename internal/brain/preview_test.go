@@ -111,6 +111,9 @@ func TestPreviewLookupTouchAndResponseFlag(t *testing.T) {
 func TestPreviewSchemaMigrationAddsColumns(t *testing.T) {
 	s := newSpineTestStore(t)
 	ctx := context.Background()
+	if s.Driver() == DriverPostgres {
+		t.Skip("SQLite schema introspection")
+	}
 	var cols int
 	if err := s.queryRow(ctx, `SELECT COUNT(*) FROM pragma_table_info('previews') WHERE name IN ('blob_hash', 'target_url', 'sandbox_json')`).Scan(&cols); err != nil || cols != 3 {
 		t.Fatalf("preview new columns = %d, %v, want 3", cols, err)

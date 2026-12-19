@@ -329,31 +329,6 @@ func (m *Manager) loadMythSeen(ctx context.Context) map[string]bool {
 	return out
 }
 
-func (m *Manager) markMythSeen(ctx context.Context, key string) error {
-	key = strings.TrimSpace(key)
-	if key == "" {
-		return nil
-	}
-	seen := m.loadMythSeen(ctx)
-	if seen[key] {
-		return nil
-	}
-	seen[key] = true
-	keys := make([]string, 0, len(seen))
-	for existing := range seen {
-		keys = append(keys, existing)
-	}
-	sort.Strings(keys)
-	if len(keys) > mythSeenLimit {
-		keys = keys[len(keys)-mythSeenLimit:]
-	}
-	raw, err := json.Marshal(keys)
-	if err != nil {
-		return err
-	}
-	return m.Brain.Store.SetMeta(ctx, mythSeenKey, string(raw))
-}
-
 func claimMythFromMeta(meta map[string]string) (string, *MythDiscovery, map[string]string) {
 	updates := map[string]string{}
 	seen := map[string]bool{}
@@ -399,21 +374,6 @@ func claimMythFromMeta(meta map[string]string) (string, *MythDiscovery, map[stri
 		return rendered, nil, updates
 	}
 	return "", nil, updates
-}
-
-func (m *Manager) consumeMythDiscovery(ctx context.Context) (string, *MythDiscovery) {
-	var rendered string
-	var myth *MythDiscovery
-	_, err := m.Brain.Store.MutateMetaAndAppendOrderedEvent(ctx, []string{mythPendingKey, mythLatestKey, mythSeenKey},
-		func(meta map[string]string) (map[string]string, brain.OrderedEventInput, error) {
-			r, d, updates := claimMythFromMeta(meta)
-			rendered, myth = r, d
-			return updates, brain.OrderedEventInput{Kind: brain.EventUsageUpdated, Data: json.RawMessage(`{"myth_consumed":true}`)}, nil
-		})
-	if err != nil {
-		return "", nil
-	}
-	return rendered, myth
 }
 
 func (m *Manager) appendRevealWithAtomicMyth(ctx context.Context, spaceID string, reveal *MorningReveal) error {

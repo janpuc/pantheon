@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/janpuc/pantheon/internal/modelinfo"
+
 	"github.com/janpuc/pantheon/internal/auth"
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
@@ -239,6 +241,8 @@ func TestStreamSuggestRawCompletionsBPEAndFallback(t *testing.T) {
 
 	// 2. With roles.microTask (Qwen3) -> calls /completions with open <|im_start|>user\n<sendPrefix>,
 	// stripping trailing space before sending and stripping single leading space from response.
+	t.Cleanup(func() { modelinfo.Load(nil) })
+	modelinfo.Load(map[string]modelinfo.Info{"local/qwen3-1.7b": {Traits: modelinfo.Traits{ChatML: true}}})
 	rt.SetRolesConfig(router.RolesConfig{MicroTask: "local/qwen3-1.7b"})
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", bytes.NewBufferString(`{"project_id":"todo-demo","prefix":"Check why the flux "}`)))
@@ -395,6 +399,8 @@ func TestStreamSuggestRichWorkspaceContextAndAnthropicCompatibility(t *testing.T
 	defer mockGW.Close()
 
 	rt := router.New(store, "gemini/gemini-4-neon")
+	t.Cleanup(func() { modelinfo.Load(nil) })
+	modelinfo.Load(map[string]modelinfo.Info{"local/qwen3-1.7b": {Traits: modelinfo.Traits{ChatML: true}}})
 	rt.SetRolesConfig(router.RolesConfig{MicroTask: "local/qwen3-1.7b"})
 	au, _ := auth.New(ctx, auth.Config{Mode: "none"})
 	srv := &Server{
@@ -451,6 +457,7 @@ func TestStreamSuggestRichWorkspaceContextAndAnthropicCompatibility(t *testing.T
 	}
 
 	// 2. Anthropic Claude 5.5 microTask goes straight to /chat/completions and omits temperature + chat_template_kwargs.
+	modelinfo.Load(map[string]modelinfo.Info{"anthropic/claude-haiku-5-5": {Traits: modelinfo.Traits{AnthropicWire: true, OmitTemperature: true}}})
 	rt.SetRolesConfig(router.RolesConfig{MicroTask: "anthropic/claude-haiku-5-5"})
 	capturedPath = ""
 	capturedBody = nil
@@ -547,6 +554,8 @@ func TestStreamSuggestSingleLetterExamplesAndSanitizeFirewall(t *testing.T) {
 	defer mockGW.Close()
 
 	rt := router.New(store, "gemini/gemini-4-neon")
+	t.Cleanup(func() { modelinfo.Load(nil) })
+	modelinfo.Load(map[string]modelinfo.Info{"local/qwen3-1.7b": {Traits: modelinfo.Traits{ChatML: true}}})
 	rt.SetRolesConfig(router.RolesConfig{MicroTask: "local/qwen3-1.7b"})
 	au, _ := auth.New(ctx, auth.Config{Mode: "none"})
 	srv := &Server{

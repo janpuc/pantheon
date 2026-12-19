@@ -1,9 +1,10 @@
 package tui
 
 import (
-	"github.com/janpuc/pantheon/internal/brain"
 	"strings"
 	"testing"
+
+	"github.com/janpuc/pantheon/internal/brain"
 )
 
 // TestPickerNeverCutsThePoolTextOfAModel checks that the pool of a model is never cut

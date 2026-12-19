@@ -6,17 +6,9 @@ import (
 	"testing"
 )
 
-func TestResolveLaunchDirPureRemoteFirstAndSessionOptIn(t *testing.T) {
-	// 1. Plain pantheon (no --local, no --dir) starts pure remote-first ("").
-	got, err := resolveLaunchDir(false, "")
-	if err != nil {
-		t.Fatalf("resolveLaunchDir empty: %v", err)
-	}
-	if got != "" {
-		t.Fatalf("expected pure remote mode (empty pinnedDir) by default, got %q", got)
-	}
-
-	// 2. Explicit --local opts in to os.Getwd() for this session only.
+// "here" is always the folder the pane runs in, and access starts off. Only --local or --dir
+// start with it on.
+func TestResolveLaunchDirHereIsTheFolderAndAccessStartsOff(t *testing.T) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatalf("Getwd: %v", err)
@@ -25,21 +17,17 @@ func TestResolveLaunchDirPureRemoteFirstAndSessionOptIn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Abs: %v", err)
 	}
-	gotLocal, err := resolveLaunchDir(true, "")
-	if err != nil {
-		t.Fatalf("resolveLaunchDir(--local): %v", err)
+	got, on, err := resolveLaunchDir(false, "")
+	if err != nil || got != absCwd || on {
+		t.Fatalf("plain launch: dir=%q on=%v err=%v, want %q off", got, on, err, absCwd)
 	}
-	if gotLocal != absCwd {
-		t.Fatalf("resolveLaunchDir(--local) = %q, want %q", gotLocal, absCwd)
+	got, on, err = resolveLaunchDir(true, "")
+	if err != nil || got != absCwd || !on {
+		t.Fatalf("--local: dir=%q on=%v err=%v, want %q on", got, on, err, absCwd)
 	}
-
-	// 3. Explicit --dir <path> opts in to a specific directory for this session only.
 	tmpDir := t.TempDir()
-	gotDir, err := resolveLaunchDir(false, tmpDir)
-	if err != nil {
-		t.Fatalf("resolveLaunchDir(--dir): %v", err)
-	}
-	if gotDir != tmpDir {
-		t.Fatalf("resolveLaunchDir(--dir) = %q, want %q", gotDir, tmpDir)
+	got, on, err = resolveLaunchDir(false, tmpDir)
+	if err != nil || got != tmpDir || !on {
+		t.Fatalf("--dir: dir=%q on=%v err=%v, want %q on", got, on, err, tmpDir)
 	}
 }

@@ -158,7 +158,7 @@ export function ProductStage({ embedded = false }: { embedded?: boolean }) {
                   {forgeLanded ? "landed on main" : forgeFrozen ? "frozen 0 B RAM" : "1 ready"}
                 </span>
               </div>
-              <span className="font-mono text-[11px] text-[var(--ink-muted)]">jj Change Graph  /git/payments-api.git</span>
+              <span className="font-mono text-[11px] text-[var(--ink-muted)]">Change graph  /git/payments-api.git</span>
             </div>
 
             <div className="border border-[var(--hairline)] bg-[var(--stone-0)] px-3.5 py-2.5 font-mono text-xs space-y-1.5">
@@ -177,7 +177,7 @@ export function ProductStage({ embedded = false }: { embedded?: boolean }) {
               </div>
               {forgeForked && (
                 <div className="flex items-center justify-between gap-2 text-[var(--oculus)]">
-                  <span className="truncate">╰─ ◇ k8m2r9-b  Forked race branch (CRIU + jj op)</span>
+                  <span className="truncate">╰─ ◇ k8m2r9-b  Forked race branch (CRIU)</span>
                   <span className="shrink-0 text-[10px]">forging</span>
                 </div>
               )}
@@ -279,7 +279,7 @@ export function ProductStage({ embedded = false }: { embedded?: boolean }) {
                 </Button>
                 {forgeLanded && (
                   <Button variant="secondary" size="md" onClick={() => setForgeLanded(false)}>
-                    <RotateCcw className="w-3.5 h-3.5 text-[var(--oculus)]" /><span>jj undo</span>
+                    <RotateCcw className="w-3.5 h-3.5 text-[var(--oculus)]" /><span>undo</span>
                   </Button>
                 )}
                 <Button variant="secondary" size="md" onClick={() => { setForgeFrozen((v) => !v); setForgeTab("steps"); }}>

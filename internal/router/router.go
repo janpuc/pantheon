@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/janpuc/pantheon/internal/modelinfo"
+
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/usage"
 )
@@ -72,6 +74,11 @@ func (r *Router) SetModelsConfig(models []ModelConfig) {
 	r.mu.Lock()
 	r.modelsCatalog = cat
 	r.mu.Unlock()
+	infos := make(map[string]modelinfo.Info, len(cat))
+	for id, mc := range cat {
+		infos[id] = mc.Info
+	}
+	modelinfo.Load(infos)
 }
 
 // ModelsConfig returns a copy of the loaded declarative models catalog.
@@ -352,37 +359,6 @@ func (r *Router) SeedDefaultTanks(ctx context.Context, llmEndpoint string, model
 	})
 }
 
-// PoolForModel maps a logical model name to its inferred quota pool using provider/subscription prefixes.
-func PoolForModel(model string) string {
-	_, _, pool, _ := InferModelDefaults(model)
-	return pool
-}
-
-// NextCrossFamilyFallback returns the first candidate from a different provider or model family
-// than currentModel, skipping failed models by lowercase model ID.
-func NextCrossFamilyFallback(currentModel string, candidates []string, failed map[string]bool) string {
-	cur := strings.TrimSpace(currentModel)
-	curFam := providerOrModelFamily(cur)
-	for _, raw := range candidates {
-		c := strings.TrimSpace(raw)
-		if c == "" || strings.EqualFold(c, cur) || failed[strings.ToLower(c)] {
-			continue
-		}
-		if cur == "" {
-			return c
-		}
-		cFam := providerOrModelFamily(c)
-		if curFam != "" && cFam != "" {
-			if cFam != curFam {
-				return c
-			}
-			continue
-		}
-		return c
-	}
-	return ""
-}
-
 // SeedSubscriptionTanks upserts included-tier tanks for caller-provided sub/* models,
 // inferring adapter/cost/pool from logical model prefixes or declarative ModelConfig.
 func (r *Router) SeedSubscriptionTanks(ctx context.Context, subEndpoint string, models []string) error {
@@ -413,22 +389,21 @@ func EstimateCostUSD(model string, inputTok, cachedTok, outputTok int) float64 {
 
 // EstimateListCostUSD estimates equivalent public API list-price USD value regardless of subscription or flat tier.
 func EstimateListCostUSD(model string, inputTok, cachedTok, outputTok int) float64 {
-	m := strings.ToLower(model)
-	if hasAnyPrefix(m, "local/", "ollama/") {
+	if hasAnyPrefix(strings.ToLower(model), "local/", "ollama/") {
 		return 0
 	}
-	inRate, outRate := 2.0, 8.0
-	switch {
-	case containsAny(m, "opus", "frontier", "pro-max"):
-		inRate, outRate = 15.0, 75.0
-	case containsAny(m, "flash-lite", "haiku", "mini", "nano", "lite", "flash"):
-		inRate, outRate = 0.25, 1.25
-	case containsAny(m, "sonnet", "pro", "codex"):
-		inRate, outRate = 3.0, 15.0
+	// The price comes from the config. A model without one is unpriced and counts as zero.
+	price, ok := modelinfo.ListPrice(model)
+	if !ok {
+		return 0
 	}
 	inputTok = max(inputTok, 0)
 	cachedTok = min(max(cachedTok, 0), inputTok)
-	return (float64(inputTok-cachedTok)*inRate + float64(cachedTok)*inRate*0.1 + float64(max(outputTok, 0))*outRate) / 1_000_000.0
+	cachedRate := price.CachedPerMTok
+	if cachedRate == 0 {
+		cachedRate = price.InputPerMTok
+	}
+	return (float64(inputTok-cachedTok)*price.InputPerMTok + float64(cachedTok)*cachedRate + float64(max(outputTok, 0))*price.OutputPerMTok) / 1_000_000.0
 }
 
 // ForegroundModel returns the currently pinned explicit foreground voice.
@@ -591,37 +566,7 @@ func tierRank(tier string) int {
 	}
 }
 
-func modelFamily(m string) string {
-	m = strings.ToLower(m)
-	for _, e := range [][2]string{
-		{"gemini", "gemini"}, {"claude", "anthropic"}, {"anthropic", "anthropic"},
-		{"gpt", "openai"}, {"openai", "openai"}, {"codex", "openai"},
-		{"deepseek", "deepseek"}, {"qwen", "qwen"}, {"minimax", "minimax"},
-	} {
-		if strings.Contains(m, e[0]) {
-			return e[1]
-		}
-	}
-	return ""
-}
-
-func providerOrModelFamily(m string) string {
-	if fam := modelFamily(m); fam != "" {
-		return fam
-	}
-	lower := strings.ToLower(strings.TrimSpace(m))
-	if lower == "" {
-		return ""
-	}
-	parts := strings.Split(lower, "/")
-	if len(parts) >= 3 && parts[0] == "sub" {
-		return parts[1]
-	}
-	if len(parts) >= 2 {
-		return parts[0]
-	}
-	return lower
-}
+func modelFamily(m string) string { return modelinfo.Family(m) }
 
 func shortModelName(m string) string {
 	if idx := strings.LastIndex(m, "/"); idx >= 0 {
@@ -636,8 +581,4 @@ func sanitizeID(s string) string { return strings.ToLower(idReplacer.Replace(s))
 
 func hasAnyPrefix(s string, prefixes ...string) bool {
 	return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(s, p) })
-}
-
-func containsAny(s string, subs ...string) bool {
-	return slices.ContainsFunc(subs, func(sub string) bool { return strings.Contains(s, sub) })
 }

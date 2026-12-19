@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/janpuc/pantheon/internal/modelinfo"
+
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/router"
@@ -163,7 +165,7 @@ func TestStatusRoutingTruthAndTankVisibility(t *testing.T) {
 	if err := srv.Router.SeedConfiguredModels(ctx, "http://api.example.test", "http://runner.example.test", []router.ModelConfig{
 		{ID: first, Tier: router.TierWorkhorse}, {ID: second, Tier: router.TierWorkhorse},
 		{ID: deep, Tier: router.TierFrontier, DisplayName: "Demo Deep", ContextWindow: 200_000},
-		{ID: "api/untiered"},
+		{ID: "api/untiered", Info: modelinfo.Info{Price: &modelinfo.Pricing{InputPerMTok: 2, CachedPerMTok: 0.2, OutputPerMTok: 8}}},
 	}); err != nil {
 		t.Fatal(err)
 	}

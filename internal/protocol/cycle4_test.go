@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/janpuc/pantheon/internal/modelinfo"
+
 	"github.com/janpuc/pantheon/internal/auth"
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/router"
@@ -33,7 +35,9 @@ func TestCycle4CommandModeSuggestPromptOmitsChatTurnsAndFramesShell(t *testing.T
 		},
 	}
 
-	rawPrompt, stops := buildSuggestRawPrompt("local/qwen3-1.7b", hot, "git st")
+	t.Cleanup(func() { modelinfo.Load(nil) })
+	modelinfo.Load(map[string]modelinfo.Info{"local/test-model-a": {Traits: modelinfo.Traits{ChatML: true}}})
+	rawPrompt, stops := buildSuggestRawPrompt("local/test-model-a", hot, "git st")
 	if strings.Contains(rawPrompt, "explain the architecture") || strings.Contains(rawPrompt, "conversational paragraph") {
 		t.Fatalf("command mode raw prompt must omit conversational chat turns, got:\n%s", rawPrompt)
 	}

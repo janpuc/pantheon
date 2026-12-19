@@ -40,8 +40,8 @@ export default function BrainDrawer({ open, onClose, projects, mountedProject, s
   const scopeOptions = useMemo(() => {
     const seen = new Set<string>(["global"]);
     const opts: Array<{ value: string; label: string; sublabel?: string; title?: string }> = [
-      { value: "", label: "All scopes", title: "Show memories across all scopes" },
-      { value: "global", label: "global", title: "Global memories" },
+      { value: "", label: "All scopes", title: "Show notes across all scopes" },
+      { value: "global", label: "global", title: "Global notes" },
     ];
     for (const p of projects) {
       const sc = `project:${p.id}`;
@@ -91,7 +91,7 @@ export default function BrainDrawer({ open, onClose, projects, mountedProject, s
         setNewText("");
         setAddOpen(false);
         await loadClaims();
-        showToast("Saved memory");
+        showToast("Saved note");
       },
       "Save failed",
       showToast
@@ -125,7 +125,7 @@ export default function BrainDrawer({ open, onClose, projects, mountedProject, s
             onClick={() => {
               setRefreshing(true);
               void apiFetch("/api/v1/brain/reflect", { method: "POST", json: { project_id: mountedProject } })
-                .then(() => showToast("Refreshed project memory"))
+                .then(() => showToast("Refreshed project notes"))
                 .finally(() => setRefreshing(false));
             }}
           >
@@ -140,7 +140,7 @@ export default function BrainDrawer({ open, onClose, projects, mountedProject, s
       {addOpen && (
         <form onSubmit={handleRetain} className="rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)] p-3.5 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-[var(--ink-primary)]">Save a memory</span>
+            <span className="text-xs font-medium text-[var(--ink-primary)]">Leave a note</span>
             <Select
               size="sm"
               align="right"
@@ -153,7 +153,7 @@ export default function BrainDrawer({ open, onClose, projects, mountedProject, s
                 { value: "experience", label: "experience" },
               ]}
               className="w-32"
-              ariaLabel="Memory layer"
+              ariaLabel="Note layer"
             />
           </div>
           <div className="flex gap-2">
@@ -179,7 +179,7 @@ export default function BrainDrawer({ open, onClose, projects, mountedProject, s
             />
             <Button type="submit" variant="secondary" size="sm">Search</Button>
           </form>
-          <Select size="sm" align="right" value={projectFilter} onChange={setProjectFilter} options={scopeOptions} className="sm:w-44" ariaLabel="Filter memories by project" />
+          <Select size="sm" align="right" value={projectFilter} onChange={setProjectFilter} options={scopeOptions} className="sm:w-44" ariaLabel="Filter notes by project" />
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -198,14 +198,14 @@ export default function BrainDrawer({ open, onClose, projects, mountedProject, s
             ))}
           </div>
           <span className="text-xs tabular-nums text-[var(--ink-muted)]">
-            {filtered.length} {filtered.length === 1 ? "memory" : "memories"}
+            {filtered.length} {filtered.length === 1 ? "note" : "notes"}
           </span>
         </div>
       </div>
 
       {filtered.length === 0 ? (
         <div className="rounded-none border border-dashed border-[var(--hairline-strong)] p-8 text-center text-xs text-[var(--ink-secondary)]">
-          No matching memories.
+          No matching notes.
           {(projectFilter || layerFilter !== "all") && (
             <div className="mt-2">
               <Button variant="ghost" size="sm" onClick={() => { setProjectFilter(""); setLayerFilter("all"); }}>Clear filters</Button>
@@ -232,11 +232,16 @@ export default function BrainDrawer({ open, onClose, projects, mountedProject, s
                     <span className="tabular-nums text-xs px-1.5 py-0.5 rounded-[2px] bg-[var(--stone-2)] text-[var(--ink-secondary)]">{c.layer}</span>
                     {c.score ? <span className="tabular-nums text-xs text-[var(--ink-muted)]">{c.score.toFixed(2)}</span> : null}
                   </div>
-                  <button type="button" onClick={() => handlePrune(c.id)} title="Remove memory" className="p-1 rounded-[2px] text-[var(--ink-muted)] hover:text-[var(--crimson)] cursor-pointer">
+                  <button type="button" onClick={() => handlePrune(c.id)} title="Remove note" className="p-1 rounded-[2px] text-[var(--ink-muted)] hover:text-[var(--crimson)] cursor-pointer">
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
                 <p className="text-[var(--ink-primary)]/90 leading-relaxed">{sanitizeHumanText(c.statement)}</p>
+                {(c.author || c.model || (c.about && c.about.length > 0)) && (
+                  <p className="text-xs tabular-nums text-[var(--ink-muted)]">
+                    {[c.author && `by ${c.author}`, c.model, c.about && c.about.length > 0 && `for ${c.about.join(", ")}`].filter(Boolean).join(" · ")}
+                  </p>
+                )}
                 {related.length > 0 && (
                   <div className="pt-0.5">
                     <button type="button" onClick={() => setExpandedRelated((p) => ({ ...p, [c.id]: !p[c.id] }))} className="inline-flex items-center gap-1 text-xs tabular-nums text-[var(--ink-secondary)] hover:text-[var(--oculus)] transition-colors cursor-pointer">

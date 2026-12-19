@@ -1,6 +1,6 @@
 # Quickstart
 
-Pantheon runs as a single static Go binary (`pantheond`) with an embedded 0ms offline-first progressive web app, an OpenAPI 3.1 HTTP API, a built-in Git origin (`/git/<space>.git`), an optional embedded Wish SSH server, and a companion CLI and terminal workspace (`pantheon`). You can start locally in two minutes with SQLite and zero external Git forge, or deploy the full Kubernetes stack with PostgreSQL, Restate durable workflows, `SandboxWarmPool`, and `Landlock`-confined workers.
+Pantheon runs as a single static Go binary (`pantheond`) with an embedded 0ms offline-first progressive web app, an OpenAPI 3.1 HTTP API, a built-in Git origin (`/git/<space>.git`), an optional embedded Wish SSH server, and a companion CLI and terminal workspace (`pantheon`). You can start locally in two minutes with SQLite and zero external Git forge, or deploy the full Kubernetes stack with PostgreSQL, durable runs, `SandboxWarmPool`, and `Landlock`-confined workers.
 
 ## Option 1: Local Two-Minute SQLite Quickstart
 
@@ -70,7 +70,7 @@ pantheon config set token dev-local-token
 
 ### 4. Verify Health with `pantheon doctor`
 
-`pantheon doctor` runs six checks against your local config, live server health, database, Restate status, subscription runner, quota probes, web push state, and terminal protocol support:
+`pantheon doctor` runs six checks against your local config, live server health, database, subscription runner, quota probes, web push state, and terminal protocol support:
 
 ```bash
 pantheon doctor
@@ -79,10 +79,10 @@ pantheon doctor
 Expected output in local SQLite mode:
 
 ```text
-Pantheon Doctor (v1.36.2)
+Pantheon Doctor (v2.6.0)
   Config:      /home/user/.config/pantheon/config.toml (url=http://127.0.0.1:8080, token=true)
-  [  OK] healthz        server=v1.36.2
-  [  OK] auth/status    db=sqlite restate=false projects=0 spaces=0 active_runs=0
+  [  OK] healthz        server=v2.6.0
+  [  OK] auth/status    db=sqlite projects=0 spaces=0 active_runs=0
   [INFO] sub-runner     disabled
   [INFO] quota-probes   no pools configured
   [INFO] web-push       disabled
@@ -93,7 +93,7 @@ Pantheon Doctor (v1.36.2)
 
 ## Option 2: Production Kubernetes Deployment with Helm OCI
 
-For overnight builds, durable human review gates, hybrid vector memory, and isolated worker sandboxes, deploy Pantheon onto Kubernetes with PostgreSQL, Restate, and an OpenAI-compatible gateway.
+For overnight builds, durable human review gates, hybrid vector memory, and isolated worker sandboxes, deploy Pantheon onto Kubernetes with PostgreSQL and an OpenAI-compatible gateway.
 
 ### Prerequisites
 
@@ -140,12 +140,6 @@ database:
 persistence:
   enabled: true
   size: 2Gi
-
-restate:
-  enabled: true
-  persistence:
-    enabled: true
-    size: 1Gi
 
 worker:
   driver: k8s-job                 # Switch to agent-sandbox when SandboxWarmPool CRDs are installed
@@ -233,17 +227,16 @@ httpRoute:
 
 ```bash
 helm upgrade --install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 1.36.2 \
+  --version 2.6.0 \
   --namespace ai \
   --create-namespace \
   -f values.yaml
 ```
 
-Wait for the control plane and Restate pods to become Ready:
+Wait for the control plane to become Ready:
 
 ```bash
 kubectl -n ai rollout status deploy/pantheon
-kubectl -n ai rollout status statefulset/pantheon-restate
 kubectl -n ai get pods -l app.kubernetes.io/instance=pantheon
 ```
 
@@ -254,7 +247,7 @@ pantheon init
 pantheon doctor
 ```
 
-Confirm all health checks report `OK`, including `db=postgres` and `restate=true`.
+Confirm all health checks report `OK`, including `db=postgres`.
 
 ---
 
@@ -268,7 +261,7 @@ Once `pantheon doctor` is green, walk through the one pane **Stream** workflow f
 - **Zero-Install Wish SSH:** when `ssh.enabled: true`, connect from any machine without installing the CLI: `ssh -p 2222 user@pantheon.example.com`.
 - **0ms Offline-First PWA:** open `https://pantheon.example.com` in your browser or phone, register a WebAuthn `PRF` Passkey for passwordless login and optional client-side E2EE, and browse instantly from local IndexedDB even while offline.
 
-Ask a question in **Stream**, or press `?` (or `Alt+/`) to open an Ephemeral Side-Peek that does not modify your main thread history.
+Ask a question in **Stream**, or press `?` (or `Alt+/`) to open a side question that does not modify your main thread history.
 
 ### 2. Create a Space with a Native `/git` Origin (Zero GitHub Needed)
 
@@ -317,7 +310,7 @@ If you also attached an external `repo_url` and forge token, Pantheon mirrors `m
 
 ## Docker Compose (Non-Kubernetes)
 
-Run a complete PostgreSQL, Restate, and `pantheond` stack locally or on any Linux VM with `deploy/docker/docker-compose.yaml`:
+Run a complete PostgreSQL and `pantheond` stack locally or on any Linux VM with `deploy/docker/docker-compose.yaml`:
 
 ```bash
 export PANTHEON_AUTH_TOKEN="$(openssl rand -hex 24)"

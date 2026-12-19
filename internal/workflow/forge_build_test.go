@@ -25,7 +25,6 @@ import (
 	"github.com/janpuc/pantheon/internal/runtime"
 	"github.com/janpuc/pantheon/internal/sandboxsec"
 	"github.com/janpuc/pantheon/internal/telemetry"
-	restate "github.com/restatedev/sdk-go"
 )
 
 func buildTestManager(t *testing.T, srv *httptest.Server) *Manager {
@@ -377,6 +376,7 @@ func TestRunWorkflowReplaysV135Journal(t *testing.T) {
 }
 
 func TestRunStoppedCancelsGenerationWhenRunDisappears(t *testing.T) {
+	skipOnPostgres(t)
 	dir := t.TempDir()
 	started, cancelled := make(chan struct{}), make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -416,7 +416,7 @@ func TestRunStoppedCancelsGenerationWhenRunDisappears(t *testing.T) {
 	}
 	select {
 	case err := <-done:
-		if !errors.Is(err, errRunGone) || !restate.IsTerminalError(durableRunError(err)) || !restate.IsTerminalError(durableRunError(sql.ErrNoRows)) {
+		if !errors.Is(err, errRunGone) || !isRunStopError(err) || !isRunStopError(sql.ErrNoRows) {
 			t.Fatalf("missing run did not stop terminally: %v", err)
 		}
 	case <-ctx.Done():
@@ -430,6 +430,7 @@ func TestRunStoppedCancelsGenerationWhenRunDisappears(t *testing.T) {
 }
 
 func TestRunFinalizationResumesAfterEachWrite(t *testing.T) {
+	skipOnPostgres(t)
 	for _, tc := range []struct{ name, trigger string }{
 		{"after_artifact", "BEFORE UPDATE OF status ON runs WHEN NEW.status='succeeded'"},
 		{"after_run", "BEFORE UPDATE OF status ON forge_changes WHEN NEW.status='ready'"},
@@ -939,17 +940,9 @@ func TestNoProductChangesLeadVerdictAndDoNotCreateVerifyStep(t *testing.T) {
 }
 
 func TestCancelRunKeepsLiveUsageAndRejectsLateReplay(t *testing.T) {
-	started, killed := make(chan struct{}), make(chan struct{})
+	started := make(chan struct{})
 	var sentFailure sync.Once
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodDelete {
-			if r.URL.Path != "/invocations/inv-test" || r.URL.Query().Get("mode") != "kill" {
-				t.Errorf("unexpected Restate request: %s %s", r.Method, r.URL)
-			}
-			close(killed)
-			w.WriteHeader(http.StatusAccepted)
-			return
-		}
 		_, _ = io.Copy(io.Discard, r.Body)
 		wroteFailure := false
 		sentFailure.Do(func() {
@@ -964,13 +957,7 @@ func TestCancelRunKeepsLiveUsageAndRejectsLateReplay(t *testing.T) {
 	}))
 	defer srv.Close()
 	m := buildTestManager(t, srv)
-	m.RestateAdmin = srv.URL
 	in := testBuildInput(t, m, "Build then cancel")
-	run, _ := m.Brain.Store.GetRun(t.Context(), in.RunID)
-	run.RestateInvocationID = "inv-test"
-	if err := m.Brain.Store.UpsertRun(t.Context(), run); err != nil {
-		t.Fatal(err)
-	}
 	ch := &brain.ForgeChange{ID: "chg-" + in.RunID, SpaceID: in.ProjectID, RunID: in.RunID, Status: brain.ForgeStatusForging}
 	if err := m.Brain.Store.UpsertForgeChange(t.Context(), ch); err != nil {
 		t.Fatal(err)
@@ -999,11 +986,6 @@ func TestCancelRunKeepsLiveUsageAndRejectsLateReplay(t *testing.T) {
 	})
 	if _, err := m.CancelRun(cancelCtx, in.RunID, "Cancelled by you."); err != nil {
 		t.Fatal(err)
-	}
-	select {
-	case <-killed:
-	default:
-		t.Fatal("disconnect prevented the Restate kill request after cancellation was saved")
 	}
 	select {
 	case err := <-done:
@@ -1037,56 +1019,37 @@ func (r *runCleanupRuntime) DestroyRun(_ context.Context, _, id string) error {
 	return nil
 }
 
-func TestCancelRunRecoversLostDispatchAndRetriesSandboxCleanup(t *testing.T) {
+// A run that was dispatched and cancelled before it started keeps its cleanup across a restart.
+func TestCancelRunKeepsDispatchedInputAndRetriesSandboxCleanupAcrossRestart(t *testing.T) {
 	ctx := t.Context()
-	var mu sync.Mutex
-	var sends, kills int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		if r.Method == http.MethodDelete {
-			kills++
-			if r.URL.Path != "/invocations/inv-lost" {
-				t.Errorf("unexpected kill endpoint: %s", r.URL.Path)
-			}
-			w.WriteHeader(http.StatusAccepted)
-			return
-		}
-		sends++
-		if sends == 1 {
-			http.Error(w, "Response lost after acceptance", http.StatusBadRequest)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusAccepted)
-		_, _ = io.WriteString(w, `{"invocationId":"inv-lost","status":"PreviouslyAccepted"}`)
-	}))
+	srv := httptest.NewServer(http.NotFoundHandler())
 	defer srv.Close()
 	base := buildTestManager(t, srv)
 	rt := &runCleanupRuntime{}
-	m := NewManager(Manager{Brain: base.Brain, Router: base.Router, Runtime: rt, RestateIngress: srv.URL, RestateAdmin: srv.URL})
+	m := NewManager(Manager{Brain: base.Brain, Router: base.Router, Runtime: rt})
 	in := RunInput{RunID: brain.NewID(), ProjectID: "test-space", Title: "Build a package", Brief: "Build a package", RetryOf: "earlier-change"}
-	if _, err := m.StartRun(ctx, in); err == nil {
-		t.Fatal("expected dispatch error")
+	if err := base.Brain.Store.ReserveQueuedRun(ctx, &brain.Run{ID: in.RunID, ProjectID: in.ProjectID, Status: "queued", Brief: in.Brief, StartedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(in)
+	if _, err := base.Brain.Store.RecordRunDispatch(ctx, in.RunID, string(payload)); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := m.CancelRun(ctx, in.RunID, "Cancelled by you."); err == nil {
 		t.Fatal("expected the temporary cleanup failure")
 	}
-	fresh := NewManager(Manager{Brain: base.Brain, Router: base.Router, Runtime: rt, RestateIngress: srv.URL, RestateAdmin: srv.URL})
-	if err := fresh.ReconcileRunCancellations(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := fresh.ReconcileRunCancellations(ctx); err != nil {
-		t.Fatal(err)
+	fresh := NewManager(Manager{Brain: base.Brain, Router: base.Router, Runtime: rt})
+	for range 2 {
+		if err := fresh.ReconcileRunCancellations(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 	stored, err := base.Brain.Store.GetRun(ctx, in.RunID)
-	if err != nil || stored.Status != "cancelled" || stored.RestateInvocationID != "inv-lost" || !slices.Equal(rt.attempts, []string{in.RunID, in.RunID}) {
+	if err != nil || stored.Status != "cancelled" || !slices.Equal(rt.attempts, []string{in.RunID, in.RunID}) {
 		t.Fatalf("cleanup did not persist across restart: run=%+v err=%v attempts=%v", stored, err, rt.attempts)
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if sends != 2 || kills < 1 {
-		t.Fatalf("unexpected dispatch or kill counts: sends=%d kills=%d", sends, kills)
+	if saved, err := base.Brain.Store.GetRunDispatch(ctx, in.RunID); err != nil || !strings.Contains(saved, "earlier-change") {
+		t.Fatalf("the dispatched input must stay with the run: %q, %v", saved, err)
 	}
 }
 
@@ -1316,5 +1279,13 @@ func TestDispatchTitleUsesFastRoleAndKeepsWordBoundaries(t *testing.T) {
 	m.Router = nil
 	if got := m.dispatchTitle(t.Context(), in); got != "Build a working app" {
 		t.Fatalf("unbounded fallback %q", got)
+	}
+}
+
+// skipOnPostgres skips tests that open the SQLite file of the store directly to inject faults.
+func skipOnPostgres(t *testing.T) {
+	t.Helper()
+	if os.Getenv("PANTHEON_TEST_PG_DSN") != "" {
+		t.Skip("injects faults into the SQLite file of the store")
 	}
 }

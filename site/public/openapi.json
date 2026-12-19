@@ -1550,7 +1550,7 @@
             "description": "Success"
           }
         },
-        "summary": "List living Jujutsu/Git changes in The Forge",
+        "summary": "List changes",
         "tags": [
           "forge"
         ]

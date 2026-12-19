@@ -49,7 +49,7 @@ func renderChart(t *testing.T, extra ...string) map[string]manifest {
 	// The values schema is checked by helm lint in CI. This test only looks at
 	// the rendered selectors.
 	args := []string{"template", "pantheon", ".", "--skip-schema-validation", "--set",
-		"subscriptionRunner.enabled=true,buildkit.enabled=true,restate.enabled=true,sandboxWarmPool.enabled=true,serviceMonitor.enabled=true,ssh.enabled=true,ssh.serviceType=NodePort"}
+		"subscriptionRunner.enabled=true,buildkit.enabled=true,sandboxWarmPool.enabled=true,serviceMonitor.enabled=true,ssh.enabled=true,ssh.serviceType=NodePort"}
 	for _, value := range extra {
 		args = append(args, "--set", value)
 	}
@@ -99,7 +99,7 @@ func TestServerSelectorsPreserveExistingDeploymentAndIsolateServices(t *testing.
 	if !reflect.DeepEqual(deployment.Spec.Selector.MatchLabels, legacy) || deployment.Metadata.Labels[component] != "server" || deployment.Spec.Template.Metadata.Labels[component] != "server" {
 		t.Fatalf("server metadata, pod labels, or the immutable selector is wrong: %+v", deployment)
 	}
-	for _, suffix := range []string{"restate", "sub-runner", "buildkit"} {
+	for _, suffix := range []string{"sub-runner", "buildkit"} {
 		workload := objects["Deployment/pantheon-"+suffix]
 		if workload.Spec.Template.Metadata.Labels[component] != suffix || workload.Spec.Selector.MatchLabels[component] != suffix {
 			t.Fatalf("%s is not uniquely labeled: %+v", suffix, workload)

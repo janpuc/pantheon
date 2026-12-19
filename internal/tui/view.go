@@ -74,25 +74,35 @@ func (m *Model) refreshViewportContent() {
 	baseURL := m.baseURL()
 	if m.focusedAgentID != "" {
 		doc := m.focusedAgentDocument(w)
+		follow := m.agentFresh || m.viewport.AtBottom()
 		m.streamToolLines, m.streamTurnLines, m.streamTurnStarts = nil, nil, nil
 		m.streamLinks = ExtractRenderedLinks(doc, baseURL, m.pinnedDir)
 		m.streamDocLines = strings.Split(doc, "\n")
 		m.viewport.SetContent(doc)
-		m.viewport.GotoTop()
+		switch {
+		case m.agentRestoreY > 0 && m.focusedAgentDetail != nil:
+			m.viewport.SetYOffset(m.agentRestoreY)
+			m.agentRestoreY, m.agentFresh = 0, false
+		case follow:
+			m.viewport.GotoBottom()
+			m.agentSeen = m.agentStepCount()
+			m.agentFresh = m.agentFresh && m.focusedAgentDetail == nil
+		}
 		return
 	}
 	if len(m.items) == 0 {
 		vpH := pick(m.viewport.Height > 0, m.viewport.Height, max(4, h-6))
 		forgingTitle, forgeReadyN := m.forgeSanctuaryState()
 		doc := renderEmptyCanvasEmblem(m.theme, w, vpH, m.animFrame, m.streaming, m.keys, forgingTitle, forgeReadyN, !m.anyOverlayOpen())
-		if extra := m.renderStreamExtras(w); extra != "" {
+		extra := m.renderStreamExtras(w)
+		if extra != "" {
 			doc = extra + "\n\n" + doc
 		}
 		m.streamToolLines, m.streamTurnLines, m.streamTurnStarts = nil, nil, nil
 		m.streamLinks = ExtractRenderedLinks(doc, baseURL, m.pinnedDir)
 		m.streamDocLines = strings.Split(doc, "\n")
 		m.viewport.SetContent(doc)
-		if m.autoScroll {
+		if m.autoScroll && extra == "" {
 			m.viewport.GotoBottom()
 		} else {
 			m.viewport.GotoTop()
@@ -112,10 +122,10 @@ func (m *Model) refreshViewportContent() {
 		Width: w, Height: h, FocusedIdx: pick(m.transcriptFocus, m.blockIdx, -1), Compact: h < 24,
 		DefaultExpanded: m.toolsExpanded, ExpandedTools: m.expandedTools, ExpandedLiveTools: m.expandedLiveTools,
 		ExpandedThinking: m.expandedThinking, ExpandedMemories: m.expandedMemories, SpinnerView: OculusArcSpinner(m.animFrame),
-		Project: m.project, Pulse: m.pulse(), BaseURL: baseURL, PinnedDir: m.pinnedDir, HoveredTarget: m.hoveredTarget,
+		Project: m.project, Pulse: m.pulse(), Frame: m.animFrame, BaseURL: baseURL, PinnedDir: m.pinnedDir, HereDir: m.hereDir(), HoveredTarget: m.hoveredTarget,
 		DefaultModel: m.foregroundModel(), Now: m.now(), Keys: m.keys, Cache: m.streamCache, KittyCache: m.kittyCache,
-		InlineImagesEnabled: m.inlineImagesEnabled, ModelName: m.displayModelName, IsFrontier: isFrontier, ResolveDispatch: m.resolveDispatch,
-		ResolveRunCard: m.resolveRunCard, RunCardExpanded: m.expandedRunCards,
+		InlineImagesEnabled: m.inlineImagesEnabled, ModelName: m.displayModelName, IsFrontier: isFrontier,
+		ResolveRunCard: m.resolveRunCard, Questions: m.cardQuestionLines,
 	})
 	if extra := m.renderStreamExtras(w); extra != "" {
 		doc += "\n\n" + extra
@@ -153,10 +163,6 @@ func (m Model) extractActiveSelection(w, h int) string {
 	if m.selection.View == "stream" {
 		return ExtractSelectionText(m.streamDocLines, m.selection)
 	}
-	if m.selection.View == "forge" {
-		rendered, _ := RenderForgeView(m.theme, &m, w, m.layout().bodyH)
-		return ExtractSelectionText(strings.Split(rendered, "\n"), m.selection)
-	}
 	return ""
 }
 
@@ -192,7 +198,7 @@ func (m Model) hasActiveRuns() bool {
 	return len(m.activeWorkerRuns()) > 0 || (m.status != nil && m.status.ActiveRuns > 0)
 }
 func (m Model) emptyCanvasVisible() bool {
-	return m.activeTab == TabStream && len(m.items) == 0 && !m.palette.Open && !m.usageOpen && !m.shortcutsOpen && !m.peek.Open && !m.bootSplashActive && !m.sanctuaryActive
+	return len(m.items) == 0 && !m.palette.Open && !m.usageOpen && !m.shortcutsOpen && !m.peek.Open && !m.bootSplashActive && !m.sanctuaryActive
 }
 func (m *Model) trackBgFetch(cmd tea.Cmd) tea.Cmd {
 	if cmd == nil {
@@ -301,19 +307,7 @@ func (m Model) handleWheelScroll(msg tea.MouseMsg, dir, w, h int) (tea.Model, te
 			return m, nil
 		}
 		return m, m.scrollViewportWheel(msg, dir)
-	case m.activeTab == TabChanges && len(m.forgeChanges) > 0:
-		layout := m.layout()
-		if msg.Y >= layout.bodyTop && msg.Y < layout.bodyTop+layout.bodyH {
-			_, meta := RenderForgeView(m.theme, &m, w, layout.bodyH)
-			if msg.X < meta.graphW && msg.Y < layout.bodyTop+meta.graphH {
-				start := meta.graphStart
-				m.scrollOverlay(&start, dir*3, meta.graphMaxScroll, dir)
-				m.forgeGraphScroll = &start
-				return m, nil
-			}
-			m.scrollForgeInspector(dir * 3)
-		}
-	case m.activeTab == TabStream:
+	default:
 		var pickerCur *int
 		var pickerLen int
 		if matches := m.slashMatches(); len(matches) > 0 {

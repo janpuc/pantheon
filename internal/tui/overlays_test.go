@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/config"
@@ -88,17 +87,13 @@ func TestShortcutsOverlayListsEveryActionOfTheKeyTable(t *testing.T) {
 	if onStream["forge_move"] {
 		t.Fatalf("expected the change history keys to stay off the Stream list")
 	}
-	m.activeTab = TabChanges
+	m.keysFilter = " "
 	collect(m.shortcutRows())
+	m.keysFilter = ""
 	for _, spec := range m.keys.AllActions() {
 		if !listed[spec.Action] {
 			t.Fatalf("expected the action %s to be listed in the Shortcuts overlay", spec.Action)
 		}
-	}
-	m.activeTab = TabStream
-	m.keysFilter = "diff"
-	if !collect(m.shortcutRows())["forge_diff_mode"] && !slices.ContainsFunc(m.shortcutRows(), func(r shortcutRow) bool { return r.spec.Surface == "forge" }) {
-		t.Fatalf("expected a filter to search the keys of every screen")
 	}
 }
 
@@ -301,18 +296,5 @@ func TestMouseClicksRemappableKeybindingsAndShortcutsOverlay(t *testing.T) {
 	m = next.(Model)
 	if m.shortcutsOpen {
 		t.Fatal("expected Esc to close the Shortcuts overlay")
-	}
-
-	// A click on the Forge tab of the header switches the surface.
-	_, zones := m.headerLayout(m.width)
-	for _, z := range zones {
-		if z.ID != "tab:forge" {
-			continue
-		}
-		next, _ = m.handleMouseMsg(tea.MouseMsg{X: z.X1 + 1, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
-		m = next.(Model)
-		if m.activeTab != TabChanges {
-			t.Fatalf("expected the click on tab:forge to switch to the Forge, got %v", m.activeTab)
-		}
 	}
 }

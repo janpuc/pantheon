@@ -115,6 +115,12 @@ func (e *Engine) Recall(ctx context.Context, scope, query string, limit int) ([]
 	if err != nil {
 		return nil, err
 	}
+	// A Space also remembers what you told Pantheon globally. Its own claims rank first.
+	if canonicalClaimScope(scope) != "global" && strings.TrimSpace(scope) != "" {
+		if global, gerr := e.Store.SearchClaims(ctx, "global", query, qVec, limit); gerr == nil {
+			candidates = append(candidates, global...)
+		}
+	}
 	if e.RerankURL != "" && e.RerankModel != "" && len(candidates) > 1 && strings.TrimSpace(query) != "" {
 		if reranked, err := e.rerank(ctx, query, candidates); err == nil {
 			candidates = reranked
@@ -207,7 +213,14 @@ func (e *Engine) Reflect(ctx context.Context, projectID string) (*CompiledContex
 	if claims, _ := e.Store.ListClaims(ctx, scope, true); len(claims) > 0 {
 		b.WriteString("## Active Claims\n")
 		for _, c := range claims[:min(len(claims), 40)] {
-			fmt.Fprintf(&b, "- (%s, %.2f) %s\n", c.Layer, c.Confidence, c.Statement)
+			fmt.Fprintf(&b, "- (%s, %.2f) %s\n", c.Layer, c.Confidence, c.Line(scope))
+		}
+		b.WriteByte('\n')
+	}
+	if board, _ := e.Store.ListBoard(ctx, scope, boardLimit); len(board) > 0 {
+		b.WriteString("## Notes left for this Space by other Spaces\n")
+		for _, c := range board {
+			fmt.Fprintf(&b, "- %s\n", c.Line(scope))
 		}
 		b.WriteByte('\n')
 	}
@@ -286,6 +299,7 @@ func (e *Engine) AutoCompact(ctx context.Context, threshold int) (*AutoCompactRe
 				Scope: scope, Layer: LayerExperience, Confidence: 0.75,
 				Statement:  fmt.Sprintf("Auto-compacted %d WAL events (%s).", len(events), strings.Join(highlights, " / ")),
 				Provenance: ClaimProvenance{EventID: events[len(events)-1].ID},
+				Author:     "compaction",
 			})
 		}
 		if _, err := e.Reflect(ctx, pid); err == nil {
@@ -349,17 +363,6 @@ func (e *Engine) postJSON(ctx context.Context, endpoint, apiKey string, payload 
 func (e *Engine) resolveEmbedPrefixes() (string, string) {
 	if e.EmbedQueryPrefix != "" || e.EmbedDocumentPrefix != "" {
 		return e.EmbedQueryPrefix, e.EmbedDocumentPrefix
-	}
-	m := strings.ToLower(strings.TrimSpace(e.EmbedModel))
-	switch {
-	case strings.Contains(m, "nomic-embed"):
-		return "search_query: ", "search_document: "
-	case strings.Contains(m, "e5-"):
-		return "query: ", "passage: "
-	case (strings.Contains(m, "bge-small") || strings.Contains(m, "bge-base") || strings.Contains(m, "bge-large")) && strings.Contains(m, "-en"):
-		return "Represent this sentence for searching relevant passages: ", ""
-	case strings.Contains(m, "qwen"+"3-embedding"):
-		return "Instruct: Retrieve relevant memories\nQuery: ", ""
 	}
 	return "", ""
 }

@@ -30,9 +30,10 @@ if [ ! -f "${stub}" ]; then
   exit 1
 fi
 
+go mod download github.com/charmbracelet/bubbletea
 module_dir="$(go list -m -f '{{.Dir}}' github.com/charmbracelet/bubbletea)"
 if [ ! -d "${module_dir}" ]; then
-  echo "go-overlay: Bubble Tea is not in the module cache, run go mod download first" >&2
+  echo "go-overlay: Bubble Tea is not in the module cache after go mod download" >&2
   exit 1
 fi
 

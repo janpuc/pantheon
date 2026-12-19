@@ -38,9 +38,9 @@ func (m Model) layout() chromeLayout {
 	w, h := m.dims()
 	l := chromeLayout{w: w, h: h, tooSmall: w < minTermWidth || h < minTermHeight, headerH: 1, statusH: 1}
 	if h >= 30 {
-		l.headerH = 2
+		l.headerH = pick(m.focusedAgentID != "", 3, 2)
 	}
-	if h < 14 && (m.activeTab == TabStream || m.peek.Open) {
+	if h < 14 {
 		l.statusH = 0
 	}
 	l.bodyTop = l.headerH
@@ -140,30 +140,71 @@ func (m Model) pulse() string {
 	return ChevronPulse(m.animFrame)
 }
 
-// forgeAttention counts changes by what they ask of the user. It is the one vocabulary
-// for the header, the run strip, the graph and the inspector.
-type forgeAttention struct {
-	running, needsYou, ready             int
-	firstRunning, firstNeeds, firstReady string
+// workCounts counts the work that is not on screen: running and waiting on you. A card in
+// view already says it, so it is not counted again. waitingIn names the Space when all
+// waiting work sits in one other Space.
+type workCounts struct {
+	working, waiting, questions int
+	waitingIn, questionsIn      string
+	firstWorking, firstWaiting  string
 }
 
-func (m Model) attention() forgeAttention {
-	var a forgeAttention
-	for i := len(m.forgeChanges) - 1; i >= 0; i-- {
-		ch := m.forgeChanges[i]
-		switch ch.Status {
-		case brain.ForgeStatusForging:
-			a.running++
-			a.firstRunning = pick(a.firstRunning == "", ch.ID, a.firstRunning)
-		case brain.ForgeStatusGate, brain.ForgeStatusConflict:
-			a.needsYou++
-			a.firstNeeds = pick(a.firstNeeds == "", ch.ID, a.firstNeeds)
-		case brain.ForgeStatusReady:
-			a.ready++
-			a.firstReady = pick(a.firstReady == "", ch.ID, a.firstReady)
+func (m Model) offscreenWork() workCounts {
+	var c workCounts
+	spaces := map[string]bool{}
+	for _, ch := range m.forgeChanges {
+		if idx := m.runCardItemIdx(ch.RunID); idx >= 0 && m.itemOnScreen(idx) {
+			continue
+		}
+		switch {
+		case ch.Status == brain.ForgeStatusForging:
+			c.working++
+			c.firstWorking = pick(c.firstWorking == "", ch.ID, c.firstWorking)
+		case waitsOnYou(ch.Status):
+			c.waiting++
+			c.firstWaiting = pick(c.firstWaiting == "", ch.ID, c.firstWaiting)
+			spaces[ch.SpaceID] = true
 		}
 	}
-	return a
+	if len(spaces) == 1 {
+		for sp := range spaces {
+			if sp != m.project {
+				c.waitingIn = sp
+			}
+		}
+	}
+	qSpaces := map[string]bool{}
+	for _, q := range m.openQuestions() {
+		if q.AgentID != "" && q.SpaceID == m.project {
+			if idx := m.runCardItemIdx(q.AgentID); idx >= 0 && m.itemOnScreen(idx) {
+				continue
+			}
+		}
+		c.questions++
+		qSpaces[q.SpaceID] = true
+	}
+	if len(qSpaces) == 1 {
+		for sp := range qSpaces {
+			if sp != m.project {
+				c.questionsIn = sp
+			}
+		}
+	}
+	return c
+}
+
+// itemOnScreen reports whether any row of a conversation item is in the viewport.
+func (m Model) itemOnScreen(idx int) bool {
+	if idx < 0 || idx >= len(m.streamTurnStarts) {
+		return false
+	}
+	start := m.streamTurnStarts[idx]
+	end := m.viewport.TotalLineCount()
+	if idx+1 < len(m.streamTurnStarts) {
+		end = m.streamTurnStarts[idx+1]
+	}
+	top, bottom := m.viewport.YOffset, m.viewport.YOffset+m.viewport.Height
+	return end > top && start < bottom
 }
 
 type chromeChip struct {
@@ -183,24 +224,17 @@ func (m Model) headerLayout(width int) (string, []HitZone) {
 	x := 1
 	left := " " + m.theme.LuminousBold.Render(BrandGlyph)
 	x += lipgloss.Width(BrandGlyph)
-	// The Stream is the only surface. The change history opens over it and names itself.
-	title := pick(m.activeTab == TabChanges, "Changes", "Stream")
-	st := pick(m.hoveredTarget == "tab:stream", m.theme.HoverUnderline, m.theme.ActiveTabStyle)
-	left += "  " + st.Render(title)
-	zones = append(zones, HitZone{"tab:stream", x + 2, 0, x + 2 + len(title), 1})
-	x += 2 + len(title)
-	if m.activeTab == TabChanges && !m.forgeZoomed && !m.forgeInlinePromptActive() {
-		hint := "Esc close"
-		left += "  " + m.hoverable("hint:close", m.theme.MetaText, hint)
-		zones = append(zones, HitZone{"hint:close", x + 2, 0, x + 2 + len(hint), 1})
-		x += 2 + len(hint)
-	}
+	title := defaultIfEmpty(m.project, "Stream")
+	st := pick(m.hoveredTarget == "tab:stream", m.theme.HoverUnderline, m.theme.AsstLabel)
+	left += " " + st.Render(title)
+	zones = append(zones, HitZone{"tab:stream", x + 1, 0, x + 1 + lipgloss.Width(title), 1})
+	x += 1 + lipgloss.Width(title)
 	if breadcrumb := m.agentFocusBreadcrumb(); breadcrumb != "" {
 		left += "  " + m.theme.MetaText.Render(clipText(breadcrumb, 28))
 		x += 2 + lipgloss.Width(clipText(breadcrumb, 28))
 	}
 
-	att := m.attention()
+	work := m.offscreenWork()
 	counters := func(level int) []chromeChip {
 		var out []chromeChip
 		add := func(id, glyph string, n int, word string, st lipgloss.Style) {
@@ -208,52 +242,26 @@ func (m Model) headerLayout(width int) (string, []HitZone) {
 				return
 			}
 			txt := fmt.Sprintf("%s %d", glyph, n)
-			if level == 0 || (level == 1 && id != "count:ready") {
+			if level < 2 {
 				txt += " " + word
 			}
 			out = append(out, chromeChip{id, m.hoverable(id, st, txt), lipgloss.Width(txt)})
 		}
-		add("count:running", m.pulse(), att.running, "running", m.theme.CyanPill)
-		add("count:needs", "◆", att.needsYou, "needs you", m.theme.AmberPill)
-		add("count:ready", "◇", att.ready, "ready", m.theme.BadgeOK)
+		add("count:running", m.pulse(), work.working, "working", m.theme.CyanPill)
+		add("count:needs", "◆", work.waiting, pick(work.waitingIn != "", "in "+work.waitingIn, "waiting"), m.theme.AmberPill)
+		add("count:questions", "◆", work.questions, pick(work.questionsIn != "", "in "+work.questionsIn, pick(work.questions == 1, "question", "questions")), m.theme.AmberPill)
 		return out
 	}
-	spaceChip := func(level int) chromeChip {
-		name, branch := m.project, ""
-		if name == "" {
-			return chromeChip{"space", m.hoverable("space", m.theme.MetaText, "global"), 6}
-		}
-		if m.spaceDetail != nil && m.spaceDetail.Project.ID == m.project {
-			branch = m.spaceDetail.Project.DefaultBranch
-		}
-		if level >= 2 {
-			name = clipText(name, 12)
-		}
-		txt := name
-		styled := m.hoverable("space", m.theme.ScopePillMounted, name)
-		if level == 0 && branch != "" {
-			txt += " ⎇ " + branch
-			styled += m.theme.MetaText.Render(" ⎇ " + branch)
-		}
-		return chromeChip{"space", styled, lipgloss.Width(txt)}
-	}
-	startLevel := pick(width < 60, 2, pick(width < 100, 1, 0))
 	avail := width - x - 3
 	var chips []chromeChip
-	for level := startLevel; level <= 3; level++ {
-		chips = counters(min(level, 2))
-		if level < 3 || avail >= 8 {
-			chips = append(chips, spaceChip(min(level, 2)))
-		}
+	for level := pick(width < 60, 1, 0); level <= 2; level++ {
+		chips = counters(level)
 		total := 0
 		for _, c := range chips {
 			total += c.w + 3
 		}
 		if total-3 <= avail {
 			break
-		}
-		if level == 3 {
-			chips = counters(2)
 		}
 	}
 	rightW := 0
@@ -263,16 +271,23 @@ func (m Model) headerLayout(width int) (string, []HitZone) {
 		rightW += c.w + pick(i > 0, 3, 0)
 	}
 	rx := max(x+2, width-1-rightW)
-	for i, c := range chips {
+	for _, c := range chips {
 		zones = append(zones, HitZone{c.id, rx, 0, rx + c.w, 1})
 		rx += c.w + 3
-		_ = i
 	}
 	line := left + strings.Repeat(" ", max(2, width-1-rightW-x)) + strings.Join(parts, "   ")
 	return clampPaneLine(line, width), zones
 }
 
 func (m Model) renderHeader(width int) string {
+	if m.focusedAgentID != "" {
+		hh := m.layout().headerH
+		rows := m.agentHeaderLines(width, pick(hh >= 3, 2, 1))
+		if hh > 1 {
+			return strings.Join(rows, "\n") + "\n" + m.theme.Rule(width)
+		}
+		return rows[0]
+	}
 	line, _ := m.headerLayout(width)
 	if m.layout().headerH > 1 {
 		return line + "\n" + m.theme.Rule(width)
@@ -305,7 +320,7 @@ func (m Model) currentRail() railState {
 	case m.streaming:
 		rs.label, rs.busy, rs.started = m.activeStreamPhase(), true, m.streamStart
 		if msg := strings.TrimSpace(m.streamStatusMessage); msg != "" {
-			rs.label, rs.accent = msg, m.theme.Warning
+			rs.label, rs.accent = msg, m.theme.Note
 		}
 	case m.uploadingFiles > 0:
 		rs.label, rs.busy, rs.started = fmt.Sprintf("Uploading %d files", m.uploadingFiles), true, m.uploadStart
@@ -316,18 +331,14 @@ func (m Model) currentRail() railState {
 		}
 	default:
 		switch {
-		case m.forgeComposerFocused():
-			rs.label = m.forgeComposerLabel()
-		case m.transcriptFocus:
-			rs.label = "blocks"
 		case m.composerMode == modeQuestion:
-			rs.label, rs.accent = "? side question", m.theme.Warning
+			rs.label, rs.accent = "? side question", m.theme.Note
 		case m.composerMode == modeCommand:
 			rs.label, rs.accent = "! shell on this machine", m.theme.Command
 		}
 	}
 	switch {
-	case m.activeTab == TabStream && !m.autoScroll && m.viewport.TotalLineCount() > m.viewport.Height:
+	case !m.autoScroll && m.viewport.TotalLineCount() > m.viewport.Height:
 		below := max(0, m.viewport.TotalLineCount()-m.viewport.YOffset-m.viewport.Height)
 		rs.right, rs.rightID = fmt.Sprintf("↓ %s  %s", pluralize(below, "line below", "lines below"), displayKey(m.keys.First("scroll_bottom"))), "stream:jump-bottom"
 	case m.composerHiddenLines() > 0:
@@ -355,6 +366,10 @@ func (m Model) renderRail(width int) string {
 		if rs.accent != m.theme.Accent && !rs.busy {
 			return m.theme.RuleColored(n, rs.accent)[:0] + m.theme.fgStyleForColor(rs.accent).Render(strings.Repeat("─", n))
 		}
+		if m.localOn && !rs.busy {
+			// The first mark of local access: a double rule, in cyan.
+			return m.theme.CyanPill.Render(strings.Repeat("═", n))
+		}
 		return m.theme.Divider.Render(strings.Repeat("─", n))
 	}
 	if width < 16 {
@@ -374,7 +389,7 @@ func (m Model) renderRail(width int) string {
 	right, rightW := "", 0
 	if rs.right != "" {
 		txt := clipText(rs.right, max(8, width-leftW-12))
-		st := pick(rs.rightID == "rail:quotas", m.theme.BadgeWarn, m.theme.MetaText)
+		st := pick(rs.rightID == "rail:quotas", m.theme.BadgeNote, m.theme.MetaText)
 		right += " " + m.hoverable(rs.rightID, st, txt) + " "
 		rightW += lipgloss.Width(txt) + 2
 	}
@@ -422,7 +437,7 @@ func (m Model) railRightZone(width, y int) (HitZone, bool) {
 
 // lowPoolWarning names the active pool when it runs low, with the model that takes over.
 func (m Model) lowPoolWarning() string {
-	if m.status == nil || m.activeTab != TabStream {
+	if m.status == nil {
 		return ""
 	}
 	if w := m.status.LowPoolWarning; w != nil {
@@ -534,45 +549,36 @@ func (m Model) renderHints(hints []keyHint, maxW, startX, y int) (string, int, [
 	return strings.Join(parts, "   "), total, zones
 }
 
-// streamHints are the keys that act right now in Stream.
+// streamHints are the few keys that act right now and are not shown anywhere else on
+// screen. The footer stays quiet otherwise: a focused card names its own keys.
 func (m Model) streamHints() []keyHint {
+	back := keyHint{id: "hint:block_back", key: "Esc", label: "back"}
 	switch {
 	case m.peek.Open:
 		return []keyHint{m.hintFor("peek_promote", ""), m.hintFor("peek_save", ""), m.hintFor("peek_discard", "")}
-	case m.emptyCanvasVisible(), m.anyOverlayOpen():
-		// The line under the basilica already teaches the keys, and an overlay names its own
-		// keys in its header, so the row stays quiet.
-		return nil
 	case m.focusedAgentID != "":
-		return []keyHint{{id: "hint:agent_trace", key: "x", label: pick(m.focusedTraceOpen, "hide trace", "trace")}, {id: "hint:out", key: "Esc", label: "out"}}
+		hints := []keyHint{back}
+		if len(m.agentHelpers()) > 0 {
+			hints = append([]keyHint{{id: "hint:watch_helper", key: "Enter", label: "watch helper"}}, hints...)
+		}
+		if n := m.agentNewSteps(); n > 0 {
+			hints = append([]keyHint{{id: "hint:follow", key: "End", label: fmt.Sprintf("follow, %s", pluralize(n, "new step", "new steps"))}}, hints...)
+		}
+		return hints
+	case m.emptyCanvasVisible(), m.anyOverlayOpen():
+		return nil
 	case m.transcriptFocus && m.focusedRunCard() != nil:
-		v := m.resolveRunCard(*m.focusedRunCard(), false, 0)
-		hints := []keyHint{{id: "hint:block_move", key: "j/k", label: "move"}, m.hintFor("block_fold", "details")}
-		if v.CanUndo {
-			hints = append(hints, m.hintFor("block_undo", ""))
-		}
-		if v.CanDeliver {
-			hints = append(hints, m.hintFor("block_deliver", ""))
-		}
-		return append(hints, m.hintFor("block_open", ""), keyHint{id: "hint:block_back", key: "Esc", label: "back"})
+		return []keyHint{back}
 	case m.transcriptFocus:
-		return []keyHint{{id: "hint:block_move", key: "j/k", label: "move"}, m.hintFor("block_copy", ""), m.hintFor("block_fold", ""), {id: "hint:block_back", key: "Esc", label: "back"}}
+		return []keyHint{m.hintFor("block_copy", ""), back}
 	case m.streaming:
-		return []keyHint{{id: "hint:send", key: "⏎", label: "queue"}, m.hintFor("send_now", ""), {id: "hint:close", key: "Esc", label: "interrupt"}}
+		return []keyHint{{id: "hint:send", key: "⏎", label: "queue"}, {id: "hint:interrupt", key: "^C", label: "stop"}}
 	case m.localCmdRunning:
-		return []keyHint{{id: "hint:interrupt", key: "^C", label: "stop command"}}
+		return []keyHint{{id: "hint:interrupt", key: "^C", label: "stop"}}
 	case m.ghostSuffix != "":
-		return []keyHint{{id: "hint:complete", key: "Tab", label: "word"}, {id: "hint:complete_all", key: "→", label: "all"}, {id: "hint:close", key: "Esc", label: "dismiss"}}
-	default:
-		hints, help := []keyHint{m.hintFor("palette", "picker")}, m.hintFor("help", "")
-		if w, _ := m.dims(); w >= 80 && m.composer.Value() == "" {
-			withQuit := append(slices.Clone(hints), m.hintFor("quit", ""), help)
-			if _, _, zones := m.renderHints(withQuit, w-lipgloss.Width(m.statusIdentity(10))-4, 0, 0); len(zones) == len(withQuit) {
-				return withQuit
-			}
-		}
-		return append(hints, help)
+		return []keyHint{{id: "hint:complete_all", key: "→", label: "accept"}}
 	}
+	return nil
 }
 
 // statusIdentity is the left half of the Stream status row: the Mouth model, the pool it
@@ -588,7 +594,7 @@ func (m Model) statusIdentity(maxW int) string {
 	if tank != nil {
 		left := int(tank.RemainingPct + 0.5)
 		poolPlain = strings.TrimSpace(fmt.Sprintf("%s %s %d%% left", pool, window, left))
-		poolStyle = pick(left < 10, m.theme.BadgeErr, pick(left < 25, m.theme.BadgeWarn, m.theme.MetaText))
+		poolStyle = pick(left < 10, m.theme.BadgeErr, pick(left < 25, m.theme.BadgeNote, m.theme.MetaText))
 		if tank.ResetAt != nil && !tank.ResetAt.IsZero() {
 			resetPlain = "↻" + formatLocalClock(*tank.ResetAt, m.now())
 		}
@@ -601,7 +607,7 @@ func (m Model) statusIdentity(maxW int) string {
 		if pct >= 90 {
 			ctxPlain, ctxStyle = ctxPlain+"  /clear", m.theme.BadgeErr
 		} else if pct >= 70 {
-			ctxStyle = m.theme.BadgeWarn
+			ctxStyle = m.theme.BadgeNote
 		}
 	}
 	for drop := 0; drop <= 3; drop++ {
@@ -656,10 +662,10 @@ const defaultContextWindow = 200000
 
 func (m Model) noticeText() (string, lipgloss.Style) {
 	if m.exitArmed && m.exitHint != "" {
-		return m.exitHint, m.theme.BadgeWarn
+		return m.exitHint, m.theme.BadgeNote
 	}
 	n := strings.TrimSpace(m.notice)
-	if n == "" && m.activeTab == TabChanges && strings.TrimSpace(m.forgeActionPending) != "" {
+	if n == "" && strings.TrimSpace(m.forgeActionPending) != "" {
 		return m.pulse() + " " + strings.TrimSpace(m.forgeActionPending), m.theme.BadgeInfo
 	}
 	low := strings.ToLower(n)
@@ -679,29 +685,21 @@ func (m Model) statusRowLayout(width, y int) (string, []HitZone) {
 	var left string
 	var zones []HitZone
 	leftW := 0
-	if m.activeTab == TabChanges && !m.peek.Open {
-		var actions []keyHint
-		actions, hints = m.forgeHints()
-		reserve := 12
-		if m.forgeZoomed {
-			reserve += len("Esc back   ")
-		}
-		left, leftW, zones = m.renderHints(actions, max(8, inner-reserve), 1, y)
-	} else {
-		hints = m.streamHints()
-	}
+	hints = m.streamHints()
 	if notice, st := m.noticeText(); notice != "" {
 		txt := clipText(notice, max(8, inner*3/5))
 		left, leftW, zones = st.Render(txt), lipgloss.Width(txt), nil
-	} else if m.activeTab != TabChanges || m.peek.Open {
+	} else {
 		maxHints := pick(width < 80, 2, len(hints))
 		hints = hints[max(0, len(hints)-maxHints):]
 		hw := 0
 		for i, h := range hints {
 			hw += lipgloss.Width(h.key) + pick(h.label != "", 1+lipgloss.Width(h.label), 0) + pick(i > 0, 3, 0)
 		}
-		left = m.statusIdentity(max(10, inner-hw-3))
-		leftW = lipgloss.Width(left)
+		if m.focusedAgentID == "" {
+			left = m.statusIdentity(max(10, inner-hw-3))
+			leftW = lipgloss.Width(left)
+		}
 	}
 	right, rightW, rightZones := m.renderHints(hints, max(0, inner-leftW-2), 0, y)
 	shift := 1 + inner - rightW
@@ -716,63 +714,6 @@ func (m Model) renderStatusRow(width int) string {
 	_, h := m.dims()
 	line, _ := m.statusRowLayout(width, h-1)
 	return clampPaneLine(line, width)
-}
-
-// runStripRows lists one row per change that is running or needs the user, newest first.
-// Under 24 rows it folds to one summary row.
-func (m Model) runStripRows(width int) (rows []string, ids []string) {
-	var live []brain.ForgeChange
-	for _, ch := range m.forgeChanges {
-		// Work started from this conversation already shows as a card in the Stream.
-		if (ch.Status == brain.ForgeStatusForging || ch.Status == brain.ForgeStatusGate || ch.Status == brain.ForgeStatusConflict) && !m.hasRunCard(ch.RunID) {
-			live = append(live, ch)
-		}
-	}
-	if len(live) == 0 {
-		return nil, nil
-	}
-	_, h := m.dims()
-	inner := max(20, width-2)
-	if h < 24 || width < 70 {
-		var parts []string
-		for _, ch := range live[:min(len(live), 3)] {
-			if ch.Status == brain.ForgeStatusForging {
-				parts = append(parts, m.theme.CyanPill.Render(m.pulse()+" "+m.forgeChangeLabel(ch))+m.theme.MetaText.Render(pick(ch.CreatedAt.IsZero(), "", " "+formatLiveTimer(m.now().Sub(ch.CreatedAt)))))
-			} else {
-				parts = append(parts, m.theme.AmberPill.Render("◆ "+m.forgeChangeLabel(ch))+m.theme.MetaText.Render(" needs you"))
-			}
-		}
-		line := " " + spreadLine(strings.Join(parts, "   "), m.hoverable("stream:strip:0", m.theme.MetaText, "/changes"), inner, 2)
-		return []string{clampPaneLine(line, width)}, []string{live[0].ID}
-	}
-	maxRows := pick(h < 30, 2, 3)
-	for i, ch := range live[:min(len(live), maxRows)] {
-		id := fmt.Sprintf("stream:strip:%d", i)
-		hov := m.hoveredTarget == id
-		title := forgeDisplayTitle(ch)
-		var glyph, mid, tail string
-		if ch.Status == brain.ForgeStatusForging {
-			glyph = m.theme.CyanPill.Render(m.pulse())
-			mid = m.runCardNow(RunCardView{RunID: ch.RunID}, &ch)
-			tail = strings.Join(appendNonEmpty(nil, m.displayModelName(m.forgeChangeModel(ch)), pick(ch.CreatedAt.IsZero(), "", formatLiveTimer(m.now().Sub(ch.CreatedAt)))), "  ")
-		} else {
-			glyph = m.theme.AmberPill.Render("◆")
-			mid = m.forgeGateAsk(ch)
-			tail = "/changes"
-		}
-		label := m.forgeChangeLabel(ch)
-		titleW := max(12, min(36, inner/3))
-		midW := max(0, inner-6-titleW-lipgloss.Width(tail)-lipgloss.Width(label)-3)
-		line := fmt.Sprintf(" %s %s  %s  %s", glyph, pick(hov, m.theme.HoverBold, m.theme.KeyCap).Render(label),
-			pick(hov, m.theme.HoverBold, m.theme.TextStyle).Render(fmt.Sprintf("%-*s", titleW, clipText(title, titleW))),
-			m.theme.MetaText.Render(clipText(mid, midW)))
-		rows = append(rows, clampPaneLine(spreadLine(line, m.theme.MetaText.Render(tail)+" ", width, 2), width))
-		ids = append(ids, ch.ID)
-	}
-	if extra := len(live) - len(rows); extra > 0 && len(rows) > 0 {
-		rows[len(rows)-1] = clampPaneLine(spreadLine(strings.TrimRight(ansi.Truncate(rows[len(rows)-1], width-14, ""), " "), m.theme.MetaText.Render(fmt.Sprintf("+%d more ", extra)), width, 1), width)
-	}
-	return rows, ids
 }
 
 // queuedRows shows the messages waiting for the running turn to end.
@@ -833,12 +774,6 @@ func (m Model) trackCaret() {
 	row := h - 1 - l.statusH
 	col := base
 	switch {
-	case m.activeTab == TabChanges && !m.peek.Open:
-		if m.forgePrompt.kind == "" {
-			m.caret.visible.Store(false)
-			return
-		}
-		col = 1 + lipgloss.Width(map[string]string{"fork": "fork", "export": "export", "filter": "/", "retry_model": "model"}[m.forgePrompt.kind]+m.forgeComposerChipFor()) + 3 + lipgloss.Width(m.forgePrompt.input)
 	case m.peek.Open:
 		col = base + lipgloss.Width(m.peek.Input)
 	default:
@@ -866,11 +801,4 @@ func (m Model) setTrackedCaret(row, col, w, h int) {
 	m.caret.row.Store(int32(max(0, min(h-1, row))))
 	m.caret.col.Store(int32(max(0, min(w-1, col))))
 	m.caret.visible.Store(true)
-}
-
-func (m Model) forgeComposerChipFor() string {
-	if k := m.forgePrompt.kind; k == "ask" || k == "steer" || k == "steer_now" {
-		return m.forgeComposerChip()
-	}
-	return ""
 }

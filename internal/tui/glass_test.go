@@ -180,7 +180,7 @@ func TestGlassSnapshotEventsUpdateRowsPreviewsAndBanner(t *testing.T) {
 	m = next.(Model)
 	plain := stripOSCAndCSI(m.View())
 	for _, want := range []string{
-		"◆ Blocked", "Need permission for the deploy", "Grant access to the staging namespace", "/answer <text>",
+		"◆ Blocked", "Need permission for the deploy", "Grant access to the staging namespace", "say your answer",
 		"fix-ci", "preview-b", "gemini-4-neon", "0:42", "Wrote index.html", "/preview/run-fix/", "Preview", "ready",
 	} {
 		if !strings.Contains(plain, want) {
@@ -258,7 +258,7 @@ func TestGlassSnapshotEventsUpdateRowsPreviewsAndBanner(t *testing.T) {
 	next, _ = m.Update(v2EventMsg{ev: V2Event{Seq: 15, Kind: brain.EventBlockedClosed, Data: json.RawMessage(`{"id":"b2"}`)}})
 	m = next.(Model)
 	plain = stripOSCAndCSI(m.View())
-	if strings.Contains(plain, "◆ Blocked") || strings.Contains(plain, "/answer <text>") {
+	if strings.Contains(plain, "◆ Blocked") || strings.Contains(plain, "say your answer") {
 		t.Fatalf("expected the Blocked banner to hide when empty, got:\n%s", plain)
 	}
 
@@ -328,50 +328,25 @@ func TestGlassAgentDiveSteerTraceAndOut(t *testing.T) {
 		m = next.(Model)
 	}
 	plain := stripOSCAndCSI(m.View())
-	for _, want := range []string{"in demo / fix-ci", "Agent", "fix-ci", "generate", "Wrote index.html", "/preview/run-fix/", "Result", "succeeded"} {
+	for _, want := range []string{"fix-ci", "Wrote index.html", "/preview/run-fix/", "Esc back"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("expected %q in the focused Agent pane, got:\n%s", want, plain)
 		}
 	}
-
-	// Typing in the composer steers the focused running Agent.
-	m.setComposerValue("focus on the lint")
-	next, cmd = m.handleComposerEnter()
-	m = next.(Model)
-	if m.composer.Value() != "" {
-		t.Fatalf("expected the composer to clear after steering, got %q", m.composer.Value())
+	if strings.Contains(plain, "Message Pantheon") {
+		t.Fatalf("the agent view is read only and has no composer, got:\n%s", plain)
 	}
-	for _, msg := range runBatchCmds(cmd) {
-		next, _ = m.Update(msg)
+
+	// Typing does nothing: words in the Stream reach the work, the agent view only reads.
+	for _, r := range "focus on the lint" {
+		next, _ = m.Update(runeKey(r))
 		m = next.(Model)
 	}
-	if steerHit.Load() != 1 {
-		t.Fatalf("expected one steer request, got %d", steerHit.Load())
+	if steerHit.Load() != 0 || m.composer.Value() != "" {
+		t.Fatalf("the agent view must not steer or take a draft, steers=%d draft=%q", steerHit.Load(), m.composer.Value())
 	}
-	mu.Lock()
-	if steerMessage != "focus on the lint" {
-		t.Fatalf("steer message = %q", steerMessage)
-	}
-	mu.Unlock()
-	if !strings.Contains(m.View(), "Steered fix-ci") {
-		t.Fatalf("expected a steer notice, got %q", m.notice)
-	}
-
-	// x toggles the raw trace view for the focused Agent.
-	next, _ = m.Update(runeKey('x'))
-	m = next.(Model)
-	if !m.focusedTraceOpen {
-		t.Fatal("expected x to open the trace view")
-	}
-	tracePlain := stripOSCAndCSI(m.View())
-	if !strings.Contains(tracePlain, "Trace") || !strings.Contains(tracePlain, "agent.step") {
-		t.Fatalf("expected the raw trace in the focused Agent pane, got:\n%s", tracePlain)
-	}
-	next, _ = m.Update(runeKey('x'))
-	m = next.(Model)
-	if m.focusedTraceOpen {
-		t.Fatal("expected x to close the trace view")
-	}
+	_ = steerMessage
+	_ = &mu
 
 	// Esc steps OUT back to the parent Stream.
 	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
@@ -404,111 +379,6 @@ func TestGlassAgentDiveSteerTraceAndOut(t *testing.T) {
 	}
 }
 
-func TestGlassHistoryDiveAndOut(t *testing.T) {
-	m := testModel(t, 120, 36)
-	m.project = "demo"
-	next, _ := m.Update(v2SnapshotMsg{snap: glassSnapshot()})
-	m = next.(Model)
-
-	m.setComposerValue("/history")
-	next, _ = m.handleComposerEnter()
-	m = next.(Model)
-	if !m.palette.Open || !m.palette.History {
-		t.Fatalf("expected /history to open the Agent history picker, open=%v history=%v", m.palette.Open, m.palette.History)
-	}
-	plain := stripOSCAndCSI(m.View())
-	for _, want := range []string{"Agents", "old-fix", "fix-ci", "preview-b"} {
-		if !strings.Contains(plain, want) {
-			t.Fatalf("expected %q in the Agent history picker, got:\n%s", want, plain)
-		}
-	}
-	// Move to old-fix and dive with Enter.
-	filtered := m.palette.Filtered()
-	idx := -1
-	for i, it := range filtered {
-		if it.Label == "old-fix" {
-			idx = i
-		}
-	}
-	if idx < 0 {
-		t.Fatalf("expected old-fix in the history, got %+v", filtered)
-	}
-	m.palette.Cursor = idx
-	next, _ = m.handlePaletteKey(tea.KeyMsg{Type: tea.KeyEnter})
-	m = next.(Model)
-	if m.focusedAgentID != "run-old" {
-		t.Fatalf("expected Enter on the history row to dive in, got %q", m.focusedAgentID)
-	}
-	if plain = stripOSCAndCSI(m.View()); !strings.Contains(plain, "in demo / old-fix") {
-		t.Fatalf("expected the historical Agent breadcrumb, got:\n%s", plain)
-	}
-	m.setComposerValue("/out")
-	next, _ = m.handleComposerEnter()
-	m = next.(Model)
-	if m.focusedAgentID != "" || m.project != "demo" {
-		t.Fatalf("expected /out to leave the historical Agent, focused=%q project=%q", m.focusedAgentID, m.project)
-	}
-}
-
-func TestGlassBlockedBannerHiddenAndAnswerClears(t *testing.T) {
-	empty := testModel(t, 120, 36)
-	if plain := stripOSCAndCSI(empty.View()); strings.Contains(plain, "◆ Blocked") || strings.Contains(plain, "/answer <text>") {
-		t.Fatalf("expected the Blocked banner hidden when empty, got:\n%s", plain)
-	}
-
-	var answerHit atomic.Int32
-	var answerText string
-	var mu sync.Mutex
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/blocked/b1/answer" {
-			http.NotFound(w, r)
-			return
-		}
-		answerHit.Add(1)
-		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		mu.Lock()
-		answerText, _ = body["answer"].(string)
-		mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": "b1", "closed_at": testClock})
-	}))
-	defer srv.Close()
-
-	m := testModel(t, 120, 36)
-	m.project = "demo"
-	m.client = NewClient(srv.URL, "tok")
-	next, _ := m.Update(v2SnapshotMsg{snap: glassSnapshot()})
-	m = next.(Model)
-	if plain := stripOSCAndCSI(m.View()); !strings.Contains(plain, "◆ Blocked") || !strings.Contains(plain, "Grant access to the staging namespace") {
-		t.Fatalf("expected the Blocked banner visible with its resume point, got:\n%s", plain)
-	}
-	m.setComposerValue("/answer yes go")
-	next, cmd := m.handleComposerEnter()
-	m = next.(Model)
-	for _, msg := range runBatchCmds(cmd) {
-		next, _ = m.Update(msg)
-		m = next.(Model)
-	}
-	if answerHit.Load() != 1 {
-		t.Fatalf("expected one answer request, got %d", answerHit.Load())
-	}
-	mu.Lock()
-	if answerText != "yes go" {
-		t.Fatalf("answer text = %q", answerText)
-	}
-	mu.Unlock()
-	if plain := stripOSCAndCSI(m.View()); strings.Contains(plain, "◆ Blocked") || strings.Contains(plain, "/answer <text>") {
-		t.Fatalf("expected the Blocked banner to clear after answering, got:\n%s", plain)
-	}
-	// blocked.closed event is also idempotent.
-	next, _ = m.Update(v2EventMsg{ev: V2Event{Seq: 9, Kind: brain.EventBlockedClosed, Data: json.RawMessage(`{"id":"b1"}`)}})
-	m = next.(Model)
-	if len(m.blocked) != 0 {
-		t.Fatalf("expected no Blocked items left, got %+v", m.blocked)
-	}
-}
-
 func TestGlassCopyLawAndFramesWithAgentsPreviewsAndBlocked(t *testing.T) {
 	for _, size := range [][2]int{{160, 48}, {120, 36}, {80, 24}, {60, 18}, {50, 15}, {40, 10}} {
 		m := testModel(t, size[0], size[1])
@@ -520,320 +390,8 @@ func TestGlassCopyLawAndFramesWithAgentsPreviewsAndBlocked(t *testing.T) {
 
 		focused, _ := m.diveAgent(glassSnapshot().Agents[0])
 		fm := focused.(Model)
-		next, _ = fm.Update(runeKey('x'))
-		fm = next.(Model)
 		assertFrameFits(t, fm, size[0], size[1])
 		assertCopyLaw(t, fmt.Sprintf("glass trace %dx%d", size[0], size[1]), fm.View())
-	}
-}
-
-func TestGlassPlaySketchPromoteAndIrreversibleOverride(t *testing.T) {
-	var mu sync.Mutex
-	var sketchBody, promoteBody, overrideBody map[string]any
-	var eventsHits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/sketches":
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			mu.Lock()
-			sketchBody = body
-			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(Sketch{
-				ID: "sk-1", AgentID: "ag-sk", Name: "sketch-retro-clock", SpaceID: "sketch-sk-1",
-				Prompt: "retro clock", Model: "test/model", Kind: "static", Status: "active",
-				Summary: "A retro clock", PreviewID: "p-sk", PreviewURL: "/preview/ag-sk/",
-				CreatedAt: testClock, UpdatedAt: testClock,
-			})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/sketches/sk-1/promote":
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			mu.Lock()
-			promoteBody = body
-			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(Sketch{
-				ID: "sk-1", AgentID: "ag-sk", Name: "sketch-retro-clock", Status: "promoted",
-				PreviewURL: "/preview/ag-sk/", PromotedSpaceID: "clock",
-				PromotedSpace: &brain.Project{ID: "clock", Name: "Clock", Stage: brain.StageBuilding, DefaultBranch: "main"},
-			})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/guard/override":
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			mu.Lock()
-			overrideBody = body
-			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{"granted": true, "blocked_id": "b-ir", "reason": body["reason"]})
-		case r.URL.Path == "/api/v1/stream/events":
-			eventsHits.Add(1)
-			_ = json.NewEncoder(w).Encode(map[string]any{"events": []StreamEventPayload{}})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-
-	m := testModel(t, 120, 36)
-	m.project = "demo"
-	m.client = NewClient(srv.URL, "tok")
-	m.items = []ChatItem{{Role: "user", Text: "sketch a retro clock"}}
-	m.refreshViewportContent()
-
-	m.setComposerValue("/sketch retro clock")
-	next, cmd := m.handleComposerEnter()
-	m = next.(Model)
-	for _, msg := range runBatchCmds(cmd) {
-		next, _ = m.Update(msg)
-		m = next.(Model)
-	}
-	mu.Lock()
-	if sketchBody["prompt"] != "retro clock" {
-		t.Fatalf("sketch body = %v", sketchBody)
-	}
-	mu.Unlock()
-	if m.activeSketch == nil || m.activeSketch.ID != "sk-1" {
-		t.Fatalf("expected active sketch sk-1, got %+v", m.activeSketch)
-	}
-	plain := stripOSCAndCSI(m.View())
-	for _, want := range []string{"sketch-retro-clock", "/preview/ag-sk/", "A retro clock"} {
-		if !strings.Contains(plain, want) {
-			t.Fatalf("expected %q in the Stream after /sketch, got:\n%s", want, plain)
-		}
-	}
-
-	m.setComposerValue("/promote clock")
-	next, cmd = m.handleComposerEnter()
-	m = next.(Model)
-	for _, msg := range runBatchCmds(cmd) {
-		next, follow := m.Update(msg)
-		m = next.(Model)
-		for _, nextMsg := range runBatchCmds(follow) {
-			next, _ = m.Update(nextMsg)
-			m = next.(Model)
-		}
-	}
-	mu.Lock()
-	if promoteBody["space_id"] != "clock" || promoteBody["name"] != "clock" {
-		t.Fatalf("promote body = %v", promoteBody)
-	}
-	mu.Unlock()
-	if m.project != "clock" {
-		t.Fatalf("expected /promote to step into the new Space, project=%q", m.project)
-	}
-	if m.activeSketch == nil || m.activeSketch.Status != "promoted" {
-		t.Fatalf("expected promoted active sketch, got %+v", m.activeSketch)
-	}
-	if eventsHits.Load() == 0 {
-		t.Fatal("expected /promote to refresh the new Space events")
-	}
-
-	// An irreversible Blocked item answers through the single-use guard override.
-	m.blocked = []brain.BlockedItem{{
-		ID: "b-ir", SpaceID: "clock", AgentID: "ag-sk", Kind: "irreversible",
-		Title: "Hard-deny: kubectl-delete-persistent", Resume: "Approve a single-use override with a reason",
-		Command: "kubectl delete pvc data-0", Rule: "kubectl-delete-persistent", OpenedAt: testClock,
-	}}
-	m.refreshViewportContent()
-	plain = stripOSCAndCSI(m.View())
-	for _, want := range []string{"kubectl-delete-persistent", "kubectl delete pvc data-0", "/answer <reason>"} {
-		if !strings.Contains(plain, want) {
-			t.Fatalf("expected %q in the irreversible Blocked banner, got:\n%s", want, plain)
-		}
-	}
-	m.setComposerValue("/answer Jan approved one-off cleanup")
-	next, cmd = m.handleComposerEnter()
-	m = next.(Model)
-	for _, msg := range runBatchCmds(cmd) {
-		next, _ = m.Update(msg)
-		m = next.(Model)
-	}
-	mu.Lock()
-	if overrideBody["space_id"] != "clock" || overrideBody["agent_id"] != "ag-sk" || overrideBody["blocked_id"] != "b-ir" ||
-		overrideBody["command"] != "kubectl delete pvc data-0" || overrideBody["rule"] != "kubectl-delete-persistent" ||
-		overrideBody["reason"] != "Jan approved one-off cleanup" {
-		t.Fatalf("override body = %v", overrideBody)
-	}
-	mu.Unlock()
-	if len(m.blocked) != 0 {
-		t.Fatalf("expected the irreversible Blocked item to clear after override, got %+v", m.blocked)
-	}
-	if plain = stripOSCAndCSI(m.View()); strings.Contains(plain, "◆ Blocked") {
-		t.Fatalf("expected no Blocked banner after override, got:\n%s", plain)
-	}
-}
-
-func TestGlassPlayArenaRemixPickAndFold(t *testing.T) {
-	var mu sync.Mutex
-	var arenaBody, pickBody, remixBody map[string]any
-	variants := []ArenaVariant{
-		{AgentID: "ag-a", Label: "A", Name: "arena-a", Model: "vendor/model-a", Status: "ready", Summary: "Bold layout", PreviewURL: "/preview/ag-a/"},
-		{AgentID: "ag-b", Label: "B", Name: "arena-b", Model: "vendor/model-b", Status: "ready", Summary: "Smooth motion", PreviewURL: "/preview/ag-b/"},
-		{AgentID: "ag-c", Label: "C", Name: "arena-c", Model: "vendor/model-c", Status: "ready", Summary: "Tiny footprint", PreviewURL: "/preview/ag-c/"},
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/arenas":
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			mu.Lock()
-			arenaBody = body
-			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(Arena{ID: "ar-1", SpaceID: "demo", Prompt: "three landing pages", Status: "open", Variants: variants})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/arenas/ar-1/pick":
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			mu.Lock()
-			if _, ok := body["remix_prompt"]; ok {
-				remixBody = body
-			} else {
-				pickBody = body
-			}
-			mu.Unlock()
-			if prompt, _ := body["remix_prompt"].(string); prompt != "" {
-				remix := ArenaVariant{AgentID: "ag-remix", Label: "R", Name: "arena-remix", Model: "vendor/model-b", Status: "ready", Summary: prompt, PreviewURL: "/preview/ag-remix/"}
-				_ = json.NewEncoder(w).Encode(Arena{
-					ID: "ar-1", SpaceID: "demo", Prompt: "three landing pages", Status: "remixed",
-					Variants: variants, Remixes: []ArenaVariant{remix}, RemixAgentID: remix.AgentID, RemixPreviewURL: remix.PreviewURL,
-				})
-				return
-			}
-			_ = json.NewEncoder(w).Encode(Arena{
-				ID: "ar-1", SpaceID: "demo", Prompt: "three landing pages", Status: "picked",
-				Variants: variants, WinnerAgentID: "ag-a", WinnerModel: "vendor/model-a",
-			})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-
-	m := testModel(t, 140, 44)
-	m.project = "demo"
-	m.client = NewClient(srv.URL, "tok")
-	m.items = []ChatItem{{Role: "user", Text: "try 3 variants of a landing page"}}
-	m.refreshViewportContent()
-
-	m.setComposerValue("/arena three landing pages")
-	next, cmd := m.handleComposerEnter()
-	m = next.(Model)
-	for _, msg := range runBatchCmds(cmd) {
-		next, _ = m.Update(msg)
-		m = next.(Model)
-	}
-	mu.Lock()
-	if arenaBody["space_id"] != "demo" || arenaBody["prompt"] != "three landing pages" {
-		t.Fatalf("arena body = %v", arenaBody)
-	}
-	mu.Unlock()
-	plain := stripOSCAndCSI(m.View())
-	for _, want := range []string{"Arena", "arena-a", "arena-b", "arena-c", "model-a", "model-b", "model-c", "/preview/ag-a/", "/preview/ag-b/", "/preview/ag-c/"} {
-		if !strings.Contains(plain, want) {
-			t.Fatalf("expected %q in the inline Arena card, got:\n%s", want, plain)
-		}
-	}
-
-	m.setComposerValue("/remix take B's motion with A's speed")
-	next, cmd = m.handleComposerEnter()
-	m = next.(Model)
-	for _, msg := range runBatchCmds(cmd) {
-		next, _ = m.Update(msg)
-		m = next.(Model)
-	}
-	mu.Lock()
-	if remixBody["remix_prompt"] != "take B's motion with A's speed" {
-		t.Fatalf("remix body = %v", remixBody)
-	}
-	mu.Unlock()
-	plain = stripOSCAndCSI(m.View())
-	for _, want := range []string{"arena-remix", "/preview/ag-remix/", "take B's motion with A's speed"} {
-		if !strings.Contains(plain, want) {
-			t.Fatalf("expected %q in the remixed Arena card, got:\n%s", want, plain)
-		}
-	}
-
-	m.setComposerValue("/pick arena-a")
-	next, cmd = m.handleComposerEnter()
-	m = next.(Model)
-	for _, msg := range runBatchCmds(cmd) {
-		next, _ = m.Update(msg)
-		m = next.(Model)
-	}
-	mu.Lock()
-	if pickBody["winner_agent_id"] != "ag-a" {
-		t.Fatalf("pick body = %v", pickBody)
-	}
-	mu.Unlock()
-	if m.activePlayArena() != nil {
-		t.Fatalf("expected the picked Arena card to fold away, got %+v", m.playArena)
-	}
-	if plain = stripOSCAndCSI(m.View()); strings.Contains(plain, "compare variants side by side") || strings.Contains(plain, "/preview/ag-b/") {
-		t.Fatalf("expected the Arena card hidden after pick, got:\n%s", plain)
-	}
-}
-
-func TestGlassMorningRevealCardRenderingAndDismissal(t *testing.T) {
-	m := testModel(t, 120, 40)
-	m.project = "demo"
-	m.items = []ChatItem{{Role: "user", Text: "cook this overnight"}, {Role: "assistant", Text: "I will cook it."}}
-	reveal := MorningReveal{
-		SpaceID: "demo", Goal: "Polish onboarding",
-		Shipped: []string{"Landed onboarding polish"}, Previews: []string{"/preview/ag-cook/"},
-		RolledBack: []string{"Theme regression"}, ParkedNotes: []string{"cloud is parked"},
-		QuotaSpent:    MorningRevealQuota{Tokens: 1234, CostUSD: 0.42, PoolUsedPct: map[string]float64{"spare": 12}},
-		MythDiscovery: "A nice discovery", Summary: "Morning Reveal for demo.",
-		GeneratedAt: testClock,
-	}
-	raw, _ := json.Marshal(reveal)
-	next, _ := m.Update(v2EventMsg{ev: V2Event{Seq: 30, Kind: brain.EventMsgReveal, SpaceID: "demo", Data: raw}})
-	m = next.(Model)
-	plain := stripOSCAndCSI(m.View())
-	for _, want := range []string{
-		"Morning Reveal", "Polish onboarding", "1 shipped", "Landed onboarding polish",
-		"/preview/ag-cook/", "Rolled back", "Theme regression", "Parked", "cloud is parked",
-		"1234 tokens", "$0.42", "spare 12%", "Discovery", "A nice discovery", "Esc dismiss",
-	} {
-		if !strings.Contains(plain, want) {
-			t.Fatalf("expected %q in the Morning Reveal card, got:\n%s", want, plain)
-		}
-	}
-	assertCopyLaw(t, "Morning Reveal", m.View())
-
-	// Esc dismisses the unread card cleanly.
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	m = next.(Model)
-	if m.reveal != nil {
-		t.Fatalf("expected Esc to dismiss the Morning Reveal, got %+v", m.reveal)
-	}
-	if plain = stripOSCAndCSI(m.View()); strings.Contains(plain, "Morning Reveal") {
-		t.Fatalf("expected the Morning Reveal card to leave the Stream, got:\n%s", plain)
-	}
-
-	// A snapshot carrying the same dismissed reveal stays hidden.
-	next, _ = m.Update(v2SnapshotMsg{snap: &V2Snapshot{WatermarkSeq: 31, Spaces: []V2Space{}, LatestReveal: &reveal}})
-	m = next.(Model)
-	if m.reveal != nil {
-		t.Fatalf("expected a dismissed reveal not to return from snapshot, got %+v", m.reveal)
-	}
-
-	// A newer reveal event shows the card again and /dismiss hides it.
-	reveal.GeneratedAt = testClock.Add(time.Hour)
-	reveal.Summary = "Morning Reveal for demo, second pass."
-	raw, _ = json.Marshal(reveal)
-	next, _ = m.Update(v2EventMsg{ev: V2Event{Seq: 32, Kind: brain.EventMsgReveal, SpaceID: "demo", Data: raw}})
-	m = next.(Model)
-	if m.reveal == nil {
-		t.Fatal("expected a new msg.reveal event to show the card")
-	}
-	m.setComposerValue("/dismiss")
-	next, cmd := m.handleComposerEnter()
-	m = next.(Model)
-	for _, msg := range runBatchCmds(cmd) {
-		next, _ = m.Update(msg)
-		m = next.(Model)
-	}
-	if m.reveal != nil {
-		t.Fatalf("expected /dismiss to hide the Morning Reveal, got %+v", m.reveal)
 	}
 }
 
@@ -846,6 +404,8 @@ func TestGlassWhereWeAreBannerOnInAndFoldOnTyping(t *testing.T) {
 				SpaceID: "demo", Stage: brain.StageBuilding, LastLanded: "Shipped the first landing",
 				ActiveAgents: []string{"fix-ci"}, LatestPreview: "/preview/run-fix/",
 				Summary: "Demo is building.", UpdatedAt: testClock,
+				LastSaid: "add a theme switch", LastSaidAt: &testClock,
+				Recent: []brain.RecentForgeChange{{Number: 2, Title: "Theme switch", Status: brain.ForgeStatusLanded, UpdatedAt: testClock}},
 			})
 		case "/api/v1/stream/events":
 			_ = json.NewEncoder(w).Encode(map[string]any{"events": []StreamEventPayload{}})
@@ -869,7 +429,7 @@ func TestGlassWhereWeAreBannerOnInAndFoldOnTyping(t *testing.T) {
 		t.Fatal("expected /in demo to load the Where-We-Are resume card")
 	}
 	plain := stripOSCAndCSI(m.View())
-	for _, want := range []string{"Where we are", "building", "Last landed  Shipped the first landing", "Active  fix-ci", "Next  Watch active Agents"} {
+	for _, want := range []string{"demo · building · 1 working", "You said add a theme switch", "✓ #2 Theme switch"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("expected %q in the Where-We-Are banner, got:\n%s", want, plain)
 		}
@@ -882,204 +442,7 @@ func TestGlassWhereWeAreBannerOnInAndFoldOnTyping(t *testing.T) {
 	if m.whereWeAre != nil {
 		t.Fatalf("expected typing to fold the Where-We-Are banner, got %+v", m.whereWeAre)
 	}
-	if plain = stripOSCAndCSI(m.View()); strings.Contains(plain, "Where we are") {
+	if plain = stripOSCAndCSI(m.View()); strings.Contains(plain, "You said") {
 		t.Fatalf("expected the Where-We-Are banner to fold away after typing, got:\n%s", plain)
-	}
-}
-
-func TestGlassFlowCommandsCookLiveRuleRulesWatchReveal(t *testing.T) {
-	var mu sync.Mutex
-	var cookBody, liveBody, ruleBody, patchRuleBody, watcherBody map[string]any
-	rules := []brain.CheckedRule{}
-	reveal := MorningReveal{
-		SpaceID: "demo", Goal: "Polish onboarding", Shipped: []string{"Landed onboarding polish"},
-		Previews: []string{"/preview/ag-cook/"}, Summary: "Morning Reveal for demo.",
-		GeneratedAt: testClock,
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/cook":
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			mu.Lock()
-			cookBody = body
-			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(reveal)
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/reveal/latest":
-			if r.URL.Query().Get("space_id") != "demo" {
-				http.Error(w, "bad space", http.StatusBadRequest)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(reveal)
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/spaces/demo/make-live":
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			mu.Lock()
-			liveBody = body
-			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(MakeLiveResult{
-				SpaceID: "demo", Slug: "demo-app", URL: "https://demo-app.apps.example.org", Stage: brain.StageLive,
-			})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/rules":
-			var body struct {
-				SpaceID string         `json:"space_id"`
-				Title   string         `json:"title"`
-				Kind    string         `json:"kind"`
-				Spec    map[string]any `json:"spec"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			mu.Lock()
-			ruleBody = map[string]any{"space_id": body.SpaceID, "title": body.Title, "kind": body.Kind, "spec": body.Spec}
-			rule := brain.CheckedRule{ID: "rule-1", SpaceID: body.SpaceID, Title: body.Title, Kind: body.Kind, Spec: json.RawMessage(`{"pattern":"FORBIDDEN"}`), Enabled: true}
-			rules = []brain.CheckedRule{rule}
-			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{"rule": rule})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/rules":
-			mu.Lock()
-			list := append([]brain.CheckedRule(nil), rules...)
-			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{"rules": list, "count": len(list)})
-		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/rules/rule-1":
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			mu.Lock()
-			patchRuleBody = body
-			enabled, _ := body["enabled"].(bool)
-			if len(rules) > 0 {
-				rules[0].Enabled = enabled
-			}
-			updated := rules[0]
-			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{"rule": updated, "enabled": enabled})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/watchers":
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			mu.Lock()
-			watcherBody = body
-			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{"watcher": brain.Watcher{ID: "w-1", SpaceID: "demo", Kind: "ci", Enabled: true, Config: json.RawMessage(`{"target":"main"}`)}})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-
-	m := testModel(t, 120, 40)
-	m.project = "demo"
-	m.client = NewClient(srv.URL, "tok")
-	runSlash := func(text string) {
-		t.Helper()
-		m.setComposerValue(text)
-		next, cmd := m.handleComposerEnter()
-		m = next.(Model)
-		for _, msg := range runBatchCmds(cmd) {
-			next, follow := m.Update(msg)
-			m = next.(Model)
-			for _, nextMsg := range runBatchCmds(follow) {
-				next, _ = m.Update(nextMsg)
-				m = next.(Model)
-			}
-		}
-	}
-
-	runSlash("/cook Polish onboarding --until 07:30 --cap 35")
-	mu.Lock()
-	gotCook := map[string]any{}
-	for k, v := range cookBody {
-		gotCook[k] = v
-	}
-	mu.Unlock()
-	if gotCook["space_id"] != "demo" || gotCook["goal"] != "Polish onboarding" || gotCook["until_at"] != "2026-03-05T07:30:00Z" || gotCook["max_pool_used_pct"] != float64(35) {
-		t.Fatalf("cook body = %v", gotCook)
-	}
-	plain := stripOSCAndCSI(m.View())
-	for _, want := range []string{"Morning Reveal", "Polish onboarding", "Landed onboarding polish", "/preview/ag-cook/"} {
-		if !strings.Contains(plain, want) {
-			t.Fatalf("expected %q after /cook, got:\n%s", want, plain)
-		}
-	}
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	m = next.(Model)
-	if m.reveal != nil {
-		t.Fatal("expected Esc to dismiss the cook Morning Reveal")
-	}
-
-	runSlash("/reveal")
-	if m.reveal == nil {
-		t.Fatal("expected /reveal to show the latest Morning Reveal card")
-	}
-	runSlash("/dismiss")
-	if m.reveal != nil {
-		t.Fatal("expected /dismiss to hide the Morning Reveal card")
-	}
-
-	runSlash("/live demo-app")
-	mu.Lock()
-	gotLive := map[string]any{}
-	for k, v := range liveBody {
-		gotLive[k] = v
-	}
-	mu.Unlock()
-	if gotLive["slug"] != "demo-app" {
-		t.Fatalf("make-live body = %v", gotLive)
-	}
-	plain = stripOSCAndCSI(m.View())
-	for _, want := range []string{"Live at https://demo-app.apps.example.org"} {
-		if !strings.Contains(plain, want) {
-			t.Fatalf("expected %q after /live, got:\n%s", want, plain)
-		}
-	}
-
-	runSlash("/rule No forbidden tokens | FORBIDDEN")
-	mu.Lock()
-	gotRule := map[string]any{}
-	for k, v := range ruleBody {
-		gotRule[k] = v
-	}
-	mu.Unlock()
-	spec, _ := gotRule["spec"].(map[string]any)
-	if gotRule["space_id"] != "demo" || gotRule["title"] != "No forbidden tokens" || gotRule["kind"] != "regex_forbid" || spec["pattern"] != "FORBIDDEN" {
-		t.Fatalf("rule body = %v", gotRule)
-	}
-	plain = stripOSCAndCSI(m.View())
-	if !strings.Contains(plain, "Rule added: No forbidden tokens") {
-		t.Fatalf("expected rule confirmation, got:\n%s", plain)
-	}
-
-	runSlash("/rules")
-	plain = stripOSCAndCSI(m.View())
-	if !strings.Contains(plain, "1. [enabled] No forbidden tokens (regex_forbid)") {
-		t.Fatalf("expected /rules list to show the rule, got:\n%s", plain)
-	}
-	runSlash("/rules 1 off")
-	mu.Lock()
-	gotPatch := map[string]any{}
-	for k, v := range patchRuleBody {
-		gotPatch[k] = v
-	}
-	mu.Unlock()
-	if gotPatch["enabled"] != false {
-		t.Fatalf("rule patch body = %v", gotPatch)
-	}
-	plain = stripOSCAndCSI(m.View())
-	if !strings.Contains(plain, "1. [disabled] No forbidden tokens (regex_forbid)") {
-		t.Fatalf("expected /rules toggle to show the rule disabled, got:\n%s", plain)
-	}
-
-	runSlash("/watch ci main")
-	mu.Lock()
-	gotWatch := map[string]any{}
-	for k, v := range watcherBody {
-		gotWatch[k] = v
-	}
-	mu.Unlock()
-	cfg, _ := gotWatch["config"].(map[string]any)
-	if gotWatch["space_id"] != "demo" || gotWatch["kind"] != "ci" || cfg["target"] != "main" {
-		t.Fatalf("watcher body = %v", gotWatch)
-	}
-	plain = stripOSCAndCSI(m.View())
-	if !strings.Contains(plain, "Watcher added: ci") {
-		t.Fatalf("expected watcher confirmation, got:\n%s", plain)
 	}
 }

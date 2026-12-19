@@ -231,11 +231,10 @@ func (e tuiEnv) baseVars() []string {
 	}
 }
 
-func (e tuiEnv) serverVars(listen, restate string) []string {
+func (e tuiEnv) serverVars(listen string) []string {
 	at := func(name string) string { return filepath.Join(e.data, name) }
 	return append(e.baseVars(),
 		"PANTHEON_LISTEN_ADDR="+listen,
-		"PANTHEON_RESTATE_LISTEN_ADDR="+restate,
 		"PANTHEON_AUTH_TOKEN="+e.token,
 		"PANTHEON_DB_DRIVER=sqlite",
 		"PANTHEON_DB_DSN="+at("pantheon.db"),
@@ -263,14 +262,14 @@ func (e tuiEnv) redact(s string) string {
 
 // startServer runs pantheond and waits until it answers. The returned function
 // stops the server and its process group.
-func startServer(ctx context.Context, env tuiEnv, logPath, listen, restate string) (func(), error) {
+func startServer(ctx context.Context, env tuiEnv, logPath, listen string) (func(), error) {
 	logFile, err := os.Create(logPath)
 	if err != nil {
 		return nil, err
 	}
 	cmd := exec.Command(filepath.Join(env.bin, "pantheond"))
 	cmd.Dir = env.data
-	cmd.Env = env.serverVars(listen, restate)
+	cmd.Env = env.serverVars(listen)
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = processGrace
@@ -754,15 +753,14 @@ func startSandbox(ctx context.Context, opts options, name string, pkgs ...string
 		return env, nil, "cannot generate a token", err
 	}
 	bearer := hex.EncodeToString(raw)
-	ports, err := freePorts(2)
+	ports, err := freePorts(1)
 	if err != nil {
 		return env, nil, "cannot find a free port", err
 	}
 	listen := net.JoinHostPort("127.0.0.1", strconv.Itoa(ports[0]))
-	restate := net.JoinHostPort("127.0.0.1", strconv.Itoa(ports[1]))
 	env = tuiEnv{bin: bin, data: data, url: "http://" + listen, token: bearer}
 
-	stop, err := startServer(ctx, env, filepath.Join(opts.out, name+"-server.log"), listen, restate)
+	stop, err := startServer(ctx, env, filepath.Join(opts.out, name+"-server.log"), listen)
 	if err != nil {
 		return env, nil, "server did not come up", err
 	}

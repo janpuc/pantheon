@@ -184,45 +184,6 @@ models:
 	}
 }
 
-func TestNextCrossFamilyFallback(t *testing.T) {
-	cases := []struct {
-		name       string
-		current    string
-		candidates []string
-		want       string
-	}{
-		{
-			name:       "skips same openai family and picks custom provider",
-			current:    "sub/codex/worker-a",
-			candidates: []string{"sub/codex/worker-b", "openai/worker-c", "acme/model-fast", "sub/agy/model-g"},
-			want:       "acme/model-fast",
-		},
-		{
-			name:       "skips same anthropic family across prefixes",
-			current:    "sub/claude/worker-a",
-			candidates: []string{"sub/claude/worker-b", "anthropic/claude-c", "sub/codex/worker-x"},
-			want:       "sub/codex/worker-x",
-		},
-		{
-			name:       "handles custom unknown provider prefixes",
-			current:    "acme/model-a",
-			candidates: []string{"acme/model-b", "zephyr/model-z"},
-			want:       "zephyr/model-z",
-		},
-		{
-			name:       "empty current returns first non-empty candidate",
-			current:    "",
-			candidates: []string{"", "sub/codex/custom-worker-y"},
-			want:       "sub/codex/custom-worker-y",
-		},
-	}
-	for _, tc := range cases {
-		if got := NextCrossFamilyFallback(tc.current, tc.candidates, nil); got != tc.want {
-			t.Errorf("%s: NextCrossFamilyFallback(%q, %v) = %q, want %q", tc.name, tc.current, tc.candidates, got, tc.want)
-		}
-	}
-}
-
 func TestCodeRoleRespectsFlatOrderAndPoolConcurrency(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()

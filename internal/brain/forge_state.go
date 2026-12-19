@@ -203,8 +203,8 @@ func (s *Store) CreateForgeDecisionTask(ctx context.Context, changeID string, t 
 		if err := affectedStatus(res, err); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, s.rebind(`INSERT INTO tasks (`+taskCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`),
-			t.ID, t.ProjectID, t.Title, t.Brief, string(t.Kind), string(t.Status), t.Priority, t.ClaimedByRunID, t.RestateAwakeableID, marshalJSON(t.Card), now, now)
+		_, err = tx.ExecContext(ctx, s.rebind(`INSERT INTO tasks (`+taskCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`),
+			t.ID, t.ProjectID, t.Title, t.Brief, string(t.Kind), string(t.Status), t.Priority, t.ClaimedByRunID, marshalJSON(t.Card), now, now)
 		return err
 	})
 	if err == nil {
@@ -263,10 +263,10 @@ func execTaskState(ctx context.Context, tx *sql.Tx, s *Store, id string, status 
 }
 
 type RecentForgeChange struct {
-	Number    int64
-	Title     string
-	Status    ForgeChangeStatus
-	UpdatedAt time.Time
+	Number    int64             `json:"number"`
+	Title     string            `json:"title"`
+	Status    ForgeChangeStatus `json:"status"`
+	UpdatedAt time.Time         `json:"updated_at"`
 }
 
 func (s *Store) RecentForgeChanges(ctx context.Context, spaceID string, limit int) ([]RecentForgeChange, error) {
@@ -335,7 +335,7 @@ func (s *Store) ReconcileForgeTasks(ctx context.Context, logger *slog.Logger) (i
 	type candidate struct {
 		id, spaceID, claimedRunID, rawCard string
 	}
-	tasks, err := queryAll(ctx, s, `SELECT id, project_id, claimed_by_run_id, card_json FROM tasks WHERE status IN ('waiting_human','blocked') AND kind='human_gate' AND restate_awakeable_id=''`, func(r rowScanner) (candidate, error) {
+	tasks, err := queryAll(ctx, s, `SELECT id, project_id, claimed_by_run_id, card_json FROM tasks WHERE status IN ('waiting_human','blocked') AND kind='human_gate'`, func(r rowScanner) (candidate, error) {
 		var t candidate
 		err := r.Scan(&t.id, &t.spaceID, &t.claimedRunID, &t.rawCard)
 		return t, err
@@ -413,7 +413,7 @@ func (s *Store) ReconcileForgeTasks(ctx context.Context, logger *slog.Logger) (i
 			card.ChosenOption, card.DecisionNotes = "closed", reason
 			rawCard = marshalJSON(card)
 		}
-		res, err := s.exec(ctx, `UPDATE tasks SET status='done', card_json=?, updated_at=? WHERE id=? AND project_id=? AND status IN ('waiting_human','blocked') AND kind='human_gate' AND restate_awakeable_id='' AND claimed_by_run_id=? AND card_json=? AND `+condition,
+		res, err := s.exec(ctx, `UPDATE tasks SET status='done', card_json=?, updated_at=? WHERE id=? AND project_id=? AND status IN ('waiting_human','blocked') AND kind='human_gate' AND claimed_by_run_id=? AND card_json=? AND `+condition,
 			append([]any{rawCard, time.Now().UTC(), t.id, t.spaceID, t.claimedRunID, t.rawCard}, args...)...)
 		if err := affectedStatus(res, err); errors.Is(err, ErrStateChanged) {
 			continue

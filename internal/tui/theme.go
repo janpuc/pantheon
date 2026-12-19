@@ -2,13 +2,13 @@ package tui
 
 import (
 	"fmt"
-	"github.com/muesli/termenv"
 	"math"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
-	"time"
+
+	"github.com/muesli/termenv"
 
 	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/glamour/ansi"
@@ -19,31 +19,31 @@ import (
 
 // Theme defines a calm, static Cyber-Roman palette with pre-cached lipgloss styles.
 type Theme struct {
-	Light                                                                                      bool
-	Accent, AccentSoft, Muted, Faint, Text, Success, Warning, Command, Danger, Purple, Surface lipgloss.Color
-	UserBandBg, ToolBg, PeekBg, hoverCol, luminous                                             lipgloss.Color
-	TabActive, TabInactive, Divider, UserBar, UserBand, UserLabel, AsstLabel, ThinkingText     lipgloss.Style
-	MemoryLine, MemoryBlock, ToolBar, ToolBlock, ToolHeader, CodeText, MetaText, FooterStyle   lipgloss.Style
-	JumpPill, ScopePill, ScopePillMounted, KeyCap, AmberPill, CyanPill                         lipgloss.Style
-	BadgeOK, BadgeWarn, BadgeCmd, BadgeErr, BadgeInfo, BadgeSub, OverlayFrame, SelectedRow     lipgloss.Style
-	DiffAdd, DiffDel, DiffHunk                                                                 lipgloss.Style
-	DiffAddTint, DiffDelTint, DiffGutter, DiffFileHeader                                       lipgloss.Style
-	ForgeBand, ForgeBandTitle, ForgeBandMeta, ForgeBandKeyCap                                  lipgloss.Style
-	ForgeBandHover, ForgeBandHoverUL, ForgeBandTabActive, ForgeBandTabIdle                     lipgloss.Style
-	ForgeBandBadgeInfo, ForgeBandBadgeWarn, ForgeBandBadgeOK, ForgeBandBadgeErr                lipgloss.Style
-	ForgeBandBadgeIce, ForgeBandDiffAdd, ForgeBandDiffDel, ForgeBandRule                       lipgloss.Style
-	TextStyle, WarnStyle, LuminousStyle, LuminousBold, HoverStyle, HoverBold, HoverUnderline   lipgloss.Style
-	ActiveTabStyle, EscBold, DimBackdrop                                                       lipgloss.Style
-	UserBandText, UserBandMeta, UserBandFork, UserBandChip                                     lipgloss.Style
-	ToolBgCode                                                                                 lipgloss.Style
-	PeekText, PeekPrefix, PeekCard, PeakBold, ShoulderCyan, ShoulderDanger, ShoulderWarn       lipgloss.Style
-	CodeBlockLine, CodeBlockLang, SubtlePill, FaintItalic, ModalDimText                        lipgloss.Style
-	HoverRail, UserEdgeAccent, UserEdgeWarn, CodeRail, DividerDash2                            string
-	MicroDim, MicroBeamCyan, MicroBeamWarn, MicroPeakCyanStr, MicroPeakWarnStr                 string
-	ForgeEdgeForgingA, ForgeEdgeForgingB, ForgeEdgeWarn, ForgeEdgeOK, ForgeEdgeFrozen          string
-	ForgeEdgeErr                                                                               string
-	PrimaryChip, RowBand, RowBandBold, RowBandMeta, RowBandAccent, RowBandWarn, OverlayFull    lipgloss.Style
-	DiffFileBand                                                                               lipgloss.Style
+	Light                                                                                               bool
+	Accent, AccentSoft, Muted, Faint, Text, Success, Warning, Note, Command, Danger, Purple, Surface    lipgloss.Color
+	UserBandBg, ToolBg, PeekBg, hoverCol, luminous                                                      lipgloss.Color
+	TabActive, TabInactive, Divider, UserBar, UserBand, UserLabel, AsstLabel, ThinkingText              lipgloss.Style
+	MemoryLine, MemoryBlock, ToolBar, ToolBlock, ToolHeader, CodeText, MetaText, FooterStyle            lipgloss.Style
+	JumpPill, ScopePill, ScopePillMounted, KeyCap, AmberPill, CyanPill                                  lipgloss.Style
+	BadgeOK, BadgeWarn, BadgeNote, BadgeCmd, BadgeErr, BadgeInfo, BadgeSub, OverlayFrame, SelectedRow   lipgloss.Style
+	DiffAdd, DiffDel, DiffHunk                                                                          lipgloss.Style
+	DiffAddTint, DiffDelTint, DiffGutter, DiffFileHeader                                                lipgloss.Style
+	ForgeBand, ForgeBandTitle, ForgeBandMeta, ForgeBandKeyCap                                           lipgloss.Style
+	ForgeBandHover, ForgeBandHoverUL, ForgeBandTabActive, ForgeBandTabIdle                              lipgloss.Style
+	ForgeBandBadgeInfo, ForgeBandBadgeWarn, ForgeBandBadgeOK, ForgeBandBadgeErr                         lipgloss.Style
+	ForgeBandBadgeIce, ForgeBandDiffAdd, ForgeBandDiffDel, ForgeBandRule                                lipgloss.Style
+	TextStyle, WarnStyle, NoteStyle, LuminousStyle, LuminousBold, HoverStyle, HoverBold, HoverUnderline lipgloss.Style
+	ActiveTabStyle, EscBold, DimBackdrop                                                                lipgloss.Style
+	UserBandText, UserBandMeta, UserBandFork, UserBandChip                                              lipgloss.Style
+	ToolBgCode                                                                                          lipgloss.Style
+	PeekText, PeekPrefix, PeekCard, PeakBold, ShoulderCyan, ShoulderDanger, ShoulderWarn                lipgloss.Style
+	CodeBlockLine, CodeBlockLang, SubtlePill, FaintItalic, ModalDimText                                 lipgloss.Style
+	HoverRail, UserEdgeAccent, UserEdgeWarn, CodeRail, DividerDash2                                     string
+	MicroDim, MicroBeamCyan, MicroBeamWarn, MicroPeakCyanStr, MicroPeakWarnStr                          string
+	ForgeEdgeForgingA, ForgeEdgeForgingB, ForgeEdgeWarn, ForgeEdgeOK, ForgeEdgeFrozen                   string
+	ForgeEdgeErr                                                                                        string
+	PrimaryChip, RowBand, RowBandBold, RowBandMeta, RowBandAccent, RowBandWarn, OverlayFull             lipgloss.Style
+	DiffFileBand                                                                                        lipgloss.Style
 }
 
 type paletteSpec struct {
@@ -87,7 +87,7 @@ func buildTheme(p paletteSpec, r *lipgloss.Renderer) Theme {
 	mountedFg := pick(p.light, p.luminous, p.accent)
 	return Theme{
 		Light: p.light, Accent: p.accent, AccentSoft: p.accentSoft, Muted: p.muted, Faint: p.faint,
-		Text: p.text, Success: p.success, Warning: p.warning, Command: p.danger, Danger: p.danger,
+		Text: p.text, Success: p.success, Warning: p.amberFg, Note: p.accent, Command: p.danger, Danger: p.danger,
 		Purple: p.accent, Surface: p.surface, UserBandBg: p.userBandBg, ToolBg: p.toolBg,
 		PeekBg: p.peekBg, hoverCol: p.hoverCol, luminous: p.luminous,
 		TabActive: fgB(p.accent).Padding(0, 1), TabInactive: fg(p.muted).Padding(0, 1), Divider: div,
@@ -100,7 +100,7 @@ func buildTheme(p paletteSpec, r *lipgloss.Renderer) Theme {
 		ToolHeader:  fgB(p.muted), CodeText: fg(p.codeFg), MetaText: fg(p.muted), FooterStyle: fg(p.muted).Padding(0, 1),
 		JumpPill: bgFg(p.userBandBg, p.accent).Bold(true).Padding(0, 2), ScopePill: fgB(p.text), ScopePillMounted: fgB(mountedFg),
 		KeyCap: fgB(p.keyCapFg), AmberPill: fgB(p.amberFg), CyanPill: fgB(p.cyanFg),
-		BadgeOK: fgB(p.success), BadgeWarn: fgB(p.warning), BadgeCmd: fgB(p.danger), BadgeErr: fgB(p.danger), BadgeInfo: fgB(p.accent), BadgeSub: fgB(p.accent),
+		BadgeOK: fgB(p.success), BadgeNote: fgB(p.text), BadgeWarn: fgB(p.amberFg), BadgeCmd: fgB(p.danger), BadgeErr: fgB(p.danger), BadgeInfo: fgB(p.accent), BadgeSub: fgB(p.accent),
 		OverlayFrame: newStyle().Border(lipgloss.NormalBorder()).BorderForeground(p.modalBorder).Background(p.modalBg).Padding(1, 2),
 		SelectedRow:  fgB(p.text), DiffAdd: okSt, DiffDel: errSt, DiffHunk: acc,
 		DiffAddTint:        bgFg(p.diffAddBg, p.success),
@@ -123,7 +123,7 @@ func buildTheme(p paletteSpec, r *lipgloss.Renderer) Theme {
 		ForgeBandDiffAdd:   bgFg(p.userBandBg, p.success),
 		ForgeBandDiffDel:   bgFg(p.userBandBg, p.danger),
 		ForgeBandRule:      bgFg(p.userBandBg, p.faint),
-		TextStyle:          fg(p.text), WarnStyle: warn, LuminousStyle: fg(p.luminous), LuminousBold: fgB(p.luminous),
+		TextStyle:          fg(p.text), NoteStyle: fg(p.text), WarnStyle: fg(p.amberFg), LuminousStyle: fg(p.luminous), LuminousBold: fgB(p.luminous),
 		HoverStyle: hov, HoverBold: fgB(p.hoverCol), HoverUnderline: fgB(p.hoverCol).Underline(true),
 		ActiveTabStyle: fgB(p.activeTabFg).Underline(true).Reverse(reducedColor()), EscBold: fgB(p.escFg), DimBackdrop: fg(p.dimBackdrop),
 		UserBandText: bgFg(p.userBandBg, p.text), UserBandMeta: bgFg(p.userBandBg, p.muted),
@@ -134,7 +134,7 @@ func buildTheme(p paletteSpec, r *lipgloss.Renderer) Theme {
 		ShoulderCyan: hov, ShoulderDanger: fg(p.shoulderRed), ShoulderWarn: fg(p.shoulderWarn),
 		CodeBlockLine: bgFg(p.toolBg, p.cbF).Padding(0, 1), CodeBlockLang: bgFg(p.toolBg, p.muted).Padding(0, 1),
 		SubtlePill: bgFg(p.accentSoft, p.text).Padding(0, 1), FaintItalic: fg(p.muted).Faint(true).Italic(true), ModalDimText: fg(p.muted).Faint(true),
-		HoverRail: hov.Render("▏"), UserEdgeAccent: acc.Render("▌"), UserEdgeWarn: warn.Render("▌"),
+		HoverRail: hov.Render("▏"), UserEdgeAccent: acc.Render("┃"), UserEdgeWarn: warn.Render("┃"),
 		CodeRail: acc.Render("▎"), DividerDash2: div.Render("──"),
 		MicroDim: div.Render("┄"), MicroBeamCyan: acc.Render("┄"), MicroBeamWarn: warn.Render("┄"),
 		MicroPeakCyanStr: fgB(p.microPeakCyan).Render("━"), MicroPeakWarnStr: fgB(p.microPeakWarn).Render("━"),
@@ -409,24 +409,6 @@ func (t Theme) RenderQuotaBar(remPct float64, width int) string {
 	return t.renderGauge(r, 100-r, pick(width < 4, 8, width))
 }
 
-func FormatCountdown(t *time.Time) string {
-	if t == nil || t.IsZero() {
-		return ""
-	}
-	d := time.Until(*t)
-	if d <= time.Minute {
-		return "soon"
-	}
-	mins := int(d.Minutes())
-	if days := mins / 1440; days > 0 {
-		return fmt.Sprintf("%dd%dh", days, (mins%1440)/60)
-	}
-	if hours := mins / 60; hours > 0 {
-		return fmt.Sprintf("%dh%dm", hours, mins%60)
-	}
-	return fmt.Sprintf("%dm", mins)
-}
-
 func (t Theme) fgStyleForColor(col lipgloss.Color) lipgloss.Style {
 	switch col {
 	case t.Warning:
@@ -482,18 +464,6 @@ func (t Theme) RenderUploadingToken(index int, filename string, frame int) strin
 	return t.LuminousStyle.Render(fmt.Sprintf("[#%d ", max(1, index))) +
 		t.LuminousBold.Render(ChevronPulse(frame)) +
 		t.LuminousStyle.Render(" "+defaultIfEmpty(filename, "file")+"]")
-}
-
-func FormatCompactElapsed(d time.Duration) string {
-	d = max(0, d)
-	if secs := d.Seconds(); secs < 10 {
-		return fmt.Sprintf("%.1fs", secs)
-	}
-	if totalSecs := int(d.Seconds()); totalSecs < 60 {
-		return fmt.Sprintf("%ds", totalSecs)
-	} else {
-		return fmt.Sprintf("%dm %02ds", totalSecs/60, totalSecs%60)
-	}
 }
 
 func (t Theme) RenderSpecularSweep(label string, frame int, accentCol lipgloss.Color) string {
@@ -728,11 +698,6 @@ func RenderCompactBasilica(light bool, t float64, boost, amber bool) []string {
 	return renderBasilica(true, light, t, boost, amber)
 }
 
-// RenderCompactEmblem renders the compact 9-line Monolithic Temple Basilica emblem.
-func RenderCompactEmblem(light bool, t float64, boost, amber bool) []string {
-	return RenderCompactBasilica(light, t, boost, amber)
-}
-
 func renderBasilica(compact, light bool, t float64, boost, amber bool) []string {
 	pal := emblemPaletteFor(light)
 	art, cx, maxW, plinthRow := pick(compact, compactBasilicaArt, sovereignBasilicaArt), pick(compact, 21.0, 25.0), pick(compact, 43.0, 51.0), pick(compact, 7, 12)
@@ -846,17 +811,17 @@ func renderEmptyCanvasEmblem(theme Theme, width, height, frame int, boost bool, 
 	isBoost := boost || forgingActive
 	t, amber, pal := float64(frame)*0.1, !forgingActive && forgeReadyCount > 0, emblemPaletteFor(theme.Light)
 	wordmark := basilicaWordmark(pal, 0.78+0.22*math.Sin(t*pick(isBoost, 3.0, 1.4)), amber)
-	hintText := fmt.Sprintf("/ commands   ? side question   ! shell   @ file   %s picker   %s keys", compactKeyCap(kb.First("palette")), compactKeyCap(kb.First("help")))
+	hintText := fmt.Sprintf("? side question   @ file   ! shell   %s switch   /keys", compactKeyCap(kb.First("palette")))
 	if lipgloss.Width(hintText) > width {
-		hintText = fmt.Sprintf("/ commands   ? side question   %s keys", compactKeyCap(kb.First("help")))
+		hintText = "? side question   /keys"
 	}
 	content := appendBasilicaHero(nil, theme.Light, width, height, 20, 14, t, isBoost, amber, 0)
 	content = append(content, centerLineSpaces(wordmark, width))
 	switch {
 	case forgingActive:
-		content = append(content, "", centerLineSpaces(theme.BadgeInfo.Render("» Running: "+clipText(forging, max(14, width-16))), width))
+		content = append(content, "", centerLineSpaces(theme.CyanPill.Render("○ "+clipText(forging, max(14, width-16))), width))
 	case forgeReadyCount > 0:
-		content = append(content, "", centerLineSpaces(theme.BadgeWarn.Render(pluralize(forgeReadyCount, "change waits", "changes wait")+" for you"), width))
+		content = append(content, "", centerLineSpaces(theme.AmberPill.Render(fmt.Sprintf("◆ %d waiting on you", forgeReadyCount)), width))
 	}
 	content = append(content, "", pick(showKeys, centerLineSpaces(theme.MetaText.Render(clipText(hintText, width)), width), ""))
 	return padCenteredContent(content, height)
@@ -888,7 +853,7 @@ func RenderSanctuaryScreenWithForge(theme Theme, width, height, frame int, statu
 	if status != "" {
 		content = append(content, "", centerLineSpaces(pick(busy, theme.BadgeInfo, theme.BadgeWarn).Render(clipText(status, max(20, width-6))), width))
 	} else if forgeReadyCount > 0 {
-		content = append(content, "", centerLineSpaces(theme.BadgeWarn.Render(pluralize(forgeReadyCount, "change waits", "changes wait")+" for you"), width))
+		content = append(content, "", centerLineSpaces(theme.AmberPill.Render(fmt.Sprintf("◆ %d waiting on you", forgeReadyCount)), width))
 	}
 	topPad := max(0, (max(len(content), height-2)-len(content))/2)
 	out := padLinesTo(append(make([]string, topPad, max(height, topPad+len(content)+2)), content...), height-2, "")

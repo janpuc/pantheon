@@ -57,7 +57,7 @@ func TestCheckpointsAndPasskeysCRUD(t *testing.T) {
 
 	cp := &ForgeCheckpoint{
 		ChangeID: "chg-1", RunID: "run-1", StepNum: 2, Kind: "workspace",
-		Blake3Hash: "abc123", JJOpID: "op-1", CommitID: "deadbeef", StateJSON: `{"files":{"a.go":"package a"}}`, SizeBytes: 42,
+		Blake3Hash: "abc123", CommitID: "deadbeef", StateJSON: `{"files":{"a.go":"package a"}}`, SizeBytes: 42,
 	}
 	if err := store.CreateForgeCheckpoint(ctx, cp); err != nil {
 		t.Fatalf("create checkpoint: %v", err)

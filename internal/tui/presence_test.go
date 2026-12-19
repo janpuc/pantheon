@@ -1,12 +1,13 @@
 package tui
 
 import (
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/janpuc/pantheon/internal/brain"
-	"github.com/janpuc/pantheon/internal/config"
 	"strings"
 	"testing"
 	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/config"
 )
 
 func TestBootArrivalHoldInstantSkipAndDisable(t *testing.T) {
@@ -101,7 +102,7 @@ func TestAmbientSanctuaryManualIdleWorkerAmberAndWakeKey(t *testing.T) {
 		{ID: "c2", SpaceID: "api", Title: "Schema migration", Status: brain.ForgeStatusGate},
 	}
 	sView := stripOSCAndCSI(m.View())
-	for _, want := range []string{BrandWordmark, "1 change needs you", "Any key returns"} {
+	for _, want := range []string{BrandWordmark, "2 waiting on you", "Any key returns"} {
 		if !strings.Contains(sView, want) {
 			t.Fatalf("expected Ambient Sanctuary to contain %q, got:\n%s", want, sView)
 		}

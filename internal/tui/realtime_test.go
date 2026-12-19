@@ -4,12 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/janpuc/pantheon/internal/brain"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/janpuc/pantheon/internal/brain"
 )
 
 func TestClientStreamRealtimeSSEAndReconnect(t *testing.T) {

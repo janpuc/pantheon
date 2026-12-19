@@ -1,17 +1,18 @@
 # Durable Workflows and Superpowers
 
-Interactive chat is great for exploring a problem, but real software engineering takes minutes or hours of cloning repositories, running test suites, iterating on failures, and waiting for human approval. Pantheon delegates all asynchronous engineering work to Restate durable workflows and hardened ephemeral Kubernetes Jobs.
+Interactive chat is great for exploring a problem, but real software engineering takes minutes or hours of cloning repositories, running test suites, iterating on failures, and waiting for human approval. Pantheon delegates all asynchronous engineering work to durable runs and hardened ephemeral Kubernetes Jobs.
 
-## Restate Virtual Objects and Single-Writer Locking
+## Durable Runs on Postgres
 
-Every Space maps to a Restate Virtual Object keyed by `project_id`. Restate guarantees single-writer execution semantics per Space and journals every side effect wrapped in `restate.Run(...)`:
+Postgres is the only durable store. A run records its input when it is dispatched, and every step records its output in the `run_journal` table:
 
-- **Deterministic replay**: if `pantheond` restarts mid-build due to a rolling upgrade or node drain, Restate replays completed step results from its durable journal and resumes directly at the active step without re-running finished LLM generations or duplicating side effects.
-- **Zero-RAM suspension**: when a workflow pauses at a decision or sleeps on a wake timer, no Go goroutine or worker pod stays running. Restate persists the promise on disk and wakes `pantheond` only when the condition triggers or when you answer in the Forge.
+- **Resume after a restart**: if `pantheond` restarts mid-build due to a rolling upgrade or node drain, it resumes each unfinished run from its journal. Finished steps return what they recorded, so finished generations are not run again, and the run carries on from the first step that did not finish.
+- **One writer**: an agent holds a fenced lease. A process that lost its lease cannot write tool calls or checkpoints, and a run whose lease expired is picked up by the process that reclaims it.
+- **Waiting costs nothing**: when a run waits for a decision or a timer, no worker pod stays running.
 
 ## Non-Root `k8s-job` Worker Lifecycle
 
-When `worker.driver=k8s-job`, `RunWorkflow` dispatches an isolated Kubernetes Job (`pantheon-worker`) for each build or iteration:
+When `worker.driver=k8s-job`, `pantheond` dispatches an isolated Kubernetes Job (`pantheon-worker`) for each build or iteration:
 
 1. **Pod security hardening**: runs as non-root (`uid=1000`, `gid=1000`), drops all Linux capabilities (`ALL`), disables privilege escalation, and uses an ephemeral `emptyDir` workspace that disappears when the Job finishes.
 2. **Three-tier `mise`-first tooling**: `pantheon-worker` ships with `mise`, `git`, `ripgrep`, `fd`, and `jq` preinstalled. If the target repository includes a `mise.toml` or `.tool-versions`, the worker resolves the exact project toolchain cleanly without ad-hoc `curl | sh` or `apt-get` installs.

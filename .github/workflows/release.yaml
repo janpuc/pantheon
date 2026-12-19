@@ -421,7 +421,7 @@ jobs:
           - The route reason names the model that was skipped and the pool that was full. (A5)
           - The model catalog, the tiers and the frontier policy live in the declarative configuration only.
           - The dashboard starts with zero series, the runner telemetry is separate from the server telemetry and the live routing state is published over the realtime channel. (E1, E3)
-          - The server Deployment can select on \`app.kubernetes.io/component\`, so \`kubectl logs deploy/pantheon\` lands on the server and not on Restate. Set \`selectorIncludesComponent=true\` on a new install. An existing install runs \`kubectl delete deployment pantheon --cascade=orphan\` first and upgrades with the flag on. (E4)
+          - The server Deployment can select on \`app.kubernetes.io/component\`, so \`kubectl logs deploy/pantheon\` lands on the server. Set \`selectorIncludesComponent=true\` on a new install. An existing install runs \`kubectl delete deployment pantheon --cascade=orphan\` first and upgrades with the flag on. (E4)
 
           ## Breaking key changes
 

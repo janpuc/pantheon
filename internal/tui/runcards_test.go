@@ -3,9 +3,9 @@ package tui
 import (
 	"strings"
 	"testing"
-	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/janpuc/pantheon/internal/brain"
 )
 
@@ -58,7 +58,7 @@ func TestRunCardsFoldIntoOneCardPerRun(t *testing.T) {
 func TestDeliveredRunCardShowsTheOutcomeAndOffersUndo(t *testing.T) {
 	m := runCardModel(t, runCardEvents(t))
 	plain := renderedStream(m)
-	for _, want := range []string{"Add the rate limit", "Delivered #13, +117 -18, verified", "model-b", "parallel build", "failed", "u undo"} {
+	for _, want := range []string{"Add the rate limit", "demo #13", "landed", "4 files +117 −18", "1 helper"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("expected %q on the card, got:\n%s", want, plain)
 		}
@@ -69,6 +69,13 @@ func TestDeliveredRunCardShowsTheOutcomeAndOffersUndo(t *testing.T) {
 		}
 	}
 
+	if strings.Contains(plain, "u undo") {
+		t.Fatalf("expected the keys only on the focused card, got:\n%s", plain)
+	}
+	m = focusLastBlock(t, m)
+	if focused := renderedStream(m); !strings.Contains(focused, "Enter watch") || !strings.Contains(focused, "u undo") {
+		t.Fatalf("expected the focused card to name its keys once, got:\n%s", focused)
+	}
 	m.forgeChanges[0].Status = brain.ForgeStatusReady
 	m.refreshViewportContent()
 	if plain := renderedStream(m); strings.Contains(plain, "u undo") {
@@ -102,7 +109,7 @@ func TestFailedRunCardEndsInOneSentence(t *testing.T) {
 	m := runCardModel(t, events)
 	m.forgeChanges[0].Status = brain.ForgeStatusFailed
 	m.refreshViewportContent()
-	if plain := renderedStream(m); !strings.Contains(plain, "Could not finish: The tests did not pass.") {
+	if plain := renderedStream(m); !strings.Contains(plain, "Could not finish: The tests did not pass") {
 		t.Fatalf("expected the one sentence failure, got:\n%s", plain)
 	}
 }
@@ -120,8 +127,8 @@ func focusLastBlock(t *testing.T, m Model) Model {
 // TestUndoKeyOnADeliveredCardUndoesTheChange checks u on the focused card.
 func TestUndoKeyOnADeliveredCardUndoesTheChange(t *testing.T) {
 	m := focusLastBlock(t, runCardModel(t, runCardEvents(t)))
-	if hints := m.streamHints(); !hasHint(hints, "hint:block_undo") || !hasHint(hints, "hint:block_fold") {
-		t.Fatalf("expected Undo and details in the key bar, got %+v", hints)
+	if hints := m.streamHints(); len(hints) != 1 || !hasHint(hints, "hint:block_back") {
+		t.Fatalf("expected the footer to stay quiet because the card names its keys, got %+v", hints)
 	}
 	next, cmd := m.handleKeyMsgCore(runeKey('u'))
 	m = next.(Model)
@@ -136,41 +143,15 @@ func TestReviewSpaceCardOffersDeliver(t *testing.T) {
 	m := runCardModel(t, events)
 	m.forgeChanges[0].Status = brain.ForgeStatusReady
 	m.refreshViewportContent()
-	plain := renderedStream(m)
-	if !strings.Contains(plain, "Ready #13, +3 -1, verified") || !strings.Contains(plain, "D deliver") || strings.Contains(plain, "u undo") {
-		t.Fatalf("expected a ready card with Deliver, got:\n%s", plain)
-	}
 	m = focusLastBlock(t, m)
+	plain := renderedStream(m)
+	if !strings.Contains(plain, "ready to land") || !strings.Contains(plain, "1 file +3 −1") || !strings.Contains(plain, "D land") || strings.Contains(plain, "u undo") {
+		t.Fatalf("expected a ready card with Land, got:\n%s", plain)
+	}
 	next, cmd := m.handleKeyMsgCore(runeKey('D'))
 	m = next.(Model)
-	if cmd == nil || !strings.Contains(m.forgeActionPending, "Delivering #13") {
+	if cmd == nil || !strings.Contains(m.forgeActionPending, "Landing #13") {
 		t.Fatalf("expected a Deliver request, got pending %q", m.forgeActionPending)
-	}
-}
-
-// TestEnterExpandsTheCardInline checks that the details show only once expanded.
-func TestEnterExpandsTheCardInline(t *testing.T) {
-	m := focusLastBlock(t, runCardModel(t, runCardEvents(t)))
-	next, _ := m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyEnter})
-	m = next.(Model)
-	if !m.expandedRunCards["run-1"] {
-		t.Fatalf("expected the card to expand, got %v", m.expandedRunCards)
-	}
-	plain := renderedStream(m)
-	for _, want := range []string{"Checks", "Diff", "Steps"} {
-		if !strings.Contains(plain, want) {
-			t.Fatalf("expected the %s section once expanded, got:\n%s", want, plain)
-		}
-	}
-	updated, _ := m.Update(deliveryEventsMsg{changeID: "ch-1", events: []brain.DeliveryEvent{{ChangeID: "ch-1", Kind: "ci_passed", CreatedAt: time.Now()}}})
-	m = updated.(Model)
-	if plain := renderedStream(m); !strings.Contains(plain, "CI passed") {
-		t.Fatalf("expected the CI result in the checks, got:\n%s", plain)
-	}
-	next, _ = m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyEnter})
-	m = next.(Model)
-	if plain := renderedStream(m); strings.Contains(plain, "Checks") {
-		t.Fatalf("expected the card to fold again, got:\n%s", plain)
 	}
 }
 
@@ -234,5 +215,24 @@ func TestUndoKeepsTheCardBelowTheReply(t *testing.T) {
 	m.popLastTurnLocally()
 	if len(m.items) != 1 || m.items[0].RunCard == nil {
 		t.Fatalf("expected only the card to remain, got %+v", m.items)
+	}
+}
+
+// A finished card with files tells the pane that has a folder how to get them, once, on the card in focus.
+func TestFocusedReadyCardOffersPutItHereOnlyWithAFolder(t *testing.T) {
+	theme := DefaultTheme()
+	v := RunCardView{RunID: "run-1", SpaceID: "clock", State: "ready", Title: "Add a theme switch", DiffStat: "3 files", StartedAt: testClock}
+	render := func(here string, focused bool) string {
+		out, _ := renderRunCard(theme, v, 80, focused, false, StreamRenderOptions{HereDir: here, Now: testClock})
+		return ansi.Strip(out)
+	}
+	if got := render("/tmp/work", true); !strings.Contains(got, `ready, say "put it here"`) {
+		t.Fatalf("focused ready card with a folder lacks the hint:\n%s", got)
+	}
+	if got := render("", true); strings.Contains(got, "put it here") {
+		t.Fatalf("a pane without a folder must not offer it:\n%s", got)
+	}
+	if got := render("/tmp/work", false); strings.Contains(got, "put it here") {
+		t.Fatalf("only the focused card offers it:\n%s", got)
 	}
 }

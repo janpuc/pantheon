@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/janpuc/pantheon/internal/modelinfo"
+
 	"github.com/janpuc/pantheon/internal/codemode"
 )
 
@@ -143,7 +145,16 @@ func TestDataInspectionFailedSkipsRetriesImmediately(t *testing.T) {
 }
 
 func TestModelOmitsTemperature(t *testing.T) {
-	for _, m := range []string{"opencode-go/kimi-k3.1-pro", "opencode-go/minimax-m4", "minimax/MiniMax-M4", "anthropic/claude-sonnet-5-5"} {
+	t.Cleanup(func() { modelinfo.Load(nil) })
+	modelinfo.Load(map[string]modelinfo.Info{
+		"vendor-a/test-model-a": {Traits: modelinfo.Traits{OmitTemperature: true}},
+		"vendor-b/test-model-b": {Traits: modelinfo.Traits{OmitTemperature: true}},
+		"vendor-c/test-model-c": {},
+	})
+	if modelOmitsTemperature("vendor-c/test-model-c") || modelOmitsTemperature("vendor-z/unknown") {
+		t.Fatal("a model without the trait, or an unknown one, keeps its temperature")
+	}
+	for _, m := range []string{"vendor-a/test-model-a", "vendor-b/test-model-b"} {
 		if !modelOmitsTemperature(m) {
 			t.Errorf("expected modelOmitsTemperature(%q) == true", m)
 		}

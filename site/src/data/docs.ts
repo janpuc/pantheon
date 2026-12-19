@@ -22,11 +22,11 @@ export interface DocSearchHit { page: DocPage; headingId?: string; headingText?:
 const RAW_PAGES: Array<[string, DocGroup, string, string]> = [
   ["quickstart", "Getting Started", "Local two-minute SQLite startup and production Kubernetes Helm deployment.", quickstartMd],
   ["concepts", "Getting Started", "Stream, the Forge, Space stages, multi-repo splits, decisions, Side-Peek, and Undo semantics.", conceptsMd],
-  ["architecture", "Core Architecture", "Control plane topology, interactive Stream vs Restate workflows, storage, and SSE.", architectureMd],
+  ["architecture", "Core Architecture", "Control plane topology, interactive Stream vs durable runs, storage, and SSE.", architectureMd],
   ["configuration", "Core Architecture", "Helm values, JSON Schema validation, XDG config.toml, haptics, keybindings, and env vars.", configurationMd],
   ["routing-and-quotas", "Core Architecture", "Four model tiers, five work roles, quota pools with independent windows, and the Personal Scoreboard.", routingAndQuotasMd],
   ["code-mode-and-brain", "Core Architecture", "QuickJS-WASM sandbox helpers, AGENTS.md and SKILL.md sync, and hybrid vector recall.", codeModeAndBrainMd],
-  ["workflows-and-superpowers", "Core Architecture", "Restate Virtual Objects, mise workers, sensors, wake conditions, previews, and races.", workflowsAndSuperpowersMd],
+  ["workflows-and-superpowers", "Core Architecture", "Durable runs on Postgres, mise workers, sensors, wake conditions, previews, and races.", workflowsAndSuperpowersMd],
   ["cli-tui", "Interfaces", "The two surface terminal workspace, the exact key map, slash commands, overlays, and terminal protocols.", cliTuiMd],
   ["mobile-and-push", "Interfaces", "iOS Home Screen install, RFC 8291 VAPID Web Push, Settings drawer, and reviewing a decision on your phone.", mobileAndPushMd],
   ["subscription-runner", "Operations", "Non-root CLI sidecar, interactive OAuth login, drift-tolerant quota probes, and metrics.", subscriptionRunnerMd],

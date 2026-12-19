@@ -68,8 +68,8 @@ func (m Model) blockCopyText(idx int) string {
 		if it.RunCard == nil {
 			return ""
 		}
-		v := m.resolveRunCard(*it.RunCard, false, 0)
-		return strings.TrimSpace(v.Title + "\n" + defaultIfEmpty(v.Now, runCardEndLine(v)))
+		v := m.resolveRunCard(*it.RunCard)
+		return strings.TrimSpace(strings.Join(appendNonEmpty(nil, v.Title, defaultIfEmpty(v.Now, defaultIfEmpty(v.Facts, runCardEndLine(v))), v.PreviewURL), "\n"))
 	default:
 		return strings.TrimSpace(it.Text)
 	}
@@ -127,18 +127,16 @@ func (m Model) handleTranscriptKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, batchNonNil(CopyTextDual(m.statusReporter, text), m.setNotice(formatCopiedNotice(text), noticeTTL))
 		case "block_fold":
 			if card := m.focusedRunCard(); card != nil {
-				cmd := m.toggleRunCard(card.RunID)
-				m.scrollBlockIntoView()
-				return m, cmd
+				return m.watchAgent(card.RunID, card.SpaceID)
 			}
 			m.toggleItemExpanded(m.blockIdx)
 			toggleMapBool(&m.expandedThinking, m.blockIdx, m.isItemThinkingExpanded(m.blockIdx))
 		case "block_open":
 			if card := m.focusedRunCard(); card != nil {
-				return m.openForgeOnChange(defaultIfEmpty(card.ChangeID, card.RunID))
+				return m.watchAgent(card.RunID, card.SpaceID)
 			}
 			if ref := m.dispatchRefOfItem(m.blockIdx); ref != "" {
-				return m.openForgeOnChange(ref)
+				return m.openWork(ref)
 			}
 			return m, m.setNotice("This block has no change", noticeTTL)
 		case "block_undo", "block_deliver":

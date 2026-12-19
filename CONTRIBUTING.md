@@ -47,7 +47,7 @@ The CLI build drops the Bubble Tea background colour probe with a Go overlay. Ru
 - Format Go code with `gofmt` and keep TypeScript/YAML/JSON consistent with `.editorconfig`.
 - Never commit private hostnames, IP addresses, cluster domains, tokens, or secrets.
 - Write direct, concise documentation in plain ASCII punctuation without em dashes, en dashes, semicolons, or ellipses.
-- Keep `charts/pantheon/values.yaml` defaults lightweight and generic (SQLite, bundled Restate, `k8s-job` workers, optional components disabled by default).
+- Keep `charts/pantheon/values.yaml` defaults lightweight and generic (SQLite, `k8s-job` workers, optional components disabled by default).
 - Add unit or integration tests for new endpoints, workflow steps, runtime drivers, quota probes, and TUI behaviors.
 
 ## Pull Request Checklist

@@ -1,0 +1,132 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/janpuc/pantheon/internal/brain"
+)
+
+func agentViewModel(t *testing.T, w, h int, extraSteps int) Model {
+	t.Helper()
+	m := testModel(t, w, h)
+	m.project = "clock"
+	started := testClock.Add(-72 * time.Second)
+	parent := V2Agent{Agent: brain.Agent{ID: "run-1", SpaceID: "clock", Name: "fix-preview", Intent: "A one-page web app showing the current time in Kraków, New York and Tokyo", Status: "running", Model: "deepseek-v4.1-flash", StartedAt: started}}
+	helper := V2Agent{Agent: brain.Agent{ID: "run-1-h", ParentID: "run-1", SpaceID: "clock", Name: "preview-review", Status: "running", Model: "claude-opus-5.5", StartedAt: testClock.Add(-9 * time.Second)}, LatestStepSummary: "capture localhost:8080"}
+	m.agents = []V2Agent{parent, helper}
+	m.forgeChanges = []brain.ForgeChange{{ID: "ch-1", RunID: "run-1", SpaceID: "clock", Number: 1, Title: "Go world clock web app", Status: brain.ForgeStatusForging}}
+	steps := []brain.RunStep{
+		{Seq: 1, Phase: "generate", StepName: "generate", Status: "done", Summary: "The app works on its own server. The preview serves the template as a file.", StartedAt: started.Add(time.Second)},
+		{Seq: 2, Phase: "tool", StepName: "write_file", Status: "done", Summary: "write_file main.go", ElapsedMs: 300, StartedAt: started.Add(2 * time.Second)},
+		{Seq: 3, Phase: "tool", StepName: "shell", Status: "done", Summary: "shell go test ./...", ElapsedMs: 400, StartedAt: started.Add(3 * time.Second)},
+		{Seq: 4, Phase: "tool", StepName: "run_sensors", Status: "failed", Summary: "run_sensors preview shows template text", StderrTail: "preview shows template text instead of city names\n3 of 4 passed", StartedAt: started.Add(4 * time.Second)},
+	}
+	for i := 0; i < extraSteps; i++ {
+		steps = append(steps, brain.RunStep{Seq: 10 + i, Phase: "tool", StepName: "shell", Status: "done", Summary: fmt.Sprintf("shell echo %d", i), ElapsedMs: 100, StartedAt: started.Add(time.Duration(10+i) * time.Second)})
+	}
+	m.focusedAgentID, m.focusedAgentName = "run-1", "fix-preview"
+	m.focusedAgent = &parent
+	m.focusedAgentDetail = &V2AgentDetail{Agent: parent, Steps: steps, Previews: []brain.Preview{{ID: "p", AgentID: "run-1", URL: "https://pantheon.example.com/preview/chg-1/", Status: "ready"}}}
+	m.agentFresh = true
+	m.resizeLayout()
+	m.refreshViewportContent()
+	return m
+}
+
+// The agent view reads like the design: header, request, narration, one line per tool call,
+// the failure with its diagnostic, the evidence under it, and the helper as one line.
+func TestAgentViewIsAReadOnlyTranscript(t *testing.T) {
+	m := agentViewModel(t, 90, 30, 0)
+	plain := stripOSCAndCSI(m.View())
+	for _, want := range []string{"‹ clock #1 · Go world clock web app", "working 1:12", "fix-preview", "deepseek-v4.1-flash",
+		"The app works on its own server", "✓ write  main.go", "✓ run    go test ./...", "× check  preview shows template text",
+		"3 of 4 passed", "https://pantheon.example.com/preview/chg-1/", "↳ preview-review · claude-opus-5.5", "Enter watch helper", "Esc back"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("expected %q in:\n%s", want, plain)
+		}
+	}
+	if strings.Contains(plain, "Message Pantheon") {
+		t.Fatalf("the agent view has no composer:\n%s", plain)
+	}
+	if n := strings.Count(plain, "Esc back"); n != 1 {
+		t.Fatalf("Esc back must show once, got %d", n)
+	}
+}
+
+// Esc goes back one level. A helper opens nested and Esc returns to the same spot.
+func TestHelperOpensNestedAndEscReturnsToTheSameSpot(t *testing.T) {
+	m := agentViewModel(t, 90, 30, 40)
+	m.viewport.SetYOffset(7)
+	before := m.viewport.YOffset
+	next, _ := m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyEnter})
+	m = next.(Model)
+	if m.focusedAgentID != "run-1-h" || len(m.agentStack) != 1 {
+		t.Fatalf("expected the helper opened nested, focus=%q stack=%v", m.focusedAgentID, m.agentStack)
+	}
+	next, _ = m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyEsc})
+	m = next.(Model)
+	if m.focusedAgentID != "run-1" || len(m.agentStack) != 0 {
+		t.Fatalf("expected Esc to return to the parent, focus=%q", m.focusedAgentID)
+	}
+	if m.agentRestoreY != before {
+		t.Fatalf("expected the spot %d to be restored, got %d", before, m.agentRestoreY)
+	}
+	next, _ = m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyEsc})
+	m = next.(Model)
+	if m.focusedAgentID != "" {
+		t.Fatalf("expected the second Esc to leave the agent view, got %q", m.focusedAgentID)
+	}
+}
+
+// Scrolling up pauses following and counts what arrives without moving the view. End follows.
+func TestScrollingUpPausesFollowingAndEndResumes(t *testing.T) {
+	m := agentViewModel(t, 90, 24, 40)
+	if !m.viewport.AtBottom() {
+		t.Fatal("a fresh view follows the end")
+	}
+	next, _ := m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyPgUp})
+	m = next.(Model)
+	if m.viewport.AtBottom() {
+		t.Fatal("PgUp must pause following")
+	}
+	off := m.viewport.YOffset
+	d := *m.focusedAgentDetail
+	d.Steps = append(slicesClone(d.Steps), brain.RunStep{Seq: 99, Phase: "tool", StepName: "shell", Status: "done", Summary: "shell new", StartedAt: testClock}, brain.RunStep{Seq: 100, Phase: "tool", StepName: "shell", Status: "done", Summary: "shell newer", StartedAt: testClock})
+	m.focusedAgentDetail = &d
+	m.refreshViewportContent()
+	if m.viewport.YOffset != off {
+		t.Fatalf("new steps must not move a paused view, %d -> %d", off, m.viewport.YOffset)
+	}
+	if plain := stripOSCAndCSI(m.View()); !strings.Contains(plain, "End follow, 2 new steps") {
+		t.Fatalf("expected the new step count, got:\n%s", plain)
+	}
+	next, _ = m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyEnd})
+	m = next.(Model)
+	if !m.viewport.AtBottom() || strings.Contains(stripOSCAndCSI(m.View()), "new step") {
+		t.Fatal("End must follow again and clear the count")
+	}
+}
+
+func slicesClone(s []brain.RunStep) []brain.RunStep { return append([]brain.RunStep(nil), s...) }
+
+// Typing in the agent view does nothing, and 60 columns still reads.
+func TestAgentViewTakesNoTypingAndFitsNarrow(t *testing.T) {
+	m := agentViewModel(t, 60, 24, 0)
+	next, cmd := m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	m = next.(Model)
+	if cmd != nil || m.composer.Value() != "" {
+		t.Fatal("typing must do nothing in the agent view")
+	}
+	assertFrameFits(t, m, 60, 24)
+	plain := stripOSCAndCSI(m.View())
+	for _, want := range []string{"‹ clock #1 · fix-preview", "× check", "↳ preview-review"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("expected %q at 60 columns:\n%s", want, plain)
+		}
+	}
+}

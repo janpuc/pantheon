@@ -105,6 +105,19 @@ func (r *roleLLMCaller) Query(ctx context.Context, role, prompt, text string) (s
 	return "", lastErr
 }
 
+// Ask answers with one exact model and does not fall back, so a comparison is honest.
+func (r *roleLLMCaller) Ask(ctx context.Context, model, prompt, text string) (string, error) {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return "", fmt.Errorf("llm.ask needs a model")
+	}
+	userMsg := prompt
+	if strings.TrimSpace(text) != "" {
+		userMsg = prompt + "\n\nInput:\n" + text
+	}
+	return r.complete(ctx, router.RoleChat, model, userMsg)
+}
+
 func (r *roleLLMCaller) complete(ctx context.Context, rt router.Role, model, userMsg string) (string, error) {
 	if strings.HasPrefix(strings.ToLower(model), "sub/") {
 		if r.engines == nil {
@@ -224,7 +237,6 @@ func main() {
 	defer stop()
 
 	listenAddr := envOr("PANTHEON_LISTEN_ADDR", ":8080")
-	restateListenAddr := envOr("PANTHEON_RESTATE_LISTEN_ADDR", ":9080")
 	dbDriver := brain.Driver(envOr("PANTHEON_DB_DRIVER", "sqlite"))
 	podNamespace := envOr("POD_NAMESPACE", "pantheon")
 	llmURL := envTrim("PANTHEON_LLM_URL")
@@ -237,7 +249,6 @@ func main() {
 		srvCfg = serverconfig.ApplyEnv(serverconfig.Config{}, os.Getenv)
 	}
 
-	restateAdmin := os.Getenv("PANTHEON_RESTATE_ADMIN_URL")
 	workerNS := envOr("PANTHEON_WORKER_NAMESPACE", envOr("POD_NAMESPACE", "default"))
 	workerImage := envOr("PANTHEON_WORKER_IMAGE", "ghcr.io/janpuc/pantheon-worker:"+version)
 
@@ -370,9 +381,6 @@ func main() {
 		Engines:             engines,
 		CodeMode:            cmEngine,
 		Runtime:             workerRT,
-		RestateIngress:      os.Getenv("PANTHEON_RESTATE_INGRESS_URL"),
-		RestateAdmin:        restateAdmin,
-		SelfEndpoint:        envOr("PANTHEON_RESTATE_SELF_URL", "http://pantheon:9080"),
 		Namespace:           workerNS,
 		WorkerImage:         workerImage,
 		Publish:             broker.Publish,
@@ -495,17 +503,16 @@ func main() {
 
 	httpHandler := srv.Handler()
 
-	// Start Restate service endpoint on :9080 and self-register with Restate Admin API.
-	restateSrv := wfManager.BuildRestateServer()
-	go func() {
-		logger.Info("starting restate endpoint", "addr", restateListenAddr)
-		if err := restateSrv.Start(ctx, restateListenAddr); err != nil && ctx.Err() == nil {
-			logger.Error("restate server stopped", "err", err)
+	// Resume runs that a restart interrupted, from their journal, before the stale reconciliation below.
+	resumeRuns := func(rctx context.Context) {
+		if n, err := wfManager.ResumeRuns(rctx); err != nil {
+			logger.Warn("could not resume interrupted runs", "err", err)
+		} else if n > 0 {
+			logger.Info("resumed interrupted runs", "count", n)
 		}
-	}()
-	if restateAdmin != "" {
-		go wfManager.RegisterWithRestate(ctx)
 	}
+	resumeRuns(ctx)
+	runPeriodic(ctx, 30*time.Second, 20*time.Second, 0, resumeRuns)
 
 	// Reconcile any stale runs left in running/queued across restarts, then periodically every 10 minutes.
 	reconcileStale := func(rctx context.Context, phase string) {
@@ -702,7 +709,6 @@ func main() {
 		"db_driver", dbDriver,
 		"worker_driver", workerRT.Driver(),
 		"auth_mode", authenticator.Mode(),
-		"restate_enabled", wfManager.RestateEnabled(),
 	)
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		fmt.Fprintf(os.Stderr, "pantheond error: %v\n", err)
