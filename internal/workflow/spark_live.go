@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"regexp"
 	"strings"
 	"time"
 
@@ -143,6 +144,12 @@ func (m *Manager) detectLiveSource(ctx context.Context, spaceID string) (liveSou
 	}
 	switch {
 	case hasLiveFile(files, "go.mod"):
+		// go build . on a library writes an archive, and the pod would crash loop.
+		if ok, err := m.rootIsGoMain(ctx, spaceID, commit); err != nil {
+			return liveSource{}, err
+		} else if !ok {
+			return liveSource{}, fmt.Errorf("%w: the Go module root is a library, not a main package", errLiveStack)
+		}
 		source.stack = "go"
 		source.build = "mkdir -p /app/.bin\ngo build -o /app/.bin/app ."
 		source.command = []string{"/app/.bin/app"}
@@ -173,6 +180,35 @@ func (m *Manager) detectLiveSource(ctx context.Context, spaceID string) (liveSou
 	}
 	return source, nil
 }
+
+// rootIsGoMain reports whether a non-test Go file at the repository root declares package main.
+func (m *Manager) rootIsGoMain(ctx context.Context, spaceID, commit string) (bool, error) {
+	tracked, err := m.Forge.ListCommitFiles(ctx, spaceID, commit)
+	if err != nil {
+		return false, err
+	}
+	limits := make(map[string]int64)
+	for _, f := range tracked {
+		if f.Size >= 0 && !strings.Contains(f.Path, "/") && strings.HasSuffix(f.Path, ".go") && !strings.HasSuffix(f.Path, "_test.go") && len(limits) < 64 {
+			limits[f.Path] = 16 << 10
+		}
+	}
+	if len(limits) == 0 {
+		return false, nil
+	}
+	sources, err := m.Forge.ReadCommitPreviews(ctx, spaceID, commit, limits)
+	if err != nil {
+		return false, err
+	}
+	for _, src := range sources {
+		if goPackageMain.MatchString(src) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+var goPackageMain = regexp.MustCompile(`(?m)^package main\b`)
 
 func hasLiveFile(files map[string]string, name string) bool {
 	_, ok := files[name]
@@ -384,6 +420,10 @@ func (m *Manager) autoLiveSparkBuild(ctx context.Context, in RunInput) {
 		}
 		seq = max(seq, st.Seq+1)
 	}
+	wasLive := false
+	if project, err := m.Brain.Store.GetProject(ctx, in.ProjectID); err == nil {
+		wasLive = project.Stage == brain.StageLive
+	}
 	step := m.beginVisibleStep(ctx, in.RunID, in.ProjectID, seq, "spark_to_live", "deploy", in.Role, in.Model, in.RouteReason, "Deploying the landed Spark build")
 	result, err := m.MakeSpaceLive(ctx, MakeLiveInput{SpaceID: in.ProjectID})
 	live = err == nil && result.Stage == brain.StageLive
@@ -391,6 +431,13 @@ func (m *Manager) autoLiveSparkBuild(ctx context.Context, in RunInput) {
 	switch {
 	case err != nil:
 		summary += redact.RedactText(err.Error())
+		// A first deploy that never became healthy would keep crash looping in the
+		// cluster. Remove it. An app that was live before keeps running for a retry.
+		if !wasLive {
+			if rmErr := m.RemoveSpaceLive(ctx, in.ProjectID); rmErr == nil {
+				summary += ". The failed app was removed from the cluster"
+			}
+		}
 	case result.Warning != "":
 		summary = "Live at " + result.URL + ". " + result.Warning
 	default:
