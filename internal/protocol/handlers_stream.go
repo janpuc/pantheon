@@ -404,7 +404,7 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 	key := mouthBindingKey(req)
 	bindingKey := s.claimMouthKey(key)
 	dispatches := &mouthDispatches{id: turnID, emit: emit, origin: &brain.RunOrigin{
-		SessionID: req.SessionID, ProjectID: req.ProjectID, TurnID: turnID,
+		SessionID: req.SessionID, ProjectID: req.ProjectID, TurnID: turnID, Model: model,
 	}}
 	s.bindMouthTurn(bindingKey, dispatches)
 	defer s.releaseMouthKey(key)

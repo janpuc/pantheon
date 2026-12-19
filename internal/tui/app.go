@@ -224,7 +224,6 @@ type Model struct {
 	previews                                          map[string]brain.Preview
 	blocked                                           []brain.BlockedItem
 	v2Watermark                                       int64
-	agentSel                                          int
 	focusedAgentID, focusedAgentName                  string
 	focusedAgent                                      *V2Agent
 	focusedAgentDetail                                *V2AgentDetail

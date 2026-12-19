@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 
 	"github.com/janpuc/pantheon/internal/brain"
@@ -298,11 +297,7 @@ func (s *Server) applyNextAction(ctx context.Context, proj *brain.Project) {
 	if proj == nil {
 		return
 	}
-	if proj.Stage == brain.StageLive {
-		if watchers, err := s.Brain.Store.ListWatchers(ctx, proj.ID); err == nil && slices.ContainsFunc(watchers, func(w brain.Watcher) bool { return w.Kind == "live" && w.Enabled }) {
-			proj.StageLabel = "Live"
-		}
-	}
+	s.Brain.Store.ApplyLiveLabel(ctx, proj)
 	if proj.Resume == nil {
 		proj.Resume = &brain.ProjectResume{CurrentState: "Stage: " + proj.StageLabel, UpdatedAt: proj.UpdatedAt}
 	}

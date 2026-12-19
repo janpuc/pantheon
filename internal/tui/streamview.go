@@ -19,9 +19,7 @@ type streamDockHitMap struct {
 	slashStart, slashIdx0, slashCount int
 	atStart, atIdx0, atCount          int
 	attachStart, attachCount          int
-	agentStart, agentCount            int
 	railLine, composerLine            int
-	agentIDs                          []string
 }
 
 // composerChip names the target of the composer on its left: the Space, a mode or a change.
@@ -169,7 +167,7 @@ func (m Model) renderSlashMenu(matches []SlashCommand, width int) (lines []strin
 func (m Model) streamBottomDockLayout(width int) (string, streamDockHitMap) {
 	var dock []string
 	lineOffset := 0
-	hit := streamDockHitMap{slashStart: -1, atStart: -1, attachStart: -1, agentStart: -1, railLine: -1, composerLine: -1}
+	hit := streamDockHitMap{slashStart: -1, atStart: -1, attachStart: -1, railLine: -1, composerLine: -1}
 	if m.focusedAgentID != "" {
 		return "", hit
 	}
@@ -254,10 +252,6 @@ func (m Model) streamBottomDockLayout(width int) (string, streamDockHitMap) {
 	if rows := m.queuedRows(width); len(rows) > 0 {
 		appendBlock(strings.Join(rows, "\n"))
 	}
-	if rows, ids := m.liveAgentRows(width); len(rows) > 0 {
-		hit.agentStart, hit.agentCount, hit.agentIDs = lineOffset, len(rows), ids
-		appendBlock(strings.Join(rows, "\n"))
-	}
 
 	hit.railLine = lineOffset
 	appendBlock(m.renderRail(width))
@@ -299,8 +293,6 @@ func (m Model) streamDockTargetAt(y, vpEndY int, hit streamDockHitMap) (kind str
 		return "at", hit.atIdx0 + (rel - hit.atStart)
 	case hit.attachStart >= 0 && rel >= hit.attachStart && rel < hit.attachStart+hit.attachCount:
 		return "attach", rel - hit.attachStart
-	case hit.agentStart >= 0 && rel >= hit.agentStart && rel < hit.agentStart+hit.agentCount:
-		return "agent", rel - hit.agentStart
 	case rel == hit.railLine:
 		return "rail", -1
 	default:
@@ -725,13 +717,6 @@ func (m Model) handleStreamClick(x, y, topY int) (tea.Model, tea.Cmd) {
 			m.removePendingAttachment(idx)
 			m.haptics.TriggerClick()
 		}
-	case "agent":
-		if idx >= 0 && idx < hit.agentCount {
-			m.agentSel = idx
-			m.haptics.TriggerClick()
-			m.refreshViewportContent()
-		}
-		return m, nil
 	case "rail":
 		if z, ok := m.railRightZone(w, y); ok && z.Contains(x, y) {
 			m.haptics.TriggerClick()

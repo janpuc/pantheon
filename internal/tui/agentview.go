@@ -29,8 +29,26 @@ var agentStepWords = map[string]string{
 	"ask_advisor": "advise", "ask_user": "ask", "fork_agent": "helper", "code": "code", "finish": "finish",
 }
 
+// agentTool is the tool of a step and the rest of its summary. A tool step of an agent is
+// named by turn and position, so the tool is the first word of its summary.
+func agentTool(st brain.RunStep) (tool, rest string) {
+	if strings.HasPrefix(st.StepName, "agent_tools") {
+		first, rest, _ := strings.Cut(strings.TrimSpace(st.Summary), " ")
+		return strings.ToLower(first), strings.TrimSpace(rest)
+	}
+	return strings.ToLower(strings.TrimSpace(st.StepName)), strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(st.Summary), st.StepName))
+}
+
 func agentStepWord(st brain.RunStep) string {
-	name := strings.ToLower(strings.TrimSpace(st.StepName))
+	switch st.Phase {
+	case "verify":
+		return "check"
+	case "finish":
+		return "done"
+	case "sandbox":
+		return "setup"
+	}
+	name, _ := agentTool(st)
 	if w, ok := agentStepWords[name]; ok {
 		return w
 	}
@@ -186,8 +204,10 @@ func (m Model) agentStepLines(st brain.RunStep, width int) []string {
 	running := slices.Contains([]string{"running", "pending", ""}, strings.ToLower(strings.TrimSpace(st.Status)))
 	glyph := pick(failed, theme.BadgeErr.Render("×"), pick(running, theme.CyanPill.Render("○"), theme.BadgeOK.Render("✓")))
 	word := agentStepWord(st)
-	label := strings.TrimSpace(st.Summary)
-	label = strings.TrimSpace(strings.TrimPrefix(label, st.StepName))
+	_, label := agentTool(st)
+	if st.Phase == "verify" || st.Phase == "finish" || st.Phase == "sandbox" {
+		label = strings.TrimSpace(st.Summary)
+	}
 	if label == "" && len(st.FilesTouched) > 0 {
 		label = st.FilesTouched[0]
 	}
@@ -258,7 +278,7 @@ func (m Model) focusedAgentDocument(width int) string {
 	slices.SortStableFunc(steps, func(a, b brain.RunStep) int { return a.Seq - b.Seq })
 	evidenceAt := -1
 	for i, st := range steps {
-		if st.Phase == "generate" && strings.TrimSpace(st.Summary) != "" && st.StepName != "tool" {
+		if st.Phase == "generate" && strings.TrimSpace(st.Summary) != "" && !strings.HasPrefix(st.Summary, "Agent turn complete") {
 			var nl []string
 			for _, wl := range wrapPlainLines(strings.TrimSpace(st.Summary), max(20, width-6)) {
 				nl = append(nl, "   "+theme.TextStyle.Render(wl))

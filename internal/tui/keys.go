@@ -483,11 +483,6 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "up", "down":
 		delta := pick(key == "down", 1, -1)
-		if m.focusedAgentID == "" && m.composer.Value() == "" && len(m.liveAgents()) > 0 {
-			m.moveAgentSelection(delta)
-			m.refreshViewportContent()
-			return m, nil
-		}
 		if _, _, _, matches := m.activeAtMatches(); len(matches) > 0 {
 			m.atIdx = (clampSlashIdx(m.atIdx, len(matches)) + delta + len(matches)) % len(matches)
 			return m, nil
@@ -591,11 +586,6 @@ func (m Model) handleComposerEnter() (tea.Model, tea.Cmd) {
 		return m.startLocalCommand(cmdText)
 	}
 	if text == "" {
-		if m.focusedAgentID == "" && m.composerMode == modeNormal && len(m.liveAgents()) > 0 {
-			if ag := m.selectedLiveAgent(); ag != nil {
-				return m.diveAgent(*ag)
-			}
-		}
 		return m, nil
 	}
 	if m.uploadingFiles > 0 {

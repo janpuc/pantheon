@@ -490,6 +490,8 @@ type RunOrigin struct {
 	SessionID string `json:"session_id"`
 	ProjectID string `json:"project_id,omitempty"`
 	TurnID    string `json:"turn_id,omitempty"`
+	// Model is the exact model that answered the turn, kept on the notes it leaves.
+	Model string `json:"model,omitempty"`
 }
 
 type Run struct {

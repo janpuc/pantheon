@@ -179,46 +179,35 @@ func TestGlassSnapshotEventsUpdateRowsPreviewsAndBanner(t *testing.T) {
 	next, _ := m.Update(v2SnapshotMsg{snap: glassSnapshot()})
 	m = next.(Model)
 	plain := stripOSCAndCSI(m.View())
-	for _, want := range []string{
-		"◆ Blocked", "Need permission for the deploy", "Grant access to the staging namespace", "say your answer",
-		"fix-ci", "preview-b", "gemini-4-neon", "0:42", "Wrote index.html", "/preview/run-fix/", "Preview", "ready",
-	} {
+	for _, want := range []string{"◆ Blocked", "Need permission for the deploy", "Grant access to the staging namespace", "say your answer"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("expected %q in snapshot view, got:\n%s", want, plain)
 		}
 	}
-	rowsFix := ""
-	rowsChild := ""
-	for _, line := range strings.Split(plain, "\n") {
-		if strings.Contains(line, "fix-ci") && strings.Contains(line, "gemini-4-neon") {
-			rowsFix = line
-		}
-		if strings.Contains(line, "preview-b") && strings.Contains(line, "model-b") {
-			rowsChild = line
-		}
+	// Agents are told by work cards and the header count, never by rows above the composer.
+	if strings.Contains(plain, "preview-b") || strings.Contains(plain, "Wrote index.html") {
+		t.Fatalf("agent rows no longer exist in the Stream, got:\n%s", plain)
 	}
-	if rowsFix == "" || rowsChild == "" {
-		t.Fatalf("expected both live Agent rows, fix=%q child=%q", rowsFix, rowsChild)
-	}
-	fixIndent := len([]rune(rowsFix[:strings.Index(rowsFix, "fix-ci")]))
-	childIndent := len([]rune(rowsChild[:strings.Index(rowsChild, "preview-b")]))
-	if childIndent <= fixIndent {
-		t.Fatalf("expected the child Agent row indented under its parent: fix=%q child=%q", rowsFix, rowsChild)
+	if got := len(m.liveAgents()); got != 2 {
+		t.Fatalf("the model still tracks both live agents, got %d", got)
 	}
 
-	// Live agent.step event updates the kinetic row and focused narration.
+	// A live agent.step event updates the agent the read only view shows.
 	next, _ = m.Update(v2EventMsg{ev: V2Event{Seq: 8, Kind: brain.EventAgentStep, Data: json.RawMessage(`{"agent_id":"run-fix","tool":"write_file","status":"done","output":"Built index.html"}`)}})
 	m = next.(Model)
-	if plain = stripOSCAndCSI(m.View()); !strings.Contains(plain, "Built index.html") {
-		t.Fatalf("expected step event to update the live Agent row, got:\n%s", plain)
+	if ag := m.agentByRef("run-fix"); ag == nil || !strings.Contains(ag.LatestStepSummary, "Built index.html") {
+		t.Fatalf("expected the step event to update the agent summary, got %+v", ag)
 	}
 
 	// preview.updated swaps the inline preview URL and preview.expired clears it.
 	next, _ = m.Update(v2EventMsg{ev: V2Event{Seq: 9, Kind: brain.EventPreviewUpdated, Data: json.RawMessage(`{"id":"p1","agent_id":"run-fix","url":"/preview/run-fix/v2/","status":"ready","artifact_id":"art-2"}`)}})
 	m = next.(Model)
 	plain = stripOSCAndCSI(m.View())
-	if !strings.Contains(plain, "/preview/run-fix/v2/") {
-		t.Fatalf("expected updated preview URL, got:\n%s", plain)
+	if strings.Contains(plain, "Preview  fix-ci") {
+		t.Fatalf("a preview link lives on the work card, not as a Stream line, got:\n%s", plain)
+	}
+	if p := m.previews["p1"]; p.URL != "/preview/run-fix/v2/" {
+		t.Fatalf("expected the updated preview URL in the model, got %+v", m.previews)
 	}
 	next, _ = m.Update(v2EventMsg{ev: V2Event{Seq: 10, Kind: brain.EventPreviewExpired, Data: json.RawMessage(`{"id":"p1"}`)}})
 	m = next.(Model)
@@ -232,8 +221,8 @@ func TestGlassSnapshotEventsUpdateRowsPreviewsAndBanner(t *testing.T) {
 	next, _ = m.Update(v2EventMsg{ev: V2Event{Seq: 11, Kind: brain.EventResultLanded, Data: json.RawMessage(`{"agent_id":"` + ulid + `","summary":"Landed the fix"}`)}})
 	m = next.(Model)
 	plain = stripOSCAndCSI(m.View())
-	if !strings.Contains(plain, "Result") || !strings.Contains(plain, "fix-ci") || !strings.Contains(plain, "Landed the fix") {
-		t.Fatalf("expected an inline readable Result line, got:\n%s", plain)
+	if strings.Contains(plain, "Result  fix-ci") {
+		t.Fatalf("a result is told by its work card, not by a Stream line, got:\n%s", plain)
 	}
 	if strings.Contains(plain, ulid) {
 		t.Fatalf("expected no raw ULID in the Stream, got:\n%s", plain)
@@ -265,8 +254,8 @@ func TestGlassSnapshotEventsUpdateRowsPreviewsAndBanner(t *testing.T) {
 	// agent.finished removes the live row, result and space events project cleanly.
 	next, _ = m.Update(v2EventMsg{ev: V2Event{Seq: 16, Kind: brain.EventAgentFinished, Data: json.RawMessage(`{"agent_id":"run-fix","status":"succeeded"}`)}})
 	m = next.(Model)
-	if rows, _ := m.liveAgentRows(160); len(rows) != 1 || !strings.Contains(rows[0], "preview-b") {
-		t.Fatalf("expected only the child live Agent row after finish, got %v", rows)
+	if live := m.liveAgents(); len(live) != 1 || agentDisplayName(live[0]) != "preview-b" {
+		t.Fatalf("expected only the child live Agent after finish, got %+v", live)
 	}
 	next, _ = m.Update(v2EventMsg{ev: V2Event{Seq: 17, Kind: brain.EventSpaceUpdated, Data: json.RawMessage(`{"id":"demo","name":"demo-two","stage":"live"}`)}})
 	m = next.(Model)
@@ -317,11 +306,12 @@ func TestGlassAgentDiveSteerTraceAndOut(t *testing.T) {
 		t.Fatal("expected the client")
 	}
 
-	// Enter on the selected live Agent row dives IN.
-	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	// Naming the agent dives IN.
+	m.setComposerValue("/in fix-ci")
+	next, cmd := m.handleComposerEnter()
 	m = next.(Model)
 	if m.focusedAgentID != "run-fix" {
-		t.Fatalf("expected Enter on the selected live Agent row to dive in, got %q", m.focusedAgentID)
+		t.Fatalf("expected /in fix-ci to dive in, got %q", m.focusedAgentID)
 	}
 	for _, msg := range runBatchCmds(cmd) {
 		next, _ = m.Update(msg)

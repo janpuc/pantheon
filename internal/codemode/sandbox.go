@@ -785,6 +785,10 @@ func formatSchemaProps(schema map[string]any) string {
 // ExecuteCode runs JavaScript/TypeScript inside a fresh wazero QuickJS-WASM isolate with host bridge APIs.
 func (e *Engine) ExecuteCode(ctx context.Context, req ExecRequest) (*ExecResult, error) {
 	start := time.Now()
+	// A turn that reaches Code Mode over MCP carries its Space and model in its origin.
+	if origin := RunOriginFromContext(ctx); origin != nil {
+		req.ProjectID, req.Model = firstStr(req.ProjectID, origin.ProjectID), firstStr(req.Model, origin.Model)
+	}
 	timeoutMs := req.TimeoutMs
 	if timeoutMs <= 0 {
 		timeoutMs = DefaultTimeoutMs
@@ -813,13 +817,27 @@ func (e *Engine) ExecuteCode(ctx context.Context, req ExecRequest) (*ExecResult,
 	}
 
 	stripped := StripTypeScript(req.Code)
-	val, err := jsCtx.Eval("codemode.js", qjs.Code(fmt.Sprintf("(function(){\nconst __r=(function(){\n%s\n})();\nreturn __r===undefined?\"\":JSON.stringify(__r);\n})()", stripped)))
-	if err != nil {
-		if val2, err2 := jsCtx.Eval("codemode-expr.js", qjs.Code(fmt.Sprintf("(function(){\nconst __r=(%s);\nreturn __r===undefined?\"\":JSON.stringify(__r);\n})()", stripped))); err2 == nil {
-			val, err = val2, nil
-		} else {
-			return nil, fmt.Errorf("execute_code failed: %w", err)
+	// Every host call answers at once, so a script written with await runs the same without it.
+	// Models write await out of habit and it is a syntax error here, so it is tried last.
+	run := func(src string) (*qjs.Value, error) {
+		val, err := jsCtx.Eval("codemode.js", qjs.Code(fmt.Sprintf("(function(){\nconst __r=(function(){\n%s\n})();\nreturn __r===undefined?\"\":JSON.stringify(__r);\n})()", src)))
+		if err != nil {
+			if val2, err2 := jsCtx.Eval("codemode-expr.js", qjs.Code(fmt.Sprintf("(function(){\nconst __r=(%s);\nreturn __r===undefined?\"\":JSON.stringify(__r);\n})()", src))); err2 == nil {
+				return val2, nil
+			}
 		}
+		return val, err
+	}
+	val, err := run(stripped)
+	if err != nil {
+		if bare := dropAwait(stripped); bare != stripped {
+			if val2, err2 := run(bare); err2 == nil {
+				val, err = val2, nil
+			}
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("execute_code failed: %w", err)
 	}
 
 	var goResult any
@@ -1891,4 +1909,12 @@ func defaultOr(s, fallback string) string {
 		return s
 	}
 	return fallback
+}
+
+var awaitWord = regexp.MustCompile(`\bawait\s+`)
+var asyncWord = regexp.MustCompile(`\basync\s+(function\b|\()`)
+
+// dropAwait removes await and async from a script, so it runs on host calls that answer at once.
+func dropAwait(src string) string {
+	return awaitWord.ReplaceAllString(asyncWord.ReplaceAllString(src, "$1"), "")
 }
