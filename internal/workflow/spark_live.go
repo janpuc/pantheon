@@ -45,6 +45,9 @@ type LiveAppsConfig struct {
 
 	httpClient  *http.Client
 	waitTimeout time.Duration
+	// settleWindow is how long the in-cluster check keeps trying while the Service catches up
+	// with a pod that just became ready. settleEvery is the pause between tries.
+	settleWindow, settleEvery time.Duration
 }
 
 func (c LiveAppsConfig) withDefaults() LiveAppsConfig {
@@ -54,6 +57,12 @@ func (c LiveAppsConfig) withDefaults() LiveAppsConfig {
 	c.StorageSize = firstNonEmpty(c.StorageSize, "1Gi")
 	if c.waitTimeout == 0 {
 		c.waitTimeout = 6 * time.Minute
+	}
+	if c.settleWindow == 0 {
+		c.settleWindow = 45 * time.Second
+	}
+	if c.settleEvery == 0 {
+		c.settleEvery = time.Second
 	}
 	if c.httpClient == nil {
 		c.httpClient = &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -276,7 +285,7 @@ func (m *Manager) MakeSpaceLive(ctx context.Context, in MakeLiveInput) (*MakeLiv
 		return result, err
 	}
 	result.Built = source.stack != "static"
-	if err := cfg.checkLiveURL(ctx, fmt.Sprintf("http://%s.%s.svc.cluster.local/", in.Slug, cfg.Namespace), 500); err != nil {
+	if err := cfg.checkLiveURLSettled(ctx, fmt.Sprintf("http://%s.%s.svc.cluster.local/", in.Slug, cfg.Namespace), 500); err != nil {
 		return result, fmt.Errorf("in-cluster verification failed: %w", err)
 	}
 	result.Verified = true

@@ -495,3 +495,37 @@ func TestMakeSpaceLiveRejectsAGoLibrary(t *testing.T) {
 		t.Fatal("a Go library changed HEAD or touched Kubernetes")
 	}
 }
+
+// TestMakeSpaceLiveWaitsForTheServiceToCatchUp checks that a refused connection right after the
+// Deployment turns Available is tried again until the Service answers, while an HTTP error
+// answer stays final.
+func TestMakeSpaceLiveWaitsForTheServiceToCatchUp(t *testing.T) {
+	m, _ := newSparkLiveManager(t)
+	landLiveSource(t, m, "space-a", map[string]string{"index.html": "Hello"})
+	fakeLiveApps(t, m, 1)
+	m.LiveApps.settleWindow, m.LiveApps.settleEvery = 2*time.Second, time.Millisecond
+	inCluster := 0
+	m.LiveApps.httpClient = &http.Client{Transport: liveHTTPFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Scheme == "http" {
+			inCluster++
+			if inCluster < 3 {
+				return nil, errors.New("dial tcp 10.43.0.1:80: connect: connection refused")
+			}
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
+	})}
+	result, err := m.MakeSpaceLive(t.Context(), MakeLiveInput{SpaceID: "space-a"})
+	if err != nil || !result.Verified || inCluster != 3 {
+		t.Fatalf("result=%+v err=%v in-cluster checks=%d", result, err, inCluster)
+	}
+
+	m.LiveApps.settleWindow = 20 * time.Millisecond
+	refused := 0
+	m.LiveApps.httpClient = &http.Client{Transport: liveHTTPFunc(func(r *http.Request) (*http.Response, error) {
+		refused++
+		return nil, errors.New("connect: connection refused")
+	})}
+	if _, err := m.MakeSpaceLive(t.Context(), MakeLiveInput{SpaceID: "space-a"}); err == nil || refused < 2 {
+		t.Fatalf("expected the check to give up after the window, err=%v tries=%d", err, refused)
+	}
+}
