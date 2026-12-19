@@ -46,7 +46,7 @@ roleRef:
 ---
 # Apps run untrusted code. They accept traffic only from the Gateway and the
 # Pantheon server check, and reach only DNS, the Pantheon Git HTTP port and
-# public HTTP(S). Restate, metrics and private ranges stay unreachable.
+# public HTTP(S). Metrics and private ranges stay unreachable.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

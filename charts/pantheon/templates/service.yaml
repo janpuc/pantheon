@@ -15,11 +15,6 @@ spec:
       port: {{ .Values.service.port }}
       targetPort: http
       protocol: TCP
-    - name: restate
-      port: {{ .Values.service.restatePort }}
-      targetPort: restate
-      protocol: TCP
-      appProtocol: kubernetes.io/h2c
     {{- if and .Values.ssh.enabled (eq .Values.ssh.serviceType .Values.service.type) }}
     - name: ssh
       port: {{ .Values.ssh.port }}

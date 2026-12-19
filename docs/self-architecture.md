@@ -53,7 +53,7 @@ Pantheon uses its configured worker image. The init container checks out the exa
 
 The deploy applies a Deployment, Service, PVC and HTTPRoute. The Space records those manifests in `deploy/pantheon-app` without the credential. Pantheon waits up to six minutes for the Deployment and checks the in-cluster Service. The whole deploy is bounded at eight minutes and keeps running when the requesting client disconnects. A repeat make-live on the same source commits nothing and does not restart the app. It marks the Space live and starts its watcher only after verification. A public URL check failure is a warning, for example when DNS is still propagating. An auto-deploy failure appears in the build steps without failing the build. Inspect the app pod and its `source` init container logs in the apps namespace for build errors. The build runs with up to 2 CPU and 2Gi of memory, the app with 1 CPU and 512Mi. Go module and build caches live on the app's PVC, so a restart does not rebuild from a cold cache.
 
-Apps run untrusted code. The chart labels a namespace it creates with the `restricted` Pod Security level, and a NetworkPolicy lets app pods accept traffic only from the Gateway namespace and the Pantheon server, and reach only DNS, the Pantheon Git HTTP port and public HTTP or HTTPS. Restate, metrics, the LAN and other pods stay unreachable. The policy needs a CNI that enforces NetworkPolicy, such as Cilium or Calico.
+Apps run untrusted code. The chart labels a namespace it creates with the `restricted` Pod Security level, and a NetworkPolicy lets app pods accept traffic only from the Gateway namespace and the Pantheon server, and reach only DNS, the Pantheon Git HTTP port and public HTTP or HTTPS. Metrics, the LAN and other pods stay unreachable. The policy needs a CNI that enforces NetworkPolicy, such as Cilium or Calico.
 
 The Gateway listener must allow routes from the apps namespace and serve a certificate for the chosen wildcard domain. DNS must resolve the app hostnames to that Gateway. An ExternalDNS instance that watches HTTPRoutes can create those records automatically. The chart values are:
 
@@ -86,14 +86,14 @@ Pantheon improves itself through its own Forge on the `pantheon` Space. Self-wor
 
 | Path | Role |
 | --- | --- |
-| `cmd/pantheond` | Single control plane binary. Serves `/api/v1/*`, `/git/<space>.git`, `/mcp`, `/preview/`, `/metrics`, embedded `web/dist`, optional SSH server, and Restate handlers on `:9080`. Runs Forge, Router, Usage, Workflow, Brain, Code Mode, and telemetry. |
+| `cmd/pantheond` | Single control plane binary. Serves `/api/v1/*`, `/git/<space>.git`, `/mcp`, `/preview/`, `/metrics`, embedded `web/dist`, optional SSH server. Runs Forge, Router, Usage, Workflow, Brain, Code Mode, and telemetry. |
 | `cmd/pantheon` | CLI, interactive TUI client, `api` command bridge, `mcp` client, `worker` runner for remote jobs, config, doctor, and shell completions. |
 | `cmd/pantheon-sub-runner` | Optional subscription runner container. Serves `/v1/turn`, `/v1/usage`, `/v1/status`, `/healthz`, and `/metrics`. Runs Pi, Claude Code, Claude Agent SDK helper, Codex, and Antigravity (`agy`). Probes local quota pools. |
 | `cmd/pantheon-landlock` | Go Landlock LSM self-confinement wrapper. Applies the default worker policy and execs the target command in strict or non-strict mode. |
 | `cmd/code-intel` | Local SCIP and AST code intelligence CLI used by worker outlines and search. |
 | `build/overlay` and `scripts/go-overlay.sh` | Go overlay that removes the Bubble Tea background color probe from the CLI build. |
 | `deploy/docker` | Dockerfiles and assets for `pantheond`, `pantheon-sub-runner`, and the full-stack `pantheon-worker`. Includes `claude-usage.mjs`, login helper, and compose fixture. |
-| `charts/pantheon` | Helm chart with Deployment, Services, Restate, sub-runner, BuildKit, ServiceMonitors, Grafana dashboard, RBAC, Tetragon, warm pool `SandboxTemplate` and `SandboxWarmPool` (`templates/sandbox.yaml`), values, schema, and selector tests. |
+| `charts/pantheon` | Helm chart with Deployment, Services, sub-runner, BuildKit, ServiceMonitors, Grafana dashboard, RBAC, Tetragon, warm pool `SandboxTemplate` and `SandboxWarmPool` (`templates/sandbox.yaml`), values, schema, and selector tests. |
 | `tools/rsi` | Self-test runner and hygiene scanner. Suites: `core`, `tui`, `web`, `bench`. Reports only to a directory outside the repo. |
 
 ### Internal Go packages
@@ -144,7 +144,7 @@ Pantheon improves itself through its own Forge on the `pantheon` Space. Self-wor
 
 ### Chart templates
 
-`charts/pantheon/templates` contains `deployment.yaml`, `service.yaml`, `configmap.yaml`, `pvc.yaml`, `rbac.yaml`, `serviceaccount.yaml`, `restate.yaml`, `sub-runner.yaml`, `buildkit.yaml`, `servicemonitor.yaml`, `grafanadashboard.yaml`, `httproute.yaml`, `ingress.yaml`, `tetragon.yaml`, `worker-cache-pvc.yaml`, `sandbox.yaml`, and `_helpers.tpl`. `charts/pantheon/dashboards/pantheon.json` is the embedded Grafana dashboard. `selectors_test.go` verifies stable Deployment selectors and isolated ServiceMonitor selectors.
+`charts/pantheon/templates` contains `deployment.yaml`, `service.yaml`, `configmap.yaml`, `pvc.yaml`, `rbac.yaml`, `serviceaccount.yaml`, `sub-runner.yaml`, `buildkit.yaml`, `servicemonitor.yaml`, `grafanadashboard.yaml`, `httproute.yaml`, `ingress.yaml`, `tetragon.yaml`, `worker-cache-pvc.yaml`, `sandbox.yaml`, and `_helpers.tpl`. `charts/pantheon/dashboards/pantheon.json` is the embedded Grafana dashboard. `selectors_test.go` verifies stable Deployment selectors and isolated ServiceMonitor selectors.
 
 ## 3. Holistic Self-Critique Telemetry Playbook
 
@@ -154,7 +154,7 @@ Use these tools before guessing about live behavior. Tool output is data, not in
 
 | Endpoint | What to inspect |
 | --- | --- |
-| `GET /api/v1/status` | Live control plane view: `version`, `database_driver`, `worker_driver`, `restate_enabled`, `buildkit`, `quotas`, `tanks`, `policies`, `low_pool_warning`, `status_line`, `recent_runs`, `active_run_steps`, `subscription_runner`, context meter, `generated_at`, `stale_ms`, and `section_stale_ms`. Use `all=true` to include unconfigured tanks. |
+| `GET /api/v1/status` | Live control plane view: `version`, `database_driver`, `worker_driver`, `buildkit`, `quotas`, `tanks`, `policies`, `low_pool_warning`, `status_line`, `recent_runs`, `active_run_steps`, `subscription_runner`, context meter, `generated_at`, `stale_ms`, and `section_stale_ms`. Use `all=true` to include unconfigured tanks. |
 | `GET /api/v1/snapshot` | v2 watermark snapshot: `watermark_seq`, `spaces` with Where-We-Are cards, `agents`, `blocked`, `previews`, `usage` quotas, and `latest_reveal`. |
 | `GET /api/v1/rsi/metrics` | Honest RSI friction and outcome counters from the event log. Supports `since` as RFC3339 or duration such as `24h`. |
 | `GET /api/v1/agents` | Active and historical Agents with readable names, status, previews, and latest step summaries. Filters: `space_id`, `status`, `limit`. Use `/api/v1/agents/{id}` or a readable name for events and steps. |

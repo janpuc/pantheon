@@ -5,7 +5,7 @@ import { clamp01, handleSheenMove, useRafScroll } from "../utils";
 
 const CHAPTERS = [
   { id: "council", layer: "The Council", predicate: "every mind, one roof.", description: "Route across flat-rate subscription CLIs and OpenAI-compatible gateways under one declarative policy. Pin your chat voice strictly and fail over background coders automatically when a pool hits 90%." },
-  { id: "brain", layer: "The Brain", predicate: "a brain that endures.", description: "Keep repository rules hashed and synced, retrieve Space history with pgvector and full-text cross-encoder reranking, and journal every workflow step in Restate so restarts lose nothing." },
+  { id: "brain", layer: "The Brain", predicate: "a brain that endures.", description: "Keep repository rules hashed and synced, retrieve Space history with pgvector and full-text cross-encoder reranking, and journal every run step in Postgres so restarts lose nothing." },
   { id: "hands", layer: "The Hands", predicate: "hands that outlast the night.", description: "Dispatch isolated non-root Kubernetes Jobs with mise toolchains, run multi-language checks automatically, break stuck loops, scan diffs for secrets, and hold verified bundles at zero RAM until morning." },
   { id: "mouth", layer: "The Mouth", predicate: "one voice, nothing hidden.", description: "Move between Stream and the Forge from phone, browser, or terminal. Expand live QuickJS-WASM tool traces, review diffs with one tap, and get Web Push alerts only when a decision waits on you." },
   { id: "sovereignty", layer: "Sovereignty", predicate: "yours, on your metal.", description: "Run one Apache-2.0 Go binary inside your own Kubernetes cluster with zero external telemetry. Every CLI archive and container digest ships with verifiable SLSA v1 build provenance." },
@@ -14,7 +14,7 @@ const CHAPTERS = [
 const BRAIN_STRATA = [
   { id: "rules", title: "Hashed Repo Rules", meta: "AGENTS.md & SKILL.md", detail: "SHA-256 synced on git change, lazy skill loading", payload: "sha256:9f4a8c12, 2 skills indexed (release-checklist, k8s-triage)", y: "-20px" },
   { id: "memory", title: "Hybrid Memory", meta: "pgvector + full-text rerank", detail: "Decisions, constraints, and cross-project recall", payload: "0.94 semantic + bm25 match, in-memory fallback when REDIS_URL unset", y: "-10px" },
-  { id: "journal", title: "Durable Journal", meta: "Restate step #4, 0 MiB suspended", detail: "Deterministic replay across pod restarts and upgrades", payload: "step 4/5 checkpointed, 0 B RAM, awakeable gate armed", y: "0px" },
+  { id: "journal", title: "Durable Journal", meta: "Run step #4, 0 MiB suspended", detail: "Deterministic replay across pod restarts and upgrades", payload: "step 4/5 checkpointed, 0 B RAM, awakeable gate armed", y: "0px" },
 ];
 
 const STEP_RAIL_NODES = [
@@ -26,7 +26,7 @@ const STEP_RAIL_NODES = [
 ];
 
 const SOVEREIGNTY_PILLARS = [
-  { name: "Brain", icon: <Database className="w-3.5 h-3.5" />, detail: "pantheond, Postgres or SQLite, Restate state on your volumes" },
+  { name: "Brain", icon: <Database className="w-3.5 h-3.5" />, detail: "pantheond, Postgres or SQLite, run journal in the database" },
   { name: "Mouth", icon: <Terminal className="w-3.5 h-3.5" />, detail: "Token or OIDC auth, embedded PWA, native CLI, RFC 8291 push" },
   { name: "Hands", icon: <ShieldCheck className="w-3.5 h-3.5" />, detail: "64 MiB QuickJS-WASM sandbox, non-root Jobs, secret scan before a push" },
 ];

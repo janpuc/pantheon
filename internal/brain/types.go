@@ -356,19 +356,18 @@ type InboxCard struct {
 }
 
 type Task struct {
-	ID                 string     `json:"id"`
-	ProjectID          string     `json:"project_id"`
-	Title              string     `json:"title"`
-	Brief              string     `json:"brief"`
-	Kind               TaskKind   `json:"kind"`
-	Status             TaskStatus `json:"status"`
-	Priority           int        `json:"priority"`
-	ClaimedByRunID     string     `json:"claimed_by_run_id,omitempty"`
-	RestateAwakeableID string     `json:"restate_awakeable_id,omitempty"`
-	Card               *InboxCard `json:"card,omitempty"`
-	DependsOn          []string   `json:"depends_on,omitempty"`
-	CreatedAt          time.Time  `json:"created_at"`
-	UpdatedAt          time.Time  `json:"updated_at"`
+	ID             string     `json:"id"`
+	ProjectID      string     `json:"project_id"`
+	Title          string     `json:"title"`
+	Brief          string     `json:"brief"`
+	Kind           TaskKind   `json:"kind"`
+	Status         TaskStatus `json:"status"`
+	Priority       int        `json:"priority"`
+	ClaimedByRunID string     `json:"claimed_by_run_id,omitempty"`
+	Card           *InboxCard `json:"card,omitempty"`
+	DependsOn      []string   `json:"depends_on,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
 type EventKind string
@@ -494,34 +493,33 @@ type RunOrigin struct {
 }
 
 type Run struct {
-	Origin              *RunOrigin  `json:"origin,omitempty"`
-	ID                  string      `json:"id"`
-	TaskID              string      `json:"task_id,omitempty"`
-	ProjectID           string      `json:"project_id"`
-	RestateInvocationID string      `json:"restate_invocation_id,omitempty"`
-	Engine              string      `json:"engine"`
-	TankID              string      `json:"tank_id,omitempty"`
-	Role                string      `json:"role,omitempty"`
-	Model               string      `json:"model"`
-	RouteReason         string      `json:"route_reason,omitempty"`
-	WorkerDriver        string      `json:"worker_driver"`
-	Mode                string      `json:"mode"`
-	TraceID             string      `json:"trace_id,omitempty"`
-	Status              string      `json:"status"`
-	Brief               string      `json:"brief,omitempty"`
-	StatusReason        string      `json:"status_reason,omitempty"`
-	StatusActor         string      `json:"status_actor,omitempty"`
-	StatusChangedAt     *time.Time  `json:"status_changed_at,omitempty"`
-	Steps               int         `json:"steps"`
-	InputTokens         int         `json:"input_tokens"`
-	CachedTokens        int         `json:"cached_tokens"`
-	OutputTokens        int         `json:"output_tokens"`
-	CostUSD             float64     `json:"cost_usd"`
-	Budget              RunBudget   `json:"budget"`
-	Verdict             *RunVerdict `json:"verdict,omitempty"`
-	Error               string      `json:"error,omitempty"`
-	StartedAt           time.Time   `json:"started_at"`
-	FinishedAt          *time.Time  `json:"finished_at,omitempty"`
+	Origin          *RunOrigin  `json:"origin,omitempty"`
+	ID              string      `json:"id"`
+	TaskID          string      `json:"task_id,omitempty"`
+	ProjectID       string      `json:"project_id"`
+	Engine          string      `json:"engine"`
+	TankID          string      `json:"tank_id,omitempty"`
+	Role            string      `json:"role,omitempty"`
+	Model           string      `json:"model"`
+	RouteReason     string      `json:"route_reason,omitempty"`
+	WorkerDriver    string      `json:"worker_driver"`
+	Mode            string      `json:"mode"`
+	TraceID         string      `json:"trace_id,omitempty"`
+	Status          string      `json:"status"`
+	Brief           string      `json:"brief,omitempty"`
+	StatusReason    string      `json:"status_reason,omitempty"`
+	StatusActor     string      `json:"status_actor,omitempty"`
+	StatusChangedAt *time.Time  `json:"status_changed_at,omitempty"`
+	Steps           int         `json:"steps"`
+	InputTokens     int         `json:"input_tokens"`
+	CachedTokens    int         `json:"cached_tokens"`
+	OutputTokens    int         `json:"output_tokens"`
+	CostUSD         float64     `json:"cost_usd"`
+	Budget          RunBudget   `json:"budget"`
+	Verdict         *RunVerdict `json:"verdict,omitempty"`
+	Error           string      `json:"error,omitempty"`
+	StartedAt       time.Time   `json:"started_at"`
+	FinishedAt      *time.Time  `json:"finished_at,omitempty"`
 }
 
 type ModelPolicy struct {

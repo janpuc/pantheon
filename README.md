@@ -27,7 +27,7 @@
 
 - **Pantheon is every mind, one roof.** Every API model and official subscription CLI (`agy`, `pi`, `claude`, `codex`) stands behind one control plane with identical tools, declarative 5-role routing, and live quota awareness.
 - **Pantheon is a brain that endures.** Decisions, constraints, repository rules (`AGENTS.md`, `SKILL.md`), and multi-repo project context are compiled into durable memory shared across every session and device.
-- **Pantheon is hands that outlast the night.** A commit-ordered event log with Restate durability journals every workflow and pending decision across restarts, while isolated non-root Kubernetes workers verify code with deterministic checks before a change is landed.
+- **Pantheon is hands that outlast the night.** A commit-ordered event log with Postgres durability journals every workflow and pending decision across restarts, while isolated non-root Kubernetes workers verify code with deterministic checks before a change is landed.
 - **Pantheon is a self-evolving OS.** Pantheon v2.0.0 adds per-Space MCP route allowlists, cross-Space `fork`, Overnight Cook with Morning Reveal and Myth Hunter, honest friction metrics from the event log, hard RSI path locks, a sealed Pantheon versus Pi bench, and an optional `hermes` remote Mac worker queue.
 - **Pantheon is one voice, nothing hidden.** Live Step Rails, token speeds, routing reasons, inline ghost text, and mid-run steering keep every foreground turn and background worker open to inspection.
 - **Pantheon is yours, on your metal.** One Apache-2.0 Go control plane (`pantheond`), zero telemetry, and verifiable SLSA v1 build provenance running on your own cluster.
@@ -37,7 +37,7 @@
 
 Every piece of Pantheon plays one clear physical role inside your cluster. Full protocol and runtime specifications live in [docs/architecture.md](docs/architecture.md).
 
-- **The Brain (`pantheond`, Memory, Durable state):** Remembers every project across sessions with hybrid vector and full-text recall (`SQLite` or `PostgreSQL + pgvector`), journals every workflow step in Restate, and routes each of the 5 work roles (`chat`, `code`, `fast`, `deep`, `review`, plus `microTask`) under one declarative policy.
+- **The Brain (`pantheond`, Memory, Durable state):** Remembers every project across sessions with hybrid vector and full-text recall (`SQLite` or `PostgreSQL + pgvector`), journals every run step in Postgres, and routes each of the 5 work roles (`chat`, `code`, `fast`, `deep`, `review`, plus `microTask`) under one declarative policy.
 - **Stream:** One conversation across phone, browser and terminal. Mount a Space with `/in`, ask a question or request a file change. Stream reports the work and its result. Work shows up as cards you can watch.
 - **The Hands (`k8s-job` workers, Code Mode, Subscriptions):** Executes real work inside isolated non-root containers and a 64 MiB QuickJS-WASM sandbox, syncs `AGENTS.md` and `SKILL.md` automatically, runs multi-language checks, breaks stuck loops, serves authenticated `/preview/<run>/` apps, and lands verified changes on the Space main branch.
 
@@ -64,8 +64,7 @@ flowchart TB
         ControlPlane --> Compact["Hybrid Recall + Auto-Compactor + Multi-Repo Split"]
     end
 
-    subgraph Hands["The Hands (Restate + Isolated Workers)"]
-        ControlPlane <-->|"Durable RPC"| Restate["Restate 1.8 (ProjectObject, RunWorkflow, HumanGate, Momentum)"]
+    subgraph Hands["The Hands (Isolated Workers)"]
         ControlPlane -->|"Checks + Auto-Sync"| Workers["Non-Root Kubernetes Workers (AGENTS.md sync, mise cache)"]
         ControlPlane -->|"Secret Scan"| GitShip["Optional Remote Mirror"]
     end
@@ -165,7 +164,7 @@ copy_reply = "alt+y"
 
 ## Quickstart with Helm
 
-Install the OCI Helm chart with lightweight defaults (`sqlite`, bundled `Restate`, `k8s-job` workers):
+Install the OCI Helm chart with lightweight defaults (`sqlite`, `k8s-job` workers):
 
 ```bash
 helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \

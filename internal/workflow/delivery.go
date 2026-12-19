@@ -518,16 +518,7 @@ type ciSleep func(time.Duration) error
 func (m *Manager) followDeliveryCIInline(ctx context.Context, in RunInput) {
 	err := m.followDeliveryCI(in, func(_ string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
 		return fn(ctx)
-	}, func(delay time.Duration) error {
-		timer := time.NewTimer(delay)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-			return nil
-		}
-	})
+	}, ctxSleep(ctx))
 	if err != nil {
 		m.Logger.Warn("CI follow-up stopped", "run_id", in.RunID, "err", redact.RedactText(err.Error()))
 	}

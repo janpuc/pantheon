@@ -810,7 +810,7 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "degraded", "error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ready", "database_driver": s.Brain.Store.Driver(), "restate_enabled": s.Workflows.RestateEnabled()})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ready", "database_driver": s.Brain.Store.Driver()})
 }
 
 type jsonRPCReq struct {

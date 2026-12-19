@@ -242,30 +242,14 @@ func (r *crashCleanupRuntime) DestroyRun(_ context.Context, _, _ string) error {
 	return nil
 }
 
-// Scenario 4: cancellation cleanup queue retries until sandbox and invocation cleanup complete.
+// Scenario 4: cancellation cleanup queue retries until the sandbox cleanup completes.
 func TestCrashRecoveryCancellationCleanupRetries(t *testing.T) {
 	base := newCrashTestManager(t)
 	ctx := context.Background()
-	var mu sync.Mutex
-	kills := 0
-	admin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		if r.Method != http.MethodDelete || r.URL.Path != "/invocations/inv-crash" {
-			t.Errorf("unexpected restate admin request %s %s", r.Method, r.URL.Path)
-		}
-		kills++
-		if kills == 1 {
-			http.Error(w, "temporarily unavailable", http.StatusInternalServerError)
-			return
-		}
-		w.WriteHeader(http.StatusAccepted)
-	}))
-	defer admin.Close()
 	rt := &crashCleanupRuntime{}
-	m := NewManager(Manager{Brain: base.Brain, Router: base.Router, Runtime: rt, RestateAdmin: admin.URL})
+	m := NewManager(Manager{Brain: base.Brain, Router: base.Router, Runtime: rt})
 	in := RunInput{RunID: brain.NewID(), ProjectID: "test-space", Title: "Build a package", Brief: "Build a package"}
-	if err := base.Brain.Store.UpsertRun(ctx, &brain.Run{ID: in.RunID, ProjectID: in.ProjectID, Brief: in.Brief, Status: "running", RestateInvocationID: "inv-crash"}); err != nil {
+	if err := base.Brain.Store.UpsertRun(ctx, &brain.Run{ID: in.RunID, ProjectID: in.ProjectID, Brief: in.Brief, Status: "running"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.CancelRun(ctx, in.RunID, "Cancelled by you."); err == nil {
@@ -287,11 +271,8 @@ func TestCrashRecoveryCancellationCleanupRetries(t *testing.T) {
 	rt.mu.Lock()
 	attempts := rt.attempts
 	rt.mu.Unlock()
-	mu.Lock()
-	killCount := kills
-	mu.Unlock()
-	if attempts != 2 || killCount != 2 {
-		t.Fatalf("retry counts = sandbox %d kills %d, want 2 and 2", attempts, killCount)
+	if attempts != 2 {
+		t.Fatalf("sandbox cleanup attempts = %d, want 2", attempts)
 	}
 }
 

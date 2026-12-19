@@ -1,6 +1,6 @@
 # Quickstart
 
-Pantheon runs as a single static Go binary (`pantheond`) with an embedded 0ms offline-first progressive web app, an OpenAPI 3.1 HTTP API, a built-in Git origin (`/git/<space>.git`), an optional embedded Wish SSH server, and a companion CLI and terminal workspace (`pantheon`). You can start locally in two minutes with SQLite and zero external Git forge, or deploy the full Kubernetes stack with PostgreSQL, Restate durable workflows, `SandboxWarmPool`, and `Landlock`-confined workers.
+Pantheon runs as a single static Go binary (`pantheond`) with an embedded 0ms offline-first progressive web app, an OpenAPI 3.1 HTTP API, a built-in Git origin (`/git/<space>.git`), an optional embedded Wish SSH server, and a companion CLI and terminal workspace (`pantheon`). You can start locally in two minutes with SQLite and zero external Git forge, or deploy the full Kubernetes stack with PostgreSQL, durable runs, `SandboxWarmPool`, and `Landlock`-confined workers.
 
 ## Option 1: Local Two-Minute SQLite Quickstart
 
@@ -70,7 +70,7 @@ pantheon config set token dev-local-token
 
 ### 4. Verify Health with `pantheon doctor`
 
-`pantheon doctor` runs six checks against your local config, live server health, database, Restate status, subscription runner, quota probes, web push state, and terminal protocol support:
+`pantheon doctor` runs six checks against your local config, live server health, database, subscription runner, quota probes, web push state, and terminal protocol support:
 
 ```bash
 pantheon doctor
@@ -82,7 +82,7 @@ Expected output in local SQLite mode:
 Pantheon Doctor (v2.6.0)
   Config:      /home/user/.config/pantheon/config.toml (url=http://127.0.0.1:8080, token=true)
   [  OK] healthz        server=v2.6.0
-  [  OK] auth/status    db=sqlite restate=false projects=0 spaces=0 active_runs=0
+  [  OK] auth/status    db=sqlite projects=0 spaces=0 active_runs=0
   [INFO] sub-runner     disabled
   [INFO] quota-probes   no pools configured
   [INFO] web-push       disabled
@@ -93,7 +93,7 @@ Pantheon Doctor (v2.6.0)
 
 ## Option 2: Production Kubernetes Deployment with Helm OCI
 
-For overnight builds, durable human review gates, hybrid vector memory, and isolated worker sandboxes, deploy Pantheon onto Kubernetes with PostgreSQL, Restate, and an OpenAI-compatible gateway.
+For overnight builds, durable human review gates, hybrid vector memory, and isolated worker sandboxes, deploy Pantheon onto Kubernetes with PostgreSQL and an OpenAI-compatible gateway.
 
 ### Prerequisites
 
@@ -140,12 +140,6 @@ database:
 persistence:
   enabled: true
   size: 2Gi
-
-restate:
-  enabled: true
-  persistence:
-    enabled: true
-    size: 1Gi
 
 worker:
   driver: k8s-job                 # Switch to agent-sandbox when SandboxWarmPool CRDs are installed
@@ -239,11 +233,10 @@ helm upgrade --install pantheon oci://ghcr.io/janpuc/charts/pantheon \
   -f values.yaml
 ```
 
-Wait for the control plane and Restate pods to become Ready:
+Wait for the control plane to become Ready:
 
 ```bash
 kubectl -n ai rollout status deploy/pantheon
-kubectl -n ai rollout status statefulset/pantheon-restate
 kubectl -n ai get pods -l app.kubernetes.io/instance=pantheon
 ```
 
@@ -254,7 +247,7 @@ pantheon init
 pantheon doctor
 ```
 
-Confirm all health checks report `OK`, including `db=postgres` and `restate=true`.
+Confirm all health checks report `OK`, including `db=postgres`.
 
 ---
 
@@ -317,7 +310,7 @@ If you also attached an external `repo_url` and forge token, Pantheon mirrors `m
 
 ## Docker Compose (Non-Kubernetes)
 
-Run a complete PostgreSQL, Restate, and `pantheond` stack locally or on any Linux VM with `deploy/docker/docker-compose.yaml`:
+Run a complete PostgreSQL and `pantheond` stack locally or on any Linux VM with `deploy/docker/docker-compose.yaml`:
 
 ```bash
 export PANTHEON_AUTH_TOKEN="$(openssl rand -hex 24)"

@@ -6,7 +6,9 @@ import (
 	"time"
 )
 
-// RecordRunDispatch serializes reserving a Restate send with cancelling the run.
+// RecordRunDispatch stores the input of a run in the same transaction that checks it is still
+// queued, so a run cannot be cancelled and dispatched at once. The stored input is what a run
+// is resumed from after a restart.
 func (s *Store) RecordRunDispatch(ctx context.Context, id, payload string) (string, error) {
 	var saved string
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
@@ -14,22 +16,18 @@ func (s *Store) RecordRunDispatch(ctx context.Context, id, payload string) (stri
 		if err := affectedStatus(res, err); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO run_restate_dispatches (run_id, input_json) VALUES (?, ?) ON CONFLICT(run_id) DO NOTHING`), id, payload); err != nil {
+		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO run_dispatches (run_id, input_json) VALUES (?, ?) ON CONFLICT(run_id) DO NOTHING`), id, payload); err != nil {
 			return err
 		}
-		return tx.QueryRowContext(ctx, s.rebind(`SELECT input_json FROM run_restate_dispatches WHERE run_id=?`), id).Scan(&saved)
+		return tx.QueryRowContext(ctx, s.rebind(`SELECT input_json FROM run_dispatches WHERE run_id=?`), id).Scan(&saved)
 	})
 	return saved, err
 }
 
 func (s *Store) GetRunDispatch(ctx context.Context, id string) (string, error) {
 	var payload string
-	err := s.queryRow(ctx, `SELECT input_json FROM run_restate_dispatches WHERE run_id=?`, id).Scan(&payload)
+	err := s.queryRow(ctx, `SELECT input_json FROM run_dispatches WHERE run_id=?`, id).Scan(&payload)
 	return payload, err
-}
-
-func (s *Store) RecordRunInvocation(ctx context.Context, id, invocationID string) error {
-	return affectedStatus(s.exec(ctx, `UPDATE runs SET restate_invocation_id=?, status=CASE WHEN status='queued' THEN 'running' ELSE status END WHERE id=?`, invocationID, id))
 }
 
 func (s *Store) RunCancellationPending(ctx context.Context, id string) (bool, error) {

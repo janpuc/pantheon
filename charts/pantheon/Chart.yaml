@@ -1,6 +1,6 @@
 apiVersion: v2
 name: pantheon
-description: Kubernetes-native AI operating system with Universal Code Mode, RLM, and Restate durable workflows
+description: Kubernetes-native AI operating system with Universal Code Mode, RLM and durable workflows on Postgres
 type: application
 version: 2.5.1
 appVersion: "v2.5.1"
@@ -15,7 +15,6 @@ keywords:
   - kubernetes
   - helm
   - mcp
-  - restate
   - llm
   - self-hosted
   - home-ops

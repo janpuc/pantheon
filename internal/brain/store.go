@@ -280,7 +280,7 @@ func (s *Store) migrate(ctx context.Context) error {
 	}
 	for _, stmt := range []string{
 		`CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, stage TEXT NOT NULL DEFAULT 'spark', repo_url TEXT NOT NULL DEFAULT '', default_branch TEXT NOT NULL DEFAULT 'main', manifest_json TEXT NOT NULL DEFAULT '{}', resume_json TEXT NOT NULL DEFAULT '', wake_condition TEXT NOT NULL DEFAULT '', last_touched_at TIMESTAMP NOT NULL, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)`,
-		`CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, title TEXT NOT NULL, brief TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'work', status TEXT NOT NULL DEFAULT 'ready', priority INTEGER NOT NULL DEFAULT 50, claimed_by_run_id TEXT NOT NULL DEFAULT '', restate_awakeable_id TEXT NOT NULL DEFAULT '', card_json TEXT NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, title TEXT NOT NULL, brief TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'work', status TEXT NOT NULL DEFAULT 'ready', priority INTEGER NOT NULL DEFAULT 50, claimed_by_run_id TEXT NOT NULL DEFAULT '', card_json TEXT NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS idx_tasks_project_status ON tasks(project_id, status)`,
 		`CREATE TABLE IF NOT EXISTS task_edges (task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, depends_on_task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, PRIMARY KEY (task_id, depends_on_task_id))`,
 		`CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, parent_event_id TEXT NOT NULL DEFAULT '', project_id TEXT NOT NULL DEFAULT '', run_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, payload_json TEXT NOT NULL, compiled BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMP NOT NULL)`,
@@ -306,7 +306,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE TABLE IF NOT EXISTS claims (id TEXT PRIMARY KEY, scope TEXT NOT NULL, layer TEXT NOT NULL, statement TEXT NOT NULL, provenance_json TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'active', superseded_by TEXT NOT NULL DEFAULT '', confidence DOUBLE PRECISION NOT NULL DEFAULT 0.8, verify_cmd TEXT NOT NULL DEFAULT '', expires_at TIMESTAMP NULL, embedding BYTEA NULL, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS idx_claims_scope_status ON claims(scope, status)`,
 		`CREATE TABLE IF NOT EXISTS compiled_contexts (scope TEXT PRIMARY KEY, version INTEGER NOT NULL DEFAULT 1, packet_markdown TEXT NOT NULL, token_count INTEGER NOT NULL DEFAULT 0, last_event_id TEXT NOT NULL DEFAULT '', compiled_at TIMESTAMP NOT NULL)`,
-		`CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, task_id TEXT NOT NULL DEFAULT '', project_id TEXT NOT NULL, restate_invocation_id TEXT NOT NULL DEFAULT '', engine TEXT NOT NULL DEFAULT 'api', tank_id TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', route_reason TEXT NOT NULL DEFAULT '', worker_driver TEXT NOT NULL DEFAULT 'k8s-job', status TEXT NOT NULL DEFAULT 'queued', steps INTEGER NOT NULL DEFAULT 0, input_tokens INTEGER NOT NULL DEFAULT 0, cached_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0, budget_json TEXT NOT NULL DEFAULT '{}', verdict_json TEXT NOT NULL DEFAULT '', started_at TIMESTAMP NOT NULL, finished_at TIMESTAMP NULL)`,
+		`CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, task_id TEXT NOT NULL DEFAULT '', project_id TEXT NOT NULL, engine TEXT NOT NULL DEFAULT 'api', tank_id TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', route_reason TEXT NOT NULL DEFAULT '', worker_driver TEXT NOT NULL DEFAULT 'k8s-job', status TEXT NOT NULL DEFAULT 'queued', steps INTEGER NOT NULL DEFAULT 0, input_tokens INTEGER NOT NULL DEFAULT 0, cached_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0, budget_json TEXT NOT NULL DEFAULT '{}', verdict_json TEXT NOT NULL DEFAULT '', started_at TIMESTAMP NOT NULL, finished_at TIMESTAMP NULL)`,
 		`CREATE INDEX IF NOT EXISTS idx_runs_project_started ON runs(project_id, started_at DESC)`,
 		`CREATE TABLE IF NOT EXISTS artifacts (id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '', run_id TEXT NOT NULL DEFAULT '', filename TEXT NOT NULL DEFAULT '', mime_type TEXT NOT NULL DEFAULT 'text/plain', size_bytes BIGINT NOT NULL DEFAULT 0, sha256 TEXT NOT NULL DEFAULT '', storage_path TEXT NOT NULL, created_at TIMESTAMP NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS recipes (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, scope TEXT NOT NULL DEFAULT 'global', description TEXT NOT NULL DEFAULT '', typescript_sig TEXT NOT NULL DEFAULT '', code_js TEXT NOT NULL, success_count INTEGER NOT NULL DEFAULT 0, approved BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)`,
@@ -333,7 +333,8 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_forge_checkpoints_change_created ON forge_checkpoints(change_id, created_at DESC)`,
 		`CREATE TABLE IF NOT EXISTS passkey_credentials (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, credential_id TEXT NOT NULL UNIQUE, public_key_cose BYTEA NOT NULL, sign_count BIGINT NOT NULL DEFAULT 0, name TEXT NOT NULL DEFAULT '', prf_supported BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMP NOT NULL, last_used_at TIMESTAMP NULL)`,
 		`CREATE INDEX IF NOT EXISTS idx_passkey_user ON passkey_credentials(user_id)`,
-		`CREATE TABLE IF NOT EXISTS run_restate_dispatches (run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE, input_json TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS run_dispatches (run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE, input_json TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS run_journal (run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, seq INTEGER NOT NULL, name TEXT NOT NULL, output_b64 TEXT NOT NULL, created_at TIMESTAMP NOT NULL, PRIMARY KEY (run_id, seq))`,
 		`CREATE TABLE IF NOT EXISTS run_cancellation_cleanup (run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE, attempted_at TIMESTAMP NULL, completed_at TIMESTAMP NULL)`,
 		`CREATE TABLE IF NOT EXISTS forge_delivery_events (change_id TEXT NOT NULL REFERENCES forge_changes(id) ON DELETE CASCADE, kind TEXT NOT NULL, commit_id TEXT NOT NULL DEFAULT '', mirrored BOOLEAN NOT NULL DEFAULT FALSE, related_run_id TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL, PRIMARY KEY(change_id, kind))`,
 		`CREATE TABLE IF NOT EXISTS forge_gate_retries (change_id TEXT PRIMARY KEY REFERENCES forge_changes(id) ON DELETE CASCADE, choice TEXT NOT NULL, input_json TEXT NOT NULL)`,
@@ -717,12 +718,12 @@ func (s *Store) UpdateProjectResume(ctx context.Context, projectID string, resum
 
 // --- Tasks & Task Edges ---
 
-const taskCols = `id, project_id, title, brief, kind, status, priority, claimed_by_run_id, restate_awakeable_id, card_json, created_at, updated_at`
+const taskCols = `id, project_id, title, brief, kind, status, priority, claimed_by_run_id, card_json, created_at, updated_at`
 
 func scanTask(r rowScanner) (Task, error) {
 	var t Task
 	var kind, status, cardJSON string
-	if err := r.Scan(&t.ID, &t.ProjectID, &t.Title, &t.Brief, &kind, &status, &t.Priority, &t.ClaimedByRunID, &t.RestateAwakeableID, &cardJSON, &t.CreatedAt, &t.UpdatedAt); err != nil {
+	if err := r.Scan(&t.ID, &t.ProjectID, &t.Title, &t.Brief, &kind, &status, &t.Priority, &t.ClaimedByRunID, &cardJSON, &t.CreatedAt, &t.UpdatedAt); err != nil {
 		return t, err
 	}
 	t.Kind, t.Status, t.Card = TaskKind(kind), TaskStatus(status), unmarshalPtr[InboxCard](cardJSON)
@@ -736,8 +737,8 @@ func (s *Store) CreateTask(ctx context.Context, t *Task) error {
 	setDefault(&t.Status, TaskStatusReady)
 	setDefault(&t.Priority, 50)
 	t.CreatedAt, t.UpdatedAt = now, now
-	if err := s.execErr(ctx, `INSERT INTO tasks (`+taskCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.ProjectID, t.Title, t.Brief, string(t.Kind), string(t.Status), t.Priority, t.ClaimedByRunID, t.RestateAwakeableID, marshalJSON(t.Card), t.CreatedAt, t.UpdatedAt); err != nil {
+	if err := s.execErr(ctx, `INSERT INTO tasks (`+taskCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.ProjectID, t.Title, t.Brief, string(t.Kind), string(t.Status), t.Priority, t.ClaimedByRunID, marshalJSON(t.Card), t.CreatedAt, t.UpdatedAt); err != nil {
 		return err
 	}
 	for _, dep := range t.DependsOn {
@@ -753,8 +754,8 @@ func (s *Store) CreateTask(ctx context.Context, t *Task) error {
 
 func (s *Store) UpdateTask(ctx context.Context, t *Task) error {
 	t.UpdatedAt = time.Now().UTC()
-	if err := s.execErr(ctx, `UPDATE tasks SET title=?, brief=?, kind=?, status=?, priority=?, claimed_by_run_id=?, restate_awakeable_id=?, card_json=?, updated_at=? WHERE id=?`,
-		t.Title, t.Brief, string(t.Kind), string(t.Status), t.Priority, t.ClaimedByRunID, t.RestateAwakeableID, marshalJSON(t.Card), t.UpdatedAt, t.ID); err != nil {
+	if err := s.execErr(ctx, `UPDATE tasks SET title=?, brief=?, kind=?, status=?, priority=?, claimed_by_run_id=?, card_json=?, updated_at=? WHERE id=?`,
+		t.Title, t.Brief, string(t.Kind), string(t.Status), t.Priority, t.ClaimedByRunID, marshalJSON(t.Card), t.UpdatedAt, t.ID); err != nil {
 		return err
 	}
 	if isInboxTask(t) {
@@ -781,7 +782,7 @@ func (s *Store) ListTasks(ctx context.Context, projectID string, status TaskStat
 }
 
 func (s *Store) ListReadyTasks(ctx context.Context, projectID string) ([]Task, error) {
-	const base = `SELECT t.id, t.project_id, t.title, t.brief, t.kind, t.status, t.priority, t.claimed_by_run_id, t.restate_awakeable_id, t.card_json, t.created_at, t.updated_at FROM tasks t WHERE t.status = 'ready' AND NOT EXISTS (SELECT 1 FROM task_edges e JOIN tasks d ON d.id = e.depends_on_task_id WHERE e.task_id = t.id AND d.status <> 'done')`
+	const base = `SELECT t.id, t.project_id, t.title, t.brief, t.kind, t.status, t.priority, t.claimed_by_run_id, t.card_json, t.created_at, t.updated_at FROM tasks t WHERE t.status = 'ready' AND NOT EXISTS (SELECT 1 FROM task_edges e JOIN tasks d ON d.id = e.depends_on_task_id WHERE e.task_id = t.id AND d.status <> 'done')`
 	return queryFiltered(ctx, s, base, `ORDER BY t.priority ASC, t.created_at ASC`, 0, scanTask, filterCond{"t.project_id = ?", projectID, projectID != ""})
 }
 
@@ -1008,12 +1009,12 @@ func (s *Store) GetCompiledContext(ctx context.Context, scope string) (*Compiled
 
 // --- Runs ---
 
-const runCols = `id, task_id, project_id, restate_invocation_id, engine, tank_id, role, model, route_reason, worker_driver, status, steps, input_tokens, cached_tokens, output_tokens, cost_usd, budget_json, verdict_json, started_at, finished_at, brief, status_reason, status_actor, status_changed_at, trace_id, mode, origin_json`
+const runCols = `id, task_id, project_id, engine, tank_id, role, model, route_reason, worker_driver, status, steps, input_tokens, cached_tokens, output_tokens, cost_usd, budget_json, verdict_json, started_at, finished_at, brief, status_reason, status_actor, status_changed_at, trace_id, mode, origin_json`
 
 func scanRun(r rowScanner) (Run, error) {
 	var run Run
 	var budgetJSON, verdictJSON, originJSON string
-	if err := r.Scan(&run.ID, &run.TaskID, &run.ProjectID, &run.RestateInvocationID, &run.Engine, &run.TankID, &run.Role, &run.Model, &run.RouteReason, &run.WorkerDriver, &run.Status, &run.Steps, &run.InputTokens, &run.CachedTokens, &run.OutputTokens, &run.CostUSD, &budgetJSON, &verdictJSON, &run.StartedAt, &run.FinishedAt, &run.Brief, &run.StatusReason, &run.StatusActor, &run.StatusChangedAt, &run.TraceID, &run.Mode, &originJSON); err != nil {
+	if err := r.Scan(&run.ID, &run.TaskID, &run.ProjectID, &run.Engine, &run.TankID, &run.Role, &run.Model, &run.RouteReason, &run.WorkerDriver, &run.Status, &run.Steps, &run.InputTokens, &run.CachedTokens, &run.OutputTokens, &run.CostUSD, &budgetJSON, &verdictJSON, &run.StartedAt, &run.FinishedAt, &run.Brief, &run.StatusReason, &run.StatusActor, &run.StatusChangedAt, &run.TraceID, &run.Mode, &originJSON); err != nil {
 		return run, err
 	}
 	unmarshalInto(budgetJSON, &run.Budget)
@@ -1034,8 +1035,8 @@ func (s *Store) UpsertRun(ctx context.Context, r *Run) error {
 	now := time.Now().UTC()
 	setDefault(&r.StartedAt, now)
 	setTerminalStatusMetadata(r.Status, "run", &r.StatusReason, &r.StatusActor, &r.StatusChangedAt, now)
-	res, err := s.exec(ctx, `INSERT INTO runs (`+runCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET restate_invocation_id=excluded.restate_invocation_id,
+	res, err := s.exec(ctx, `INSERT INTO runs (`+runCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
 		role=CASE WHEN excluded.role != '' THEN excluded.role ELSE runs.role END,
 		model=CASE WHEN excluded.model != '' THEN excluded.model ELSE runs.model END,
 		route_reason=CASE WHEN excluded.route_reason != '' THEN excluded.route_reason ELSE runs.route_reason END,
@@ -1043,7 +1044,7 @@ func (s *Store) UpsertRun(ctx context.Context, r *Run) error {
 		output_tokens=excluded.output_tokens, cost_usd=excluded.cost_usd, verdict_json=excluded.verdict_json, finished_at=excluded.finished_at,
 		status_reason=excluded.status_reason, status_actor=excluded.status_actor, status_changed_at=excluded.status_changed_at
 		WHERE runs.status NOT IN ('cancelled', 'timed_out', 'failed', 'succeeded')`,
-		r.ID, r.TaskID, r.ProjectID, r.RestateInvocationID, r.Engine, r.TankID, r.Role, r.Model, r.RouteReason, r.WorkerDriver, r.Status, r.Steps, r.InputTokens, r.CachedTokens, r.OutputTokens, r.CostUSD, marshalJSON(r.Budget), marshalJSON(r.Verdict), r.StartedAt, r.FinishedAt, r.Brief, r.StatusReason, r.StatusActor, r.StatusChangedAt, r.TraceID, defaultRunMode(r.Mode), marshalJSON(r.Origin))
+		r.ID, r.TaskID, r.ProjectID, r.Engine, r.TankID, r.Role, r.Model, r.RouteReason, r.WorkerDriver, r.Status, r.Steps, r.InputTokens, r.CachedTokens, r.OutputTokens, r.CostUSD, marshalJSON(r.Budget), marshalJSON(r.Verdict), r.StartedAt, r.FinishedAt, r.Brief, r.StatusReason, r.StatusActor, r.StatusChangedAt, r.TraceID, defaultRunMode(r.Mode), marshalJSON(r.Origin))
 	if err := affectedStatus(res, err); err != nil {
 		return err
 	}
@@ -1117,8 +1118,8 @@ func (s *Store) SetRunModeAndBudget(ctx context.Context, id, mode string, budget
 	return affectedStatus(s.exec(ctx, `UPDATE runs SET mode=?, budget_json=? WHERE id=? AND status IN ('queued', 'running')`, mode, marshalJSON(budget), id))
 }
 
-func (s *Store) ActivateQueuedRun(ctx context.Context, id, invocationID string) error {
-	return affectedStatus(s.exec(ctx, `UPDATE runs SET status='running', restate_invocation_id=? WHERE id=? AND status='queued'`, invocationID, id))
+func (s *Store) ActivateQueuedRun(ctx context.Context, id string) error {
+	return affectedStatus(s.exec(ctx, `UPDATE runs SET status='running' WHERE id=? AND status='queued'`, id))
 }
 
 func (s *Store) GetRun(ctx context.Context, id string) (*Run, error) {

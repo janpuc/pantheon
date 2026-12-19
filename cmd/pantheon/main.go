@@ -100,7 +100,6 @@ func (c *apiClient) doJSON(method, path string, reqBody, respOut any) error {
 type statusResp struct {
 	Version        string `json:"version"`
 	DatabaseDriver string `json:"database_driver"`
-	RestateEnabled bool   `json:"restate_enabled"`
 	WorkerDriver   string `json:"worker_driver"`
 	BuildKit       struct {
 		Enabled   bool   `json:"enabled"`

@@ -118,7 +118,7 @@ Pantheon's persistent state lives in three places:
 2. **`pantheon-data` PVC (`/data`)**: uploaded artifacts, verified worker bundles, and global `/data/skills`. Snapshot periodically (for example with Kopiur or VolSync running as `uid=1000`).
 3. **`pantheon-sub-runner` PVC (`/home/pantheon`)**: optional subscription CLI OAuth credentials. Back up with PVC snapshots or re-run `pantheon-login.sh` on recovery.
 
-The Restate PVC holds active workflow journals. Snapshot it alongside PostgreSQL or drain active runs before restoring.
+Run journals live in PostgreSQL, so one PostgreSQL snapshot covers them.
 
 ---
 
@@ -128,7 +128,6 @@ The Restate PVC holds active workflow journals. Snapshot it alongside PostgreSQL
 | --- | --- | --- |
 | `healthz` FAIL | Connection refused or TLS error | Verify `url` in `pantheon config show`, DNS/HTTPRoute, and `kubectl -n <ns> get pods` |
 | `auth/status` 401 | Unauthorized token | Refresh token in `config.toml` or verify `token_cmd` output matches `auth.tokenSecretRef` |
-| `restate=false` | Runs stay queued or fail to register | Check `pantheon-restate` pod logs, confirm `publishNotReadyAddresses: true` on the Restate Service, and verify port `9080` reachability |
 | `sub-runner` unreachable | `sub/...` models return 502 | Confirm `deploy/pantheon-sub-runner` is `1/1 Running` and `subscriptionRunner.tokenSecretRef` matches |
 | `quota-probes` stale | One pool shows `stale` or `parse_error` | Run `pantheon api models refresh`. If one provider CLI changed format, other pools and chat remain unaffected |
 | `web-push` disabled | No notifications on iPhone | Set `notifications.publicUrl` and `notifications.webPush.subject` in `values.yaml`, then launch Pantheon from the iOS Home Screen icon |
@@ -172,5 +171,5 @@ Before exposing your Pantheon instance outside your local network:
 1. Confirm `auth.mode` is `token` or `oidc` (never `none`).
 2. Confirm TLS is terminated cleanly at your Ingress or Gateway API `HTTPRoute` with valid HTTPS certificates (required for iOS Web Push and secure OIDC cookies).
 3. Restrict `gateway.mcpRoutes` strictly to the specific MCP servers you intend models to query.
-4. Keep port `9080` (Restate internal service) and `pantheon-sub-runner` port `8090` strictly `ClusterIP` with zero external routes.
+4. Keep `pantheon-sub-runner` port `8090` strictly `ClusterIP` with zero external routes.
 5. Verify downloaded CLI archives and container digests with `gh attestation verify` against `janpuc/pantheon`.

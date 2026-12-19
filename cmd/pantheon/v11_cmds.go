@@ -125,7 +125,7 @@ func runDoctor(cfg config.Config, client *apiClient) {
 		msg  string
 	}{
 		{"healthz", hzErr, hz.Status == "ok", "server=" + hz.Version},
-		{"auth/status", stErr, true, fmt.Sprintf("db=%s restate=%v projects=%d inbox=%d active_runs=%d", st.DatabaseDriver, st.RestateEnabled, st.ProjectCount, st.InboxOpenCount, st.ActiveRuns)},
+		{"auth/status", stErr, true, fmt.Sprintf("db=%s projects=%d inbox=%d active_runs=%d", st.DatabaseDriver, st.ProjectCount, st.InboxOpenCount, st.ActiveRuns)},
 	} {
 		if step.err != nil {
 			check(step.name, false, step.err.Error())

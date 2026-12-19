@@ -42,9 +42,6 @@ spec:
             - name: http
               containerPort: 8080
               protocol: TCP
-            - name: restate
-              containerPort: 9080
-              protocol: TCP
             {{- if .Values.ssh.enabled }}
             - name: ssh
               containerPort: {{ .Values.ssh.port }}
@@ -59,8 +56,6 @@ spec:
               value: /tmp
             - name: PANTHEON_LISTEN_ADDR
               value: ":8080"
-            - name: PANTHEON_RESTATE_LISTEN_ADDR
-              value: ":9080"
             - name: PANTHEON_DB_DRIVER
               value: {{ .Values.database.driver | quote }}
             {{- if eq .Values.database.driver "sqlite" }}
@@ -203,21 +198,6 @@ spec:
                   name: {{ $prov.apiKeySecretRef.name }}
                   key: {{ $prov.apiKeySecretRef.key }}
             {{- end }}
-            {{- end }}
-            {{- if .Values.restate.enabled }}
-            - name: PANTHEON_RESTATE_INGRESS_URL
-              value: "http://{{ include "pantheon.fullname" . }}-restate:8080"
-            - name: PANTHEON_RESTATE_ADMIN_URL
-              value: "http://{{ include "pantheon.fullname" . }}-restate:9070"
-            - name: PANTHEON_RESTATE_SELF_URL
-              value: "http://{{ include "pantheon.fullname" . }}:{{ .Values.service.restatePort }}"
-            {{- else if .Values.restate.externalIngressUrl }}
-            - name: PANTHEON_RESTATE_INGRESS_URL
-              value: {{ .Values.restate.externalIngressUrl | quote }}
-            - name: PANTHEON_RESTATE_ADMIN_URL
-              value: {{ .Values.restate.externalAdminUrl | quote }}
-            - name: PANTHEON_RESTATE_SELF_URL
-              value: "http://{{ include "pantheon.fullname" . }}:{{ .Values.service.restatePort }}"
             {{- end }}
             - name: PANTHEON_INTERNAL_MCP_URL
               value: "http://{{ include "pantheon.fullname" . }}:{{ .Values.service.port }}/mcp"

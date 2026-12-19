@@ -87,8 +87,8 @@ func TestLiveAppsRoleNamespaceAndNetworkPolicy(t *testing.T) {
 			t.Errorf("NetworkPolicy lacks %q", want)
 		}
 	}
-	if strings.Contains(string(text), "9080") || strings.Contains(string(text), "9070") {
-		t.Error("NetworkPolicy must not open Restate ports")
+	if strings.Contains(string(text), "9080") {
+		t.Error("NetworkPolicy must not open the internal port")
 	}
 	off := renderLiveAppsObjects(t, "liveApps.enabled=true,liveApps.appsDomain=apps.example.org,liveApps.networkPolicy.enabled=false")
 	if off["NetworkPolicy/pantheon-live-apps"] != nil {

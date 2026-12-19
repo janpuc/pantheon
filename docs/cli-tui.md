@@ -65,7 +65,7 @@ helm upgrade --install pantheon oci://ghcr.io/janpuc/charts/pantheon \
 | `pantheon mcp [--endpoint /mcp]` | Serve the workspace MCP bridge over stdio for external editors and agents |
 | `pantheon init` | Run the interactive first-run setup wizard (`~/.config/pantheon/config.toml`) |
 | `pantheon config [show\|set\|use\|path]` | View masked config, update settings or keybindings, or switch profiles |
-| `pantheon doctor` | Run end-to-end diagnostics against config, server, Restate, quotas, push, intelligence, and terminal |
+| `pantheon doctor` | Run end-to-end diagnostics against config, server, quotas, push, intelligence, and terminal |
 | `pantheon completion <shell>` | Print a bash, zsh or fish completion script |
 | `pantheon profile <show\|use\|list>` | List and switch named server profiles |
 

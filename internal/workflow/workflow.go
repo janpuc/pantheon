@@ -1,19 +1,16 @@
 package workflow
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"mime"
 	"net/http"
-	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -27,7 +24,6 @@ import (
 	"github.com/janpuc/pantheon/internal/fabric"
 	"github.com/janpuc/pantheon/internal/forge"
 	"github.com/janpuc/pantheon/internal/harness"
-	"github.com/janpuc/pantheon/internal/httpclient"
 	"github.com/janpuc/pantheon/internal/notify"
 	"github.com/janpuc/pantheon/internal/redact"
 	"github.com/janpuc/pantheon/internal/router"
@@ -35,9 +31,6 @@ import (
 	"github.com/janpuc/pantheon/internal/sandboxsec"
 	"github.com/janpuc/pantheon/internal/serverconfig"
 	"github.com/janpuc/pantheon/internal/telemetry"
-	restate "github.com/restatedev/sdk-go"
-	"github.com/restatedev/sdk-go/ingress"
-	restateserver "github.com/restatedev/sdk-go/server"
 )
 
 const (
@@ -85,16 +78,6 @@ type RunInput struct {
 	MCPRoutePolicy  *brain.ProjectManifest  `json:"mcp_route_policy,omitempty"`
 }
 
-// RunStatus reports durable progress from Restate workflow state (strictly deterministic across replays).
-type RunStatus struct {
-	RunID      string            `json:"run_id"`
-	ProjectID  string            `json:"project_id"`
-	Status     string            `json:"status"`
-	Steps      int               `json:"steps"`
-	ArtifactID string            `json:"artifact_id,omitempty"`
-	Verdict    *brain.RunVerdict `json:"verdict,omitempty"`
-}
-
 // StageInput transitions a project through ProjectObject.
 type StageInput struct {
 	Stage         brain.ProjectStage `json:"stage"`
@@ -112,7 +95,8 @@ type SparkInput struct {
 // EventPublisher notifies connected AG-UI SSE clients when runs or inbox cards change.
 type EventPublisher func(eventType string, payload map[string]any)
 
-// Manager owns Restate durable service bindings, ingress invocation, and fallback execution.
+// Manager owns run dispatch and execution. Runs are durable on the database alone: each step
+// is journaled and a run that a restart interrupted is resumed from its journal.
 type Manager struct {
 	Brain               *brain.Engine
 	Router              *router.Router
@@ -121,9 +105,6 @@ type Manager struct {
 	CodeMode            *codemode.Engine
 	Blobs               *fabric.BlobStore
 	Runtime             runtime.WorkerRuntime
-	RestateIngress      string
-	RestateAdmin        string
-	SelfEndpoint        string
 	Namespace           string
 	WorkerImage         string
 	Publish             EventPublisher
@@ -151,14 +132,16 @@ type Manager struct {
 	CIPollInterval      time.Duration
 	CIWatchTimeout      time.Duration
 	Logger              *slog.Logger
+	// RunExecutor takes over executing a dispatched run, for tests and alternate executors.
+	RunExecutor func(RunInput)
 
-	ingressClient *ingress.Client
-	inflight      *inflightRegistry
-	agentMCP      *agentMCPRegistry
-	previewState  *previewState
-	tendStart     func(context.Context, tendRequest) (string, error)
-	cookStep      func(context.Context, cookIterationRequest) (cookIterationOutcome, error)
-	cookMu        *sync.Mutex
+	live         *sync.Map // runs this process is executing, by run ID
+	inflight     *inflightRegistry
+	agentMCP     *agentMCPRegistry
+	previewState *previewState
+	tendStart    func(context.Context, tendRequest) (string, error)
+	cookStep     func(context.Context, cookIterationRequest) (cookIterationOutcome, error)
+	cookMu       *sync.Mutex
 }
 
 type inflightRegistry struct {
@@ -168,13 +151,10 @@ type inflightRegistry struct {
 	interrupt map[string]bool
 }
 
-// NewManager configures Restate durable workflows and ingress client.
+// NewManager sets up a Manager.
 func NewManager(m Manager) *Manager {
 	if m.Logger == nil {
 		m.Logger = slog.Default()
-	}
-	if m.RestateIngress != "" {
-		m.ingressClient = ingress.NewClient(strings.TrimRight(m.RestateIngress, "/"))
 	}
 	if m.inflight == nil {
 		m.inflight = &inflightRegistry{
@@ -185,14 +165,14 @@ func NewManager(m Manager) *Manager {
 	}
 	m.agentMCP = newAgentMCPRegistry(m.AgentMCPSecret)
 	m.AgentMCPSecret = ""
+	if m.live == nil {
+		m.live = &sync.Map{}
+	}
 	if m.cookMu == nil {
 		m.cookMu = &sync.Mutex{}
 	}
 	return &m
 }
-
-// RestateEnabled returns true when an external or bundled Restate runtime is configured.
-func (m *Manager) RestateEnabled() bool { return m.ingressClient != nil }
 
 func (m *Manager) driverName() string {
 	if m.Runtime != nil {
@@ -212,17 +192,6 @@ func (m *Manager) notifyAsync(title, message string) {
 
 func (m *Manager) execSh(ctx context.Context, h runtime.SandboxHandle, timeout time.Duration, script string) (runtime.ExecResult, error) {
 	return m.Runtime.Exec(ctx, h, []string{"sh", "-c", script}, runtime.ExecOpts{WorkDir: h.WorkDir, Timeout: timeout})
-}
-
-func tryRestate[T any](m *Manager, label string, remote func() (T, error), local func() (T, error)) (T, error) {
-	if m.ingressClient != nil {
-		if v, err := remote(); err == nil {
-			return v, nil
-		} else {
-			m.Logger.Warn("restate "+label+" fallback", "err", err)
-		}
-	}
-	return local()
 }
 
 func (m *Manager) resolveProjectRepo(ctx context.Context, projectID, repoURL, branch string) (string, string) {
@@ -268,126 +237,8 @@ func (m *Manager) recordModelTelemetry(ctx context.Context, role, model string, 
 	})
 }
 
-// BuildRestateServer creates the Restate HTTP/2 server with ProjectObject, RunWorkflow, and MomentumScheduler bound.
-func (m *Manager) BuildRestateServer() *restateserver.Restate {
-	projectObj := restate.NewObject("ProjectObject").
-		Handler("TransitionStage", restate.NewObjectHandler(func(ctx restate.ObjectContext, in StageInput) (*brain.Project, error) {
-			pid := restate.Key(ctx)
-			return restate.Run(ctx, func(rctx restate.RunContext) (*brain.Project, error) {
-				if err := m.Brain.Store.UpdateProjectStage(rctx, pid, in.Stage, in.WakeCondition); err != nil {
-					return nil, err
-				}
-				return m.Brain.Store.GetProject(rctx, pid)
-			})
-		})).
-		Handler("CompileContext", restate.NewObjectHandler(func(ctx restate.ObjectContext, _ restate.Void) (*brain.CompiledContext, error) {
-			pid := restate.Key(ctx)
-			return restate.Run(ctx, func(rctx restate.RunContext) (*brain.CompiledContext, error) { return m.Brain.Reflect(rctx, pid) })
-		})).
-		Handler("Touch", restate.NewObjectHandler(func(ctx restate.ObjectContext, _ restate.Void) (restate.Void, error) {
-			pid := restate.Key(ctx)
-			_, err := restate.Run(ctx, func(rctx restate.RunContext) (restate.Void, error) {
-				return restate.Void{}, m.Brain.Store.TouchProject(rctx, pid)
-			})
-			return restate.Void{}, err
-		}))
-
-	runWf := restate.NewWorkflow("RunWorkflow", restate.WithInactivityTimeout(agentSubscriptionTimeout+5*time.Minute), restate.WithAbortTimeout(5*time.Minute)).
-		Handler("Run", restate.NewWorkflowHandler(func(ctx restate.WorkflowContext, in RunInput) (*brain.RunVerdict, error) {
-			if in.RunID == "" {
-				in.RunID = restate.Key(ctx)
-			}
-			restate.Set(ctx, "status", RunStatus{RunID: in.RunID, ProjectID: in.ProjectID, Status: "running"})
-			verdict, err := m.executeDurableRun(ctx, in)
-			finalStatus, artID := "succeeded", ""
-			if err != nil || (verdict != nil && !verdict.Success) {
-				finalStatus = "failed"
-			}
-			if verdict != nil {
-				artID = verdict.ArtifactID
-			}
-			restate.Set(ctx, "status", RunStatus{RunID: in.RunID, ProjectID: in.ProjectID, Status: finalStatus, ArtifactID: artID, Verdict: verdict})
-			if err == nil && verdict != nil && verdict.Success && in.JournalVersion >= deliveryJournalVersion {
-				step := durableRunStep(ctx)
-				m.sparkToLiveStep(in, step)
-				err = m.followDeliveryCI(in, step, func(delay time.Duration) error { return restate.Sleep(ctx, delay) })
-			}
-			return verdict, durableRunError(err)
-		})).
-		Handler("Status", restate.NewWorkflowSharedHandler(func(ctx restate.WorkflowSharedContext, _ restate.Void) (RunStatus, error) {
-			return restate.Get[RunStatus](ctx, "status")
-		}))
-
-	momentum := restate.NewService("MomentumScheduler").
-		Handler("ProcessSpark", restate.NewServiceHandler(func(ctx restate.Context, in SparkInput) (*brain.Task, error) {
-			return restate.Run(ctx, func(rctx restate.RunContext) (*brain.Task, error) { return m.runSparkSpike(rctx, in) })
-		})).
-		Handler("DecayCheck", restate.NewServiceHandler(func(ctx restate.Context, _ restate.Void) (int, error) {
-			return restate.Run(ctx, func(rctx restate.RunContext) (int, error) { return m.checkProjectDecay(rctx) })
-		}))
-
-	return restateserver.NewRestate().Bind(projectObj).Bind(runWf).Bind(momentum)
-}
-
-// CancelInvocation requests cancellation of an active Restate invocation via the Admin API.
-func (m *Manager) CancelInvocation(ctx context.Context, invocationID string) error {
-	if strings.TrimSpace(invocationID) == "" {
-		return nil
-	}
-	if m.RestateAdmin == "" {
-		return fmt.Errorf("Restate administration is not configured")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, strings.TrimRight(m.RestateAdmin, "/")+"/invocations/"+url.PathEscape(invocationID)+"?mode=kill", nil)
-	if err != nil {
-		return err
-	}
-	resp, err := httpclient.New(8 * time.Second).Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotFound {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("restate cancel %s status %d: %s", invocationID, resp.StatusCode, strings.TrimSpace(string(b)))
-	}
-	return nil
-}
-
-// RegisterWithRestate notifies the Restate admin endpoint of pantheond's HTTP/2 service port.
-func (m *Manager) RegisterWithRestate(ctx context.Context) {
-	if m.RestateAdmin == "" || m.SelfEndpoint == "" {
-		return
-	}
-	client := httpclient.New(8 * time.Second)
-	endpoint := strings.TrimRight(m.RestateAdmin, "/") + "/deployments"
-	payload, _ := json.Marshal(map[string]any{"uri": m.SelfEndpoint, "force": true})
-	for attempt := 1; ctx.Err() == nil; attempt++ {
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-		req.Header.Set("Content-Type", "application/json")
-		if resp, err := client.Do(req); err == nil {
-			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-			_ = resp.Body.Close()
-			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				m.Logger.Info("registered pantheon services with restate", "uri", m.SelfEndpoint, "status", resp.StatusCode)
-				return
-			}
-			m.Logger.Warn("restate deployment registration returned non-2xx", "attempt", attempt, "status", resp.StatusCode, "body", string(body))
-		} else {
-			m.Logger.Warn("waiting for restate admin API", "attempt", attempt, "err", err)
-		}
-		wait := 3 * time.Second
-		if attempt > 15 {
-			wait = 15 * time.Second
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(wait):
-		}
-	}
-}
-
-// StartRun dispatches a RunWorkflow durably via Restate (or direct goroutine fallback if Restate is disabled).
+// StartRun reserves a run, stores its input with the dispatch and executes it. A restart resumes
+// it from its journal.
 func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error) {
 	in.JournalVersion = agentFocusJournalVersion
 	in.AutoAgentBudget = nil
@@ -474,138 +325,56 @@ func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error)
 		return nil, err
 	}
 	go m.retitleChange(context.WithoutCancel(ctx), "chg-"+in.RunID, in)
-	if m.ingressClient != nil {
-		payload, err := json.Marshal(in)
-		if err != nil {
-			return nil, err
-		}
-		saved, err := m.Brain.Store.RecordRunDispatch(ctx, run.ID, string(payload))
-		if errors.Is(err, brain.ErrStateChanged) {
-			return m.Brain.Store.GetRun(ctx, run.ID)
-		}
-		if err != nil {
-			return nil, err
-		}
-		dispatchCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-		defer stop()
-		run, err = m.sendRecordedRun(dispatchCtx, run.ID, saved)
-		if err != nil {
-			return nil, err
-		}
-		if run.Status == "cancelled" {
-			return run, m.cleanupCancelledRun(dispatchCtx, run.ID)
-		}
-		m.emit("RUN_STARTED", map[string]any{"run_id": run.ID, "project_id": run.ProjectID, "restate_id": run.RestateInvocationID})
-		return run, nil
+	payload, err := json.Marshal(in)
+	if err != nil {
+		return nil, err
 	}
-	if err := m.Brain.Store.ActivateQueuedRun(ctx, run.ID, ""); errors.Is(err, brain.ErrStateChanged) {
+	// The input is stored with the dispatch, so a restart resumes this run from its journal.
+	if _, err := m.Brain.Store.RecordRunDispatch(ctx, run.ID, string(payload)); errors.Is(err, brain.ErrStateChanged) {
+		return m.Brain.Store.GetRun(ctx, run.ID)
+	} else if err != nil {
+		return nil, err
+	}
+	if err := m.Brain.Store.ActivateQueuedRun(ctx, run.ID); errors.Is(err, brain.ErrStateChanged) {
 		return m.Brain.Store.GetRun(ctx, run.ID)
 	} else if err != nil {
 		return nil, err
 	}
 	run.Status = "running"
-	go func() {
-		ctx := context.Background()
-		if verdict, err := m.executeRunSteps(ctx, in, nil); err == nil && verdict != nil && verdict.Success {
-			m.autoLiveSparkBuild(ctx, in)
-			m.followDeliveryCIInline(ctx, in)
-		}
-	}()
+	m.launchRun(in)
 	return run, nil
 }
 
-func (m *Manager) sendRecordedRun(ctx context.Context, id, payload string) (*brain.Run, error) {
-	if m.ingressClient == nil {
-		return nil, errors.New("Restate ingress is not configured")
-	}
-	var input RunInput
-	if err := json.Unmarshal([]byte(payload), &input); err != nil {
-		return nil, err
-	}
-	response, err := ingress.WorkflowSend[RunInput](m.ingressClient, "RunWorkflow", id, "Run").Send(ctx, input)
-	if err != nil {
-		return nil, err
-	}
-	if response.Id() == "" {
-		return nil, errors.New("Restate did not return an invocation ID")
-	}
-	if err := m.Brain.Store.RecordRunInvocation(ctx, id, response.Id()); err != nil {
-		return nil, err
-	}
-	return m.Brain.Store.GetRun(ctx, id)
-}
-
-// TransitionProjectStage invokes ProjectObject.TransitionStage via Restate when enabled.
+// TransitionProjectStage moves a Space to a stage.
 func (m *Manager) TransitionProjectStage(ctx context.Context, projectID string, stage brain.ProjectStage, wake string) (*brain.Project, error) {
-	return tryRestate(m, "ProjectObject",
-		func() (*brain.Project, error) {
-			return ingress.Object[StageInput, *brain.Project](m.ingressClient, "ProjectObject", projectID, "TransitionStage").Request(ctx, StageInput{Stage: stage, WakeCondition: wake})
-		},
-		func() (*brain.Project, error) {
-			if err := m.Brain.Store.UpdateProjectStage(ctx, projectID, stage, wake); err != nil {
-				return nil, err
-			}
-			return m.Brain.Store.GetProject(ctx, projectID)
-		},
-	)
+	if err := m.Brain.Store.UpdateProjectStage(ctx, projectID, stage, wake); err != nil {
+		return nil, err
+	}
+	return m.Brain.Store.GetProject(ctx, projectID)
 }
 
-// CompileProjectContext invokes ProjectObject.CompileContext via Restate when enabled.
+// CompileProjectContext compiles the memory of a Space.
 func (m *Manager) CompileProjectContext(ctx context.Context, projectID string) (*brain.CompiledContext, error) {
-	cc, err := tryRestate(m, "CompileContext",
-		func() (*brain.CompiledContext, error) {
-			return ingress.Object[restate.Void, *brain.CompiledContext](m.ingressClient, "ProjectObject", projectID, "CompileContext").Request(ctx, restate.Void{})
-		},
-		func() (*brain.CompiledContext, error) { return m.Brain.Reflect(ctx, projectID) },
-	)
+	cc, err := m.Brain.Reflect(ctx, projectID)
 	if err == nil && cc != nil {
 		m.RefreshProjectResume(ctx, projectID, fmt.Sprintf("Updated project memory (%d tokens).", cc.TokenCount), "", "")
 	}
 	return cc, err
 }
 
-// SubmitSpark invokes MomentumScheduler.ProcessSpark via Restate when enabled.
+// SubmitSpark turns a spark into a prototype task.
 func (m *Manager) SubmitSpark(ctx context.Context, in SparkInput) (*brain.Task, error) {
-	return tryRestate(m, "ProcessSpark",
-		func() (*brain.Task, error) {
-			return ingress.Service[SparkInput, *brain.Task](m.ingressClient, "MomentumScheduler", "ProcessSpark").Request(ctx, in)
-		},
-		func() (*brain.Task, error) { return m.runSparkSpike(ctx, in) },
-	)
+	return m.runSparkSpike(ctx, in)
 }
 
-// TriggerDecayCheck invokes MomentumScheduler.DecayCheck via Restate when enabled.
+// TriggerDecayCheck marks Spaces that went quiet.
 func (m *Manager) TriggerDecayCheck(ctx context.Context) (int, error) {
-	return tryRestate(m, "DecayCheck",
-		func() (int, error) {
-			return ingress.Service[restate.Void, int](m.ingressClient, "MomentumScheduler", "DecayCheck").Request(ctx, restate.Void{})
-		},
-		func() (int, error) { return m.checkProjectDecay(ctx) },
-	)
+	return m.checkProjectDecay(ctx)
 }
 
-func (m *Manager) executeDurableRun(wctx restate.WorkflowContext, in RunInput) (*brain.RunVerdict, error) {
-	return m.executeRunSteps(wctx, in, durableRunStep(wctx))
-}
-
-func durableRunStep(wctx restate.WorkflowContext) stepRunner {
-	return func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
-		return restate.Run(wctx, func(rctx restate.RunContext) ([]byte, error) {
-			out, err := fn(rctx)
-			return out, durableRunError(err)
-		}, restate.WithName(name))
-	}
-}
-
-func durableRunError(err error) error {
-	if isRunStopError(err) && !restate.IsTerminalError(err) {
-		return restate.ToTerminalError(err)
-	}
-	return err
-}
-
+// isRunStopError tells a run that was stopped on purpose from one that failed.
 func isRunStopError(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, errRunGone) || errors.Is(err, sql.ErrNoRows) || restate.IsTerminalError(err)
+	return errors.Is(err, context.Canceled) || errors.Is(err, errRunGone) || errors.Is(err, sql.ErrNoRows)
 }
 
 type stepRunner func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error)
@@ -1795,7 +1564,7 @@ func finalizedRunVerdict(run *brain.Run) bool {
 }
 
 // Finalization advances the run and change, then delivers or queues review.
-// Each write can already be committed when Restate retries the step.
+// Each write can already be committed when a resumed run repeats the step.
 func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffStat, diffPatch string, bundleFiles map[string]string, deletedFiles []string, u runUsage, verdict *brain.RunVerdict) (string, error) {
 	run, err := m.getWorkflowRun(ctx, in.RunID)
 	if err != nil {

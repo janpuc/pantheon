@@ -23,7 +23,6 @@ rbac:
 service:
   type: ClusterIP
   port: 8080
-  restatePort: 9080
 
 ssh:
   enabled: false
@@ -46,25 +45,6 @@ persistence:
   enabled: true
   storageClass: ""
   size: 2Gi
-
-restate:
-  enabled: true
-  externalIngressUrl: ""
-  externalAdminUrl: ""
-  image:
-    repository: docker.io/restatedev/restate
-    tag: "1.8.1"
-    pullPolicy: IfNotPresent
-  persistence:
-    enabled: false
-    storageClass: ""
-    size: 1Gi
-  resources:
-    requests:
-      cpu: 25m
-      memory: 128Mi
-    limits:
-      memory: 512Mi
 
 worker:
   mode: auto
