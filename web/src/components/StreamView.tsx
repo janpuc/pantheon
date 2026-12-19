@@ -352,7 +352,7 @@ function StreamHome({ mountedProject, projects, agents, forgeChanges, onOpen }: 
   }
   const row = "cr-press w-full flex items-baseline justify-between gap-4 py-2 text-left border-b border-[var(--hairline)] hover:bg-[var(--stone-1)] cursor-pointer";
   return (
-    <div className="pt-6 max-w-2xl space-y-6 text-sm">
+    <div className="pt-6 space-y-6 text-sm">
       {mounted && <p className="text-[var(--ink-secondary)]">Working in <span className="text-[var(--ink-primary)] font-medium">{mounted.name || mounted.id}</span>. Messages here go to this Space.</p>}
       {running.length > 0 && (
         <section aria-label="Running">

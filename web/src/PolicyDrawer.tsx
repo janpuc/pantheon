@@ -107,7 +107,7 @@ export default function PolicyDrawer({
   return (
     <SlideDrawer
       open={open} onClose={onClose} closeOnEscape={closeOnEscape} loading={loading || harvestBusy || Boolean(savingRole)} loadingTone="oculus"
-      headerLeft={<SegmentedTabs value={tab} onChange={setTab} options={[{ value: "policy", label: "Model Policy", icon: <SlidersHorizontal className="w-3.5 h-3.5" /> }, { value: "scoreboard", label: "Scoreboard", icon: <Award className="w-3.5 h-3.5" /> }]} />}
+      headerLeft={<SegmentedTabs value={tab} onChange={setTab} options={[{ value: "policy", label: "Models", icon: <SlidersHorizontal className="w-3.5 h-3.5" /> }, { value: "scoreboard", label: "Scoreboard", icon: <Award className="w-3.5 h-3.5" /> }]} />}
     >
       {notice && <NoticeBanner tone={notice.tone} message={notice.msg} detail={notice.detail} onRetry={() => void load(scopeProject)} />}
 

@@ -1,8 +1,8 @@
 import { useMemo } from "react";
-import { ChevronRight, Sparkles } from "lucide-react";
+import { Sparkles } from "lucide-react";
 import { ForgeChange, Project } from "../api";
 import { Button } from "../ui";
-import { canonicalSpaceStage, spaceStageLabel } from "../utils";
+import { canonicalSpaceStage, formatRelativeTime } from "../utils";
 
 interface ProjectsViewProps {
   projects: Project[];
@@ -37,6 +37,9 @@ export default function ProjectsView({ projects, changes, onOpenSpark, onOpenPro
     [projects]
   );
 
+  // Empty stages stay out of the way. With no Spaces at all the board shows one line instead.
+  const shown = columns.filter((col) => col.items.length > 0);
+
   return (
     <div className="cr-view-enter max-w-5xl mx-auto p-4 sm:p-6 space-y-6">
       <div className="flex items-center justify-between">
@@ -48,8 +51,11 @@ export default function ProjectsView({ projects, changes, onOpenSpark, onOpenPro
         </Button>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-        {columns.map((col) => (
+      {projects.length === 0 && (
+        <p className="text-sm text-[var(--ink-secondary)]">Describe an idea and Pantheon turns it into a Space it can build.</p>
+      )}
+      <div className={`grid grid-cols-1 gap-6 ${shown.length >= 4 ? "md:grid-cols-2 lg:grid-cols-4" : shown.length === 3 ? "md:grid-cols-3" : shown.length === 2 ? "md:grid-cols-2" : ""}`}>
+        {shown.map((col) => (
           <section key={col.stage} className="border-t border-[var(--hairline)] pt-3 space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="flex items-center gap-2 text-xs font-semibold">
@@ -57,29 +63,21 @@ export default function ProjectsView({ projects, changes, onOpenSpark, onOpenPro
               </span>
               {col.items.length > 0 && <span className="text-xs tabular-nums text-[var(--ink-secondary)]">{col.items.length}</span>}
             </div>
-            {col.items.length === 0 ? (
-              <p className="text-xs text-[var(--ink-secondary)] py-3">None</p>
-            ) : (
-              col.items.map((p) => (
+            {col.items.map((p) => (
                 <button
                   key={p.id}
                   onClick={() => onOpenProject(p.id)}
                   className="cr-press w-full text-left border border-[var(--hairline)] bg-[var(--stone-1)] p-3 hover:border-[var(--oculus)]/50 transition cursor-pointer"
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm font-medium truncate">{p.name}</span>
-                    <ChevronRight className="w-3.5 h-3.5 text-[var(--ink-secondary)] shrink-0" />
-                  </div>
+                  <div className="text-sm font-medium truncate">{p.name || p.id}</div>
                   <div className="flex items-center gap-2 mt-1.5 text-xs tabular-nums text-[var(--ink-secondary)]">
-                    <span>{spaceStageLabel(p)}</span>
-                    <span>{p.id}</span>
+                    {formatRelativeTime(p.last_touched_at || p.updated_at || p.created_at) && <span>{formatRelativeTime(p.last_touched_at || p.updated_at || p.created_at)}</span>}
                     {needsYou.has(p.id) && (
                       <span className="border border-[var(--amber)]/40 bg-[var(--amber)]/12 text-[var(--amber)] px-1 py-0.5">needs you</span>
                     )}
                   </div>
                 </button>
-              ))
-            )}
+            ))}
           </section>
         ))}
       </div>
