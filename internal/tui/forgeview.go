@@ -473,7 +473,6 @@ func (m Model) forgeHints() (actions, nav []keyHint) {
 		return nil, []keyHint{{id: "hint:send", key: "⏎", label: pick(m.forgePrompt.kind == "filter", "keep", "send")}, {id: "hint:close", key: "Esc", label: "cancel"}}
 	}
 	sel := m.selectedForgeChange()
-	mode := m.forgeLayoutMode()
 	if sel != nil {
 		for i, action := range forgeStateActions(*sel) {
 			spec, _ := m.keys.Spec(action)
@@ -500,7 +499,7 @@ func (m Model) forgeHints() (actions, nav []keyHint) {
 	if m.forgeZoomed {
 		nav = append(nav, keyHint{id: "hint:forge_back", key: "Esc", label: "back"})
 	} else if w, _ := m.dims(); w >= 100 || sel == nil {
-		open := pick(mode == 0, "inspect", pick(mode == 1, "zoom", "open"))
+		open := "open"
 		nav = append(nav, keyHint{id: "hint:forge_move", key: "j/k", label: "move"}, keyHint{id: "hint:forge_open", key: "⏎", label: open})
 	}
 	if !m.forgeZoomed {

@@ -35,11 +35,10 @@ type Theme struct {
 	TextStyle, WarnStyle, LuminousStyle, LuminousBold, HoverStyle, HoverBold, HoverUnderline   lipgloss.Style
 	ActiveTabStyle, EscBold, DimBackdrop                                                       lipgloss.Style
 	UserBandText, UserBandMeta, UserBandFork, UserBandChip                                     lipgloss.Style
-	ToolBgTextBold, ToolBgMuted, ToolBgCode, ToolBgErr, ToolBgAccent, ToolBgOK, ToolBgCard     lipgloss.Style
+	ToolBgCode                                                                                 lipgloss.Style
 	PeekText, PeekPrefix, PeekCard, PeakBold, ShoulderCyan, ShoulderDanger, ShoulderWarn       lipgloss.Style
 	CodeBlockLine, CodeBlockLang, SubtlePill, FaintItalic, ModalDimText                        lipgloss.Style
 	HoverRail, UserEdgeAccent, UserEdgeWarn, CodeRail, DividerDash2                            string
-	RailPeak, RailMid, RailDoneOK, RailDoneErr, RailDim                                        string
 	MicroDim, MicroBeamCyan, MicroBeamWarn, MicroPeakCyanStr, MicroPeakWarnStr                 string
 	ForgeEdgeForgingA, ForgeEdgeForgingB, ForgeEdgeWarn, ForgeEdgeOK, ForgeEdgeFrozen          string
 	ForgeEdgeErr                                                                               string
@@ -85,7 +84,7 @@ func buildTheme(p paletteSpec, r *lipgloss.Renderer) Theme {
 	bgFg := func(bg, c lipgloss.Color) lipgloss.Style { return newStyle().Background(bg).Foreground(c) }
 
 	div, acc, warn, errSt, okSt, hov := fg(p.faint), fg(p.accent), fg(p.warning), fg(p.danger), fg(p.success), fg(p.hoverCol)
-	mountedFg, railMid := pick(p.light, p.luminous, p.accent), pick(p.light, p.accent, p.luminous)
+	mountedFg := pick(p.light, p.luminous, p.accent)
 	return Theme{
 		Light: p.light, Accent: p.accent, AccentSoft: p.accentSoft, Muted: p.muted, Faint: p.faint,
 		Text: p.text, Success: p.success, Warning: p.warning, Command: p.danger, Danger: p.danger,
@@ -129,10 +128,7 @@ func buildTheme(p paletteSpec, r *lipgloss.Renderer) Theme {
 		ActiveTabStyle: fgB(p.activeTabFg).Underline(true).Reverse(reducedColor()), EscBold: fgB(p.escFg), DimBackdrop: fg(p.dimBackdrop),
 		UserBandText: bgFg(p.userBandBg, p.text), UserBandMeta: bgFg(p.userBandBg, p.muted),
 		UserBandFork: bgFg(p.userBandBg, p.warning).Bold(true), UserBandChip: bgFg(p.userBandBg, p.accent),
-		ToolBgTextBold: bgFg(p.toolBg, p.text).Bold(true), ToolBgMuted: bgFg(p.toolBg, p.muted),
-		ToolBgCode: bgFg(p.toolBg, p.codeFg), ToolBgErr: bgFg(p.toolBg, p.danger).Bold(true),
-		ToolBgAccent: bgFg(p.toolBg, p.accent).Bold(true), ToolBgOK: bgFg(p.toolBg, p.success).Bold(true),
-		ToolBgCard: newStyle().Background(p.toolBg).Padding(0, 1),
+		ToolBgCode: bgFg(p.toolBg, p.codeFg),
 		PeekText:   bgFg(p.peekBg, p.text), PeekPrefix: bgFg(p.peekBg, p.warning).Bold(true),
 		PeekCard: bgFg(p.peekBg, p.text).Padding(0, 2), PeakBold: fgB(p.peakFg),
 		ShoulderCyan: hov, ShoulderDanger: fg(p.shoulderRed), ShoulderWarn: fg(p.shoulderWarn),
@@ -140,8 +136,6 @@ func buildTheme(p paletteSpec, r *lipgloss.Renderer) Theme {
 		SubtlePill: bgFg(p.accentSoft, p.text).Padding(0, 1), FaintItalic: fg(p.muted).Faint(true).Italic(true), ModalDimText: fg(p.muted).Faint(true),
 		HoverRail: hov.Render("▏"), UserEdgeAccent: acc.Render("▌"), UserEdgeWarn: warn.Render("▌"),
 		CodeRail: acc.Render("▎"), DividerDash2: div.Render("──"),
-		RailPeak: fgB(p.railPeak).Render("▎"), RailMid: fg(railMid).Render("▎"),
-		RailDoneOK: okSt.Render("▎"), RailDoneErr: errSt.Render("▎"), RailDim: div.Render("▎"),
 		MicroDim: div.Render("┄"), MicroBeamCyan: acc.Render("┄"), MicroBeamWarn: warn.Render("┄"),
 		MicroPeakCyanStr: fgB(p.microPeakCyan).Render("━"), MicroPeakWarnStr: fgB(p.microPeakWarn).Render("━"),
 		ForgeEdgeForgingA: acc.Render("▌"), ForgeEdgeForgingB: fgB(p.luminous).Render("▌"),
@@ -624,21 +618,6 @@ func (t Theme) RenderMicroBeam(frame int, col lipgloss.Color, animated bool) str
 		}
 	}
 	return b.String()
-}
-
-func (t Theme) RenderVerticalRailGlyph(lineIdx, totalLines, frame int, running, isErr bool) string {
-	if !running {
-		return pick(isErr, t.RailDoneErr, t.RailDoneOK)
-	}
-	d := lineIdx - (frame % (max(1, totalLines) + 2))
-	switch max(d, -d) {
-	case 0:
-		return t.RailPeak
-	case 1:
-		return t.RailMid
-	default:
-		return t.RailDim
-	}
 }
 
 func (t Theme) ShimmerRule(width, frame int, pulseColor lipgloss.Color) string {

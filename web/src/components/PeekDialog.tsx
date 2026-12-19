@@ -166,7 +166,7 @@ export default function PeekDialog({
       loadingTone="amber"
       title={
         <span className="flex items-center gap-2 min-w-0">
-          <span className="tabular-nums text-xs font-semibold text-[var(--amber)]">? Side-Peek</span>
+          <span className="tabular-nums text-xs font-semibold text-[var(--amber)]">? Side question</span>
           <span className="text-xs font-normal text-[var(--ink-secondary)] truncate">
             {mountedProject ? `/in ${mountedProject} (ephemeral)` : "ephemeral, not saved to Stream"}
           </span>

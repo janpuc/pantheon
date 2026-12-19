@@ -80,7 +80,7 @@ func deepDescription(mode string) string {
 	case "auto":
 		return "Hard problems you send with /deep. A build escalates here only after the same work failure twice in a row on a project of 40 or more files."
 	default:
-		return "Hard problems you send with /deep. Forge never escalates here on its own."
+		return "Hard problems you send with /deep. A build never escalates here on its own."
 	}
 }
 

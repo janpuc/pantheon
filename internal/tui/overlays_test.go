@@ -70,20 +70,35 @@ func cockpitFrame(m Model) string {
 var legacyOverlayWords = []string{"Inbox", "Projects", "Workers"}
 
 // TestShortcutsOverlayListsEveryActionOfTheKeyTable checks that the Shortcuts overlay is
-// generated from the key table and covers every action of it.
+// generated from the key table and covers every action of it: each action shows on the
+// screen it works on, and the change history keys stay off the Stream list.
 func TestShortcutsOverlayListsEveryActionOfTheKeyTable(t *testing.T) {
 	m := testModel(t, 120, 36)
-	rows := m.shortcutRows()
 	listed := map[string]bool{}
-	for _, r := range rows {
-		if r.header == "" {
-			listed[r.spec.Action] = true
+	collect := func(rows []shortcutRow) map[string]bool {
+		here := map[string]bool{}
+		for _, r := range rows {
+			if r.header == "" {
+				listed[r.spec.Action], here[r.spec.Action] = true, true
+			}
 		}
+		return here
 	}
+	onStream := collect(m.shortcutRows())
+	if onStream["forge_move"] {
+		t.Fatalf("expected the change history keys to stay off the Stream list")
+	}
+	m.activeTab = TabChanges
+	collect(m.shortcutRows())
 	for _, spec := range m.keys.AllActions() {
 		if !listed[spec.Action] {
 			t.Fatalf("expected the action %s to be listed in the Shortcuts overlay", spec.Action)
 		}
+	}
+	m.activeTab = TabStream
+	m.keysFilter = "diff"
+	if !collect(m.shortcutRows())["forge_diff_mode"] && !slices.ContainsFunc(m.shortcutRows(), func(r shortcutRow) bool { return r.spec.Surface == "forge" }) {
+		t.Fatalf("expected a filter to search the keys of every screen")
 	}
 }
 

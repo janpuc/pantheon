@@ -330,9 +330,9 @@ func (m Model) pickerFilter(innerW int) (query, right string, col int) {
 	for i, name := range pickerScopeNames {
 		scopes[i] = pick(i == m.palette.Scope, m.theme.ActiveTabStyle, m.theme.MetaText).Render(name)
 	}
-	right = strings.Join(scopes, "  ") + m.theme.MetaText.Render("   Tab scope   Esc")
+	right = strings.Join(scopes, "  ") + m.theme.MetaText.Render("   Tab scope   Esc close")
 	if innerW-lipgloss.Width(right) < 21 {
-		right = scopes[m.palette.Scope] + m.theme.MetaText.Render("   Tab scope   Esc")
+		right = scopes[m.palette.Scope] + m.theme.MetaText.Render("   Tab scope   Esc close")
 	}
 	fieldW := max(1, innerW-lipgloss.Width(right)-6)
 	query = m.theme.BadgeInfo.Render("› ") + visibleOverlayFilter(m.palette.Query, fieldW)
@@ -802,12 +802,12 @@ func formatUSD(v float64) string { return fmt.Sprintf("$%.2f", max(0, v)) }
 func (m Model) renderCockpit(w, regionH int) (string, int) {
 	full := m.overlaysFullScreen()
 	innerW := pick(full, max(20, w-2), min(max(32, w-4), 104)-6)
-	hint := pick(m.refreshingQ, m.theme.BadgeInfo.Render("probing providers   Esc"), m.theme.MetaText.Render(pick(innerW >= 60, "Tab switch   r refresh   Esc", "Tab  r  Esc")))
+	hint := pick(m.refreshingQ, m.theme.BadgeInfo.Render("probing providers   Esc close"), m.theme.MetaText.Render(pick(innerW >= 60, "Tab switch   r refresh   Esc close", "r refresh   Esc close")))
 	title := m.overlayTabs(cockpitTabs, m.cockpitTab)
 	if lipgloss.Width(title)+lipgloss.Width(hint)+3 > innerW {
 		title = m.theme.ActiveTabStyle.Render(cockpitTabs[m.cockpitTab])
 		if m.refreshingQ {
-			hint = m.theme.MetaText.Render("probing   Esc")
+			hint = m.theme.MetaText.Render("probing   Esc close")
 		}
 	}
 	var body, foot []string
@@ -878,10 +878,14 @@ func (m Model) shortcutRows() []shortcutRow {
 		}
 	}
 	order := []string{config.SurfaceGlobal, config.SurfaceStream, config.SurfaceTranscript, config.SurfacePeek, config.SurfaceForge, config.SurfaceOverlay}
-	if m.activeTab == TabChanges {
-		order = []string{config.SurfaceForge, config.SurfaceGlobal, config.SurfaceStream, config.SurfaceTranscript, config.SurfacePeek, config.SurfaceOverlay}
+	// Without a filter the list shows the keys of the current screen. A filter searches all.
+	if q == "" {
+		order = []string{config.SurfaceGlobal, config.SurfaceStream, config.SurfaceTranscript, config.SurfacePeek, config.SurfaceOverlay}
 	}
-	names := map[string]string{config.SurfaceGlobal: "Everywhere", config.SurfaceStream: "Stream", config.SurfaceTranscript: "Stream blocks", config.SurfacePeek: "Side-Peek", config.SurfaceForge: "Change history", config.SurfaceOverlay: "Overlays"}
+	if m.activeTab == TabChanges {
+		order = pick(q == "", []string{config.SurfaceForge, config.SurfaceGlobal}, []string{config.SurfaceForge, config.SurfaceGlobal, config.SurfaceStream, config.SurfaceTranscript, config.SurfacePeek, config.SurfaceOverlay})
+	}
+	names := map[string]string{config.SurfaceGlobal: "Everywhere", config.SurfaceStream: "Stream", config.SurfaceTranscript: "Stream blocks", config.SurfacePeek: "Side question", config.SurfaceForge: "Change history", config.SurfaceOverlay: "Overlays"}
 	for _, surface := range order {
 		header := false
 		for _, spec := range all {
@@ -1095,9 +1099,9 @@ func (m Model) renderShortcuts(w, regionH int) (string, int) {
 	prefW := pick(w >= 100, 118, 96)
 	innerW := m.shortcutInnerWidth(w, full)
 	title := m.overlayTabs([]string{"Keys", "Settings"}, m.keysTab)
-	hint := m.theme.MetaText.Render(pick(innerW >= 70, "type to filter   ⏎ run   ^R remap   Tab settings   Esc", "⏎  ^R  Tab  Esc"))
+	hint := m.theme.MetaText.Render(pick(innerW >= 70, "⏎ run   ^R remap   Tab settings   Esc close", "⏎ run   Esc close"))
 	if m.keysTab == 1 {
-		hint = m.theme.MetaText.Render(pick(innerW >= 60, "⏎ change   Tab keys   Esc", "⏎  Tab  Esc"))
+		hint = m.theme.MetaText.Render(pick(innerW >= 60, "⏎ change   Tab keys   Esc close", "⏎ change   Esc close"))
 		var body []string
 		for i, r := range m.settingRows() {
 			sel := i == clampSlashIdx(m.keysCursor, len(m.settingRows()))
@@ -1153,7 +1157,7 @@ func (m Model) renderShortcuts(w, regionH int) (string, int) {
 			body = append(body, left+strings.Repeat(" ", max(0, colW-ansi.StringWidth(left)))+"   "+right)
 		}
 	}
-	head := []string{m.theme.BadgeInfo.Render("› ") + visibleOverlayFilter(m.keysFilter, innerW-3) + renderGhostCaret(m.theme) + pick(m.keysFilter == "", m.theme.MetaText.Render(clipText("Filter keys. Shift+drag selects text with the terminal", innerW-3)), "")}
+	head := []string{m.theme.BadgeInfo.Render("› ") + visibleOverlayFilter(m.keysFilter, innerW-3) + renderGhostCaret(m.theme) + pick(m.keysFilter == "", m.theme.MetaText.Render(clipText("Filter all keys. Shift+drag selects text", innerW-3)), "")}
 	scroll := 0
 	if cursorRow >= 0 {
 		visRow := pick(cols == 2 && cursorRow >= shortcutSplit(rows), cursorRow-shortcutSplit(rows), cursorRow)

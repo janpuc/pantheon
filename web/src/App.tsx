@@ -9,7 +9,7 @@ import { SignInScreen } from "./components/SignInScreen";
 import type { ArtifactModalState } from "./components/ArtifactDrawer";
 import AgentDiveView, { AgentHistoryView } from "./components/AgentDiveView";
 import { BlockedBanner } from "./components/BlockedBanner";
-import { buildGroupedModelOptions, Dialog, OculusBeam, shortModelName, Toast } from "./ui";
+import { buildGroupedModelOptions, Dialog, Kbd, OculusBeam, shortModelName, Toast } from "./ui";
 import { ChatMessage, computeOutputTokensPerSec, runWithToast } from "./utils";
 
 const StreamView = lazy(() => import("./components/StreamView"));
@@ -1471,12 +1471,12 @@ export default function App() {
       </main>
 
       <footer className="shrink-0 border-t border-[var(--hairline)] bg-[var(--stone-1)] px-3 py-1.5 cr-safe-bottom flex items-center justify-between gap-2 text-xs text-[var(--ink-secondary)] min-w-0">
-        <span className="truncate min-w-0" title={mountedProject || "Stream"}>
-          {mountedProject ? `/in ${projects.find((p) => p.id === mountedProject)?.name || mountedProject}` : "Stream"}
+        <span className="truncate min-w-0" title={mountedProject || ""}>
+          {mountedProject ? `/in ${projects.find((p) => p.id === mountedProject)?.name || mountedProject}` : ""}
         </span>
         <span className="flex items-center gap-2 shrink-0 min-w-0">
           <span className="font-mono truncate max-w-[42vw] sm:max-w-64" title={status?.foreground_model || ""}>
-            {status?.display_name || shortModelName(status?.foreground_model) || "No model"}
+            {status?.display_name || shortModelName(status?.foreground_model) || "No model set"}
           </span>
           {ambientQuota && <span className="tabular-nums text-[var(--ink-muted)] shrink-0" title="Quota left in the active model pool">{ambientQuota}</span>}
         </span>
@@ -1512,7 +1512,7 @@ export default function App() {
           <div role="dialog" aria-modal="true" aria-label="Change history" className="fixed inset-0 z-40 flex flex-col bg-[#f7f7f5] dark:bg-[#0a0b0e] cr-safe-top">
             <div className="h-12 shrink-0 px-3 sm:px-4 border-b border-[var(--hairline)] bg-[var(--stone-1)] flex items-center justify-between gap-2">
               <h3 className="font-display text-sm font-semibold flex items-center gap-2"><History className="w-4 h-4 text-[var(--oculus)]" />Changes</h3>
-              <button type="button" onClick={() => setChangesOpen({ open: false })} className="cr-press min-w-[44px] min-h-[44px] inline-flex items-center justify-center gap-1.5 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer" aria-label="Close the history"><span className="hidden sm:inline tabular-nums text-xs">Esc</span><X className="w-4 h-4" /></button>
+              <button type="button" onClick={() => setChangesOpen({ open: false })} className="cr-press min-w-[44px] min-h-[44px] inline-flex items-center justify-center gap-1.5 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer" aria-label="Close the history"><Kbd className="hidden sm:inline-flex">Esc</Kbd><X className="w-4 h-4" /></button>
             </div>
             <div className="flex-1 min-h-0 overflow-hidden">
               <ForgeView

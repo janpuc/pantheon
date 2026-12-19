@@ -100,7 +100,7 @@ export function CommandPalette({
 const SHORTCUT_SECTIONS: Array<{ category: string; items: Array<[string, string[][]]> }> = [
   { category: "Navigation", items: [["Open or close the change history", [["H"]]], ["Focus the composer", [["/"]]]] },
   { category: "Global", items: [["Command and model picker", [["Cmd", "K"], ["Ctrl", "K"]]], ["Toggle keyboard shortcuts", [["Cmd", "/"], ["Ctrl", "/"]]], ["Quick question", [["?"]]], ["Capture new Spark", [["N"]]], ["Close active panel", [["Esc"]]]] },
-  { category: "Stream", items: [["Focus Stream composer", [["/"]]], ["Accept next suggested word", [["Tab"]]], ["Accept full inline suggestion", [["→"]]], ["Dismiss inline suggestion", [["Esc"]]], ["Undo last turn into composer", [["Alt", "Z"]]], ["Undo and retry last turn", [["Alt", "R"]]], ["Open Side-Peek quick question", [["?"], ["Alt", "/"]]]] },
+  { category: "Stream", items: [["Focus Stream composer", [["/"]]], ["Accept next suggested word", [["Tab"]]], ["Accept full inline suggestion", [["→"]]], ["Dismiss inline suggestion", [["Esc"]]], ["Undo last turn into composer", [["Alt", "Z"]]], ["Undo and retry last turn", [["Alt", "R"]]], ["Ask a side question", [["?"], ["Alt", "/"]]]] },
 ];
 
 export function ShortcutsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {

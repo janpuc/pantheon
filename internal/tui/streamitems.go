@@ -522,7 +522,7 @@ func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRen
 			}
 		}
 		if len(visible) > 0 {
-			metaParts = append(metaParts, pluralize(len(visible), "tool", "tools")+pick(failed > 0, fmt.Sprintf(" · %d failed", failed), "")+pick(itemExp, " ▾", " ▸"))
+			metaParts = append(metaParts, pluralize(len(visible), "tool", "tools")+pick(failed > 0, fmt.Sprintf(", %d failed", failed), "")+pick(itemExp, " ▾", " ▸"))
 		} else if hasThoughtText {
 			metaParts = append(metaParts, "thought"+pick(itemExp, " ▾", " ▸"))
 		}
@@ -538,6 +538,9 @@ func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRen
 					add(indentBlock(strings.Join(renderToolCallLines(theme, tr, contentW), "\n"), "  "), "", "")
 					shown++
 				}
+			}
+			if failed > shown {
+				add("     "+theme.MetaText.Render(fmt.Sprintf("+%d more failed, %s shows them", failed-shown, displayKey(opts.Keys.First("toggle_tools")))), "", "")
 			}
 		}
 		if !opts.Compact && itemExp && foldable {

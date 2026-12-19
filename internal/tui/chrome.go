@@ -208,7 +208,7 @@ func (m Model) headerLayout(width int) (string, []HitZone) {
 				return
 			}
 			txt := fmt.Sprintf("%s %d", glyph, n)
-			if level == 0 || (level == 1 && id == "count:needs") {
+			if level == 0 || (level == 1 && id != "count:ready") {
 				txt += " " + word
 			}
 			out = append(out, chromeChip{id, m.hoverable(id, st, txt), lipgloss.Width(txt)})
