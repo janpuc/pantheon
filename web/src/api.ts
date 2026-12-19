@@ -773,14 +773,6 @@ export async function setRuleEnabled(id: string, enabled: boolean): Promise<Chec
   return res.rule;
 }
 
-export async function listWatchers(spaceId?: string): Promise<Watcher[]> {
-  const params = new URLSearchParams();
-  if (spaceId && spaceId.trim()) params.set("space_id", spaceId.trim());
-  const query = params.toString();
-  const res = await apiFetch<{ watchers?: Watcher[] }>(`/api/v1/watchers${query ? `?${query}` : ""}`);
-  return res.watchers || [];
-}
-
 export async function createWatcher(input: WatcherInput): Promise<Watcher> {
   const res = await apiFetch<{ watcher: Watcher }>("/api/v1/watchers", { method: "POST", json: input });
   return res.watcher;
