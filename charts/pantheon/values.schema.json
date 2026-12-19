@@ -339,7 +339,20 @@
           "pool": { "type": "string" },
           "tier": { "type": "string", "enum": ["frontier", "workhorse", "fast", "micro"] },
           "priority": { "type": "integer" },
-          "enabled": { "type": "boolean" }
+          "enabled": { "type": "boolean" },
+          "family": { "type": "string" },
+          "omitTemperature": { "type": "boolean" },
+          "anthropicWire": { "type": "boolean" },
+          "chatML": { "type": "boolean" },
+          "pricing": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "inputPerMTok": { "type": "number", "minimum": 0 },
+              "cachedPerMTok": { "type": "number", "minimum": 0 },
+              "outputPerMTok": { "type": "number", "minimum": 0 }
+            }
+          }
         }
       }
     },
