@@ -1072,7 +1072,7 @@ func (m Model) blockedBannerLines(width int) []string {
 	if irreversible {
 		hint = "/answer <reason>"
 	}
-	line1 := " " + m.theme.BadgeWarn.Render("◆ Blocked") + "  " + m.theme.AsstLabel.Render(clipText(singleLine(title, 120), max(12, width-30)))
+	line1 := " " + m.theme.AmberPill.Render("◆ Blocked") + "  " + m.theme.AsstLabel.Render(clipText(singleLine(title, 120), max(12, width-30)))
 	if extra := len(m.blocked) - 1; extra > 0 {
 		line1 += m.theme.MetaText.Render(fmt.Sprintf("  +%d more", extra))
 	}
@@ -1295,7 +1295,7 @@ func previewStatusBadge(theme Theme, status string) string {
 	case "ready", "live", "active":
 		return theme.BadgeOK.Render("● " + s)
 	case "expired", "deleted", "abandoned":
-		return theme.BadgeWarn.Render("● " + s)
+		return theme.BadgeNote.Render("● " + s)
 	case "failed", "error":
 		return theme.BadgeErr.Render("● " + s)
 	}
@@ -1587,7 +1587,7 @@ func (m Model) focusedAgentHeader(width int) string {
 
 func (m Model) focusedTraceLines(width int) []string {
 	var lines []string
-	head := " " + m.theme.BadgeWarn.Render("Trace") + "  " + m.theme.MetaText.Render("raw glass-floor steps and events")
+	head := " " + m.theme.BadgeNote.Render("Trace") + "  " + m.theme.MetaText.Render("raw glass-floor steps and events")
 	lines = append(lines, clampPaneLine(head, width))
 	events := m.focusedAgentEvents()
 	for _, ev := range events {

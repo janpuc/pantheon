@@ -372,7 +372,7 @@ func (m Model) renderPicker(w, regionH int) string {
 		sel, hov := r.item == cursor, m.hoveredTarget == fmt.Sprintf("palette:%d", r.item)
 		lblSt, dimSt := m.theme.TextStyle, m.theme.MetaText
 		if it.Warn {
-			dimSt = m.theme.WarnStyle
+			dimSt = m.theme.NoteStyle
 		}
 		if sel || hov {
 			lblSt, dimSt = m.theme.RowBandBold, pick(it.Warn, m.theme.RowBandWarn, m.theme.RowBandMeta)
@@ -613,7 +613,7 @@ func (m Model) handleCockpitKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func quotaLeftStyle(theme Theme, left int) lipgloss.Style {
-	return pick(left < 10, theme.BadgeErr, pick(left < 25, theme.BadgeWarn, theme.BadgeOK))
+	return pick(left < 10, theme.BadgeErr, pick(left < 25, theme.BadgeNote, theme.BadgeOK))
 }
 
 func (m Model) quotaBar(left int) string {
@@ -682,7 +682,7 @@ func (m Model) cockpitQuotaLines(innerW int, compact bool) []string {
 			notes = append(notes, "stale"+age+", r refresh")
 		}
 		if len(notes) > 0 && !compact {
-			lines = append(lines, strings.Repeat(" ", nameW+3)+m.theme.WarnStyle.Render(strings.Join(notes, "   ")))
+			lines = append(lines, strings.Repeat(" ", nameW+3)+m.theme.NoteStyle.Render(strings.Join(notes, "   ")))
 		}
 	}
 	return lines
@@ -714,13 +714,13 @@ func (m Model) cockpitRoutingLines(innerW int) []string {
 			}
 		}
 		row := m.theme.AsstLabel.Render(fmt.Sprintf("%-7s", p.Role)) + " " + pick(p.Enabled, m.theme.TextStyle, m.theme.MetaText).Render(fmt.Sprintf("%-22s", clipText(name, 22))) + " " +
-			pick(tier == "Frontier", m.theme.WarnStyle, m.theme.MetaText).Render(fmt.Sprintf("%-10s", tier)) + " " + m.theme.MetaText.Render(poolNote)
+			pick(tier == "Frontier", m.theme.NoteStyle, m.theme.MetaText).Render(fmt.Sprintf("%-10s", tier)) + " " + m.theme.MetaText.Render(poolNote)
 		if !p.Enabled {
 			row += m.theme.MetaText.Render("   off")
 		}
 		lines = append(lines, row)
 		if p.IsOverride {
-			lines = append(lines, "        "+m.theme.BadgeWarn.Render("override")+m.theme.MetaText.Render(", config says "+defaultIfEmpty(shortName(p.ConfigPrimary), "nothing")))
+			lines = append(lines, "        "+m.theme.BadgeNote.Render("override")+m.theme.MetaText.Render(", config says "+defaultIfEmpty(shortName(p.ConfigPrimary), "nothing")))
 		}
 		if len(p.Fallbacks) > 0 {
 			names := make([]string, len(p.Fallbacks))
@@ -736,7 +736,7 @@ func (m Model) cockpitRoutingLines(innerW int) []string {
 			if p.CostHint.LeftPct != nil {
 				hint += fmt.Sprintf(", %d%% left", *p.CostHint.LeftPct)
 			}
-			lines = append(lines, "        "+m.theme.WarnStyle.Render(clipText("/deep spends "+hint, max(20, innerW-10))))
+			lines = append(lines, "        "+m.theme.NoteStyle.Render(clipText("/deep spends "+hint, max(20, innerW-10))))
 		}
 		if d := strings.TrimSpace(p.Description); d != "" {
 			for _, wl := range wrapPlainLines(sanitizeForgeDisplayText(d), max(20, innerW-10)) {
@@ -1112,7 +1112,7 @@ func (m Model) renderShortcuts(w, regionH int) (string, int) {
 			label = "Press the new key. Backspace restores " + displayKey(r.spec.DefaultKey) + ". Esc cancels"
 			tail = "  " + r.spec.Action
 		}
-		keySt := pick(r.spec.Guarded, m.theme.BadgeWarn, m.theme.KeyCap)
+		keySt := pick(r.spec.Guarded, m.theme.BadgeNote, m.theme.KeyCap)
 		line := pick(isSel, m.theme.UserEdgeAccent, " ") + " " + keySt.Render(fmt.Sprintf("%-*s", keyW, keys)) + " " +
 			pick(isSel, m.theme.AsstLabel, m.theme.TextStyle).Render(clipText(label, max(8, colW-keyW-4-lipgloss.Width(tail)))) + m.theme.MetaText.Render(tail)
 		return line
@@ -1209,7 +1209,7 @@ func (m Model) peekContentLines(width int) []string {
 		model = m.displayModelName(m.peek.Turns[n-1].Model)
 	}
 	scope := pick(m.peek.ChangeID != "", "this change", pick(m.project != "", m.project, "global"))
-	title := " " + m.theme.BadgeWarn.Render("? Side question") + "  " + m.theme.MetaText.Render(strings.Join(appendNonEmpty(nil, scope, model), "  "))
+	title := " " + m.theme.BadgeNote.Render("? Side question") + "  " + m.theme.MetaText.Render(strings.Join(appendNonEmpty(nil, scope, model), "  "))
 	if m.peek.Streaming && !m.peek.StartedAt.IsZero() {
 		title = spreadLine(title, m.theme.MetaText.Render(m.pulse()+" "+formatLiveTimer(m.now().Sub(m.peek.StartedAt))+" "), width, 1)
 	}
@@ -1219,12 +1219,12 @@ func (m Model) peekContentLines(width int) []string {
 	}
 	for _, t := range m.peek.Turns {
 		for i, wl := range wrapPlainLines(strings.TrimSpace(t.Question), max(10, innerW-3)) {
-			lines = append(lines, " "+pick(i == 0, m.theme.BadgeWarn.Render("? "), "  ")+m.theme.WarnStyle.Render(wl))
+			lines = append(lines, " "+pick(i == 0, m.theme.BadgeNote.Render("? "), "  ")+m.theme.NoteStyle.Render(wl))
 		}
 		if strings.TrimSpace(t.Answer) != "" {
 			ans := RenderMarkdownWithTheme(t.Answer, max(24, innerW-2), m.theme.Light)
 			if t.Streaming {
-				ans = strings.TrimRight(t.Answer, "\n") + m.theme.WarnStyle.Render(ghostCaretGlyph)
+				ans = strings.TrimRight(t.Answer, "\n") + m.theme.NoteStyle.Render(ghostCaretGlyph)
 			}
 			lines = append(lines, strings.Split(indentBlock(ans, "   "), "\n")...)
 		}

@@ -296,7 +296,7 @@ func renderSingleChatItem(theme Theme, it ChatItem, idx, docW int, opts StreamRe
 // renderUserRows renders a prompt as one row per line of text with the user rail in
 // column 2 and no band padding. The send time sits at the right edge from 100 columns up.
 func renderUserRows(theme Theme, it ChatItem, docW int, opts StreamRenderOptions) string {
-	rail := pick(it.Fork, theme.UserEdgeWarn, theme.UserEdgeAccent)
+	rail := pick(it.Fork, theme.UserEdgeAccent, theme.UserEdgeAccent)
 	stamp := ""
 	if !it.CreatedAt.IsZero() && docW >= 100 {
 		stamp = theme.MetaText.Render(it.CreatedAt.Local().Format("15:04")) + " "
@@ -308,7 +308,7 @@ func renderUserRows(theme Theme, it ChatItem, docW int, opts StreamRenderOptions
 			rows = append(rows, theme.BadgeInfo.Render(RenderArtifactChip(opts.BaseURL, a)))
 		}
 	}
-	prefix := pick(it.Fork, theme.BadgeWarn.Render("? "), "")
+	prefix := pick(it.Fork, theme.BadgeNote.Render("? "), "")
 	prefixW := pick(it.Fork, 2, 0)
 	for i, wl := range wrapPlainLines(strings.TrimSpace(it.Text), max(12, textW-prefixW)) {
 		rl := renderUserBandPromptWithAttachmentPills(wl, opts.BaseURL, theme.AsstLabel, theme.BadgeInfo)
@@ -374,13 +374,13 @@ func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRen
 	switch {
 	case frontier || wRole == "deep":
 		tag := "Frontier  " + modelName(it.Model) + pick(wRole == "deep", "  asked with /deep", "")
-		add("   "+theme.BadgeWarn.Render(clipText(tag, contentW)), "", "")
+		add("   "+theme.BadgeNote.Render(clipText(tag, contentW)), "", "")
 	case it.Model != "" && (failover || (opts.DefaultModel != "" && it.Model != opts.DefaultModel && wRole == "chat")):
 		tag := modelName(it.Model) + pick(failover, "  "+sanitizeForgeDisplayText(it.RouteReason), "")
 		add("   "+theme.MetaText.Render(clipText(tag, contentW)), "", "")
 	}
 	if it.QuotaWarning != "" {
-		add("   "+theme.BadgeWarn.Render(clipText(it.QuotaWarning, contentW)), "", "")
+		add("   "+theme.BadgeNote.Render(clipText(it.QuotaWarning, contentW)), "", "")
 	}
 
 	visible := filterVisibleToolTraces(it.ToolTraces)
@@ -500,7 +500,7 @@ func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRen
 	}
 
 	if it.Cancelled {
-		add("   "+theme.BadgeWarn.Render("⊘ interrupted"+pick(it.CancelledAfter > 0, " at "+formatLiveTimer(it.CancelledAfter), ""))+theme.MetaText.Render("   nothing after this point was sent"), "", "")
+		add("   "+theme.BadgeNote.Render("⊘ interrupted"+pick(it.CancelledAfter > 0, " at "+formatLiveTimer(it.CancelledAfter), ""))+theme.MetaText.Render("   nothing after this point was sent"), "", "")
 	}
 	if !it.Streaming && opts.showReplyMeta() && (it.Model != "" || it.DurationMs > 0 || len(visible) > 0 || hasThought) {
 		metaParts := appendNonEmpty(nil, modelName(it.Model), formatDurationMs(it.DurationMs), pick(it.OutputTokens > 0, fmt.Sprintf("%d tok", it.OutputTokens), ""))

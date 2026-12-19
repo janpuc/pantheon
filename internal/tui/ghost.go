@@ -227,7 +227,7 @@ func composerModeString(mode ComposerMode) string {
 func composerModePromptAndColor(mode ComposerMode, theme Theme) (string, lipgloss.Color) {
 	switch mode {
 	case modeQuestion:
-		return "› ", theme.Warning
+		return "› ", theme.Note
 	case modeCommand:
 		return "› ", theme.Command
 	default:
@@ -842,7 +842,7 @@ func renderRiskBadge(theme Theme, r *localai.CommandRisk) string {
 		return ""
 	}
 	pill := pick(r.Risk == localai.RiskDestructive, theme.BadgeErr.Render("destructive"),
-		pick(r.Risk == localai.RiskMutating, theme.BadgeWarn.Render("mutating"), theme.MetaText.Render("read-only")))
+		pick(r.Risk == localai.RiskMutating, theme.BadgeNote.Render("mutating"), theme.MetaText.Render("read-only")))
 	gloss := strings.TrimSpace(r.Gloss)
 	return pill + pick(gloss != "", "  "+theme.MetaText.Render(gloss), "")
 }

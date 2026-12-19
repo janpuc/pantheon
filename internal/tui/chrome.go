@@ -294,7 +294,7 @@ func (m Model) currentRail() railState {
 	case m.streaming:
 		rs.label, rs.busy, rs.started = m.activeStreamPhase(), true, m.streamStart
 		if msg := strings.TrimSpace(m.streamStatusMessage); msg != "" {
-			rs.label, rs.accent = msg, m.theme.Warning
+			rs.label, rs.accent = msg, m.theme.Note
 		}
 	case m.uploadingFiles > 0:
 		rs.label, rs.busy, rs.started = fmt.Sprintf("Uploading %d files", m.uploadingFiles), true, m.uploadStart
@@ -306,7 +306,7 @@ func (m Model) currentRail() railState {
 	default:
 		switch {
 		case m.composerMode == modeQuestion:
-			rs.label, rs.accent = "? side question", m.theme.Warning
+			rs.label, rs.accent = "? side question", m.theme.Note
 		case m.composerMode == modeCommand:
 			rs.label, rs.accent = "! shell on this machine", m.theme.Command
 		}
@@ -359,7 +359,7 @@ func (m Model) renderRail(width int) string {
 	right, rightW := "", 0
 	if rs.right != "" {
 		txt := clipText(rs.right, max(8, width-leftW-12))
-		st := pick(rs.rightID == "rail:quotas", m.theme.BadgeWarn, m.theme.MetaText)
+		st := pick(rs.rightID == "rail:quotas", m.theme.BadgeNote, m.theme.MetaText)
 		right += " " + m.hoverable(rs.rightID, st, txt) + " "
 		rightW += lipgloss.Width(txt) + 2
 	}
@@ -555,7 +555,7 @@ func (m Model) statusIdentity(maxW int) string {
 	if tank != nil {
 		left := int(tank.RemainingPct + 0.5)
 		poolPlain = strings.TrimSpace(fmt.Sprintf("%s %s %d%% left", pool, window, left))
-		poolStyle = pick(left < 10, m.theme.BadgeErr, pick(left < 25, m.theme.BadgeWarn, m.theme.MetaText))
+		poolStyle = pick(left < 10, m.theme.BadgeErr, pick(left < 25, m.theme.BadgeNote, m.theme.MetaText))
 		if tank.ResetAt != nil && !tank.ResetAt.IsZero() {
 			resetPlain = "↻" + formatLocalClock(*tank.ResetAt, m.now())
 		}
@@ -568,7 +568,7 @@ func (m Model) statusIdentity(maxW int) string {
 		if pct >= 90 {
 			ctxPlain, ctxStyle = ctxPlain+"  /clear", m.theme.BadgeErr
 		} else if pct >= 70 {
-			ctxStyle = m.theme.BadgeWarn
+			ctxStyle = m.theme.BadgeNote
 		}
 	}
 	for drop := 0; drop <= 3; drop++ {
@@ -623,7 +623,7 @@ const defaultContextWindow = 200000
 
 func (m Model) noticeText() (string, lipgloss.Style) {
 	if m.exitArmed && m.exitHint != "" {
-		return m.exitHint, m.theme.BadgeWarn
+		return m.exitHint, m.theme.BadgeNote
 	}
 	n := strings.TrimSpace(m.notice)
 	if n == "" && strings.TrimSpace(m.forgeActionPending) != "" {

@@ -28,7 +28,7 @@ type streamDockHitMap struct {
 func (m Model) composerChip() (string, lipgloss.Color) {
 	switch {
 	case m.peek.Open:
-		return "? side question", m.theme.Warning
+		return "? side question", m.theme.Note
 	case m.focusedAgentID != "":
 		name := m.focusedAgentName
 		if name == "" {
@@ -36,11 +36,11 @@ func (m Model) composerChip() (string, lipgloss.Color) {
 		}
 		return clipText("in "+name, 20), m.theme.Accent
 	case m.composerMode == modeQuestion:
-		return "? side question", m.theme.Warning
+		return "? side question", m.theme.Note
 	case m.composerMode == modeCommand:
 		return "! shell", m.theme.Command
 	case strings.HasPrefix(strings.TrimSpace(m.composer.Value()), "/deep"):
-		return "Frontier", m.theme.Warning
+		return "Frontier", m.theme.Note
 	default:
 		return "", m.theme.Accent
 	}
@@ -78,9 +78,9 @@ func (m Model) renderComposerBand(width int) string {
 	innerW := m.composerInnerWidth()
 	var body string
 	if m.peek.Open {
-		body = m.theme.BadgeWarn.Render("› ") + pick(m.peek.Input == "",
-			renderGhostFirstRune(pick(len(m.peek.Turns) > 0, "Follow up", "Quick question, gone on Esc"), m.theme.WarnStyle.Underline(true), m.theme.MetaText),
-			m.theme.TextStyle.Render(m.peek.Input)+m.theme.WarnStyle.Render(ghostCaretGlyph))
+		body = m.theme.BadgeNote.Render("› ") + pick(m.peek.Input == "",
+			renderGhostFirstRune(pick(len(m.peek.Turns) > 0, "Follow up", "Quick question, gone on Esc"), m.theme.NoteStyle.Underline(true), m.theme.MetaText),
+			m.theme.TextStyle.Render(m.peek.Input)+m.theme.NoteStyle.Render(ghostCaretGlyph))
 	} else {
 		body = renderComposerWithGhostAndAttachments(m.composer, m.theme, m.ghostSuffix, innerW, m.composerMode, m.composerAttachments, m.armedDeleteAttID, m.animFrame, m.composerMaxRows())
 	}
@@ -317,7 +317,7 @@ func (m Model) renderPeekSheet(width, bodyH int) []string {
 		contentLines = append(contentLines, "")
 	}
 	out := make([]string, 0, len(contentLines)+1)
-	out = append(out, m.theme.RuleColored(width, m.theme.Warning))
+	out = append(out, m.theme.RuleColored(width, m.theme.Note))
 	for _, ln := range contentLines {
 		out = append(out, m.theme.TextStyle.Width(width).MaxWidth(width).Render(clampPaneLine(ln, width)))
 	}

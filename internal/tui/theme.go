@@ -19,31 +19,31 @@ import (
 
 // Theme defines a calm, static Cyber-Roman palette with pre-cached lipgloss styles.
 type Theme struct {
-	Light                                                                                      bool
-	Accent, AccentSoft, Muted, Faint, Text, Success, Warning, Command, Danger, Purple, Surface lipgloss.Color
-	UserBandBg, ToolBg, PeekBg, hoverCol, luminous                                             lipgloss.Color
-	TabActive, TabInactive, Divider, UserBar, UserBand, UserLabel, AsstLabel, ThinkingText     lipgloss.Style
-	MemoryLine, MemoryBlock, ToolBar, ToolBlock, ToolHeader, CodeText, MetaText, FooterStyle   lipgloss.Style
-	JumpPill, ScopePill, ScopePillMounted, KeyCap, AmberPill, CyanPill                         lipgloss.Style
-	BadgeOK, BadgeWarn, BadgeCmd, BadgeErr, BadgeInfo, BadgeSub, OverlayFrame, SelectedRow     lipgloss.Style
-	DiffAdd, DiffDel, DiffHunk                                                                 lipgloss.Style
-	DiffAddTint, DiffDelTint, DiffGutter, DiffFileHeader                                       lipgloss.Style
-	ForgeBand, ForgeBandTitle, ForgeBandMeta, ForgeBandKeyCap                                  lipgloss.Style
-	ForgeBandHover, ForgeBandHoverUL, ForgeBandTabActive, ForgeBandTabIdle                     lipgloss.Style
-	ForgeBandBadgeInfo, ForgeBandBadgeWarn, ForgeBandBadgeOK, ForgeBandBadgeErr                lipgloss.Style
-	ForgeBandBadgeIce, ForgeBandDiffAdd, ForgeBandDiffDel, ForgeBandRule                       lipgloss.Style
-	TextStyle, WarnStyle, LuminousStyle, LuminousBold, HoverStyle, HoverBold, HoverUnderline   lipgloss.Style
-	ActiveTabStyle, EscBold, DimBackdrop                                                       lipgloss.Style
-	UserBandText, UserBandMeta, UserBandFork, UserBandChip                                     lipgloss.Style
-	ToolBgCode                                                                                 lipgloss.Style
-	PeekText, PeekPrefix, PeekCard, PeakBold, ShoulderCyan, ShoulderDanger, ShoulderWarn       lipgloss.Style
-	CodeBlockLine, CodeBlockLang, SubtlePill, FaintItalic, ModalDimText                        lipgloss.Style
-	HoverRail, UserEdgeAccent, UserEdgeWarn, CodeRail, DividerDash2                            string
-	MicroDim, MicroBeamCyan, MicroBeamWarn, MicroPeakCyanStr, MicroPeakWarnStr                 string
-	ForgeEdgeForgingA, ForgeEdgeForgingB, ForgeEdgeWarn, ForgeEdgeOK, ForgeEdgeFrozen          string
-	ForgeEdgeErr                                                                               string
-	PrimaryChip, RowBand, RowBandBold, RowBandMeta, RowBandAccent, RowBandWarn, OverlayFull    lipgloss.Style
-	DiffFileBand                                                                               lipgloss.Style
+	Light                                                                                               bool
+	Accent, AccentSoft, Muted, Faint, Text, Success, Warning, Note, Command, Danger, Purple, Surface    lipgloss.Color
+	UserBandBg, ToolBg, PeekBg, hoverCol, luminous                                                      lipgloss.Color
+	TabActive, TabInactive, Divider, UserBar, UserBand, UserLabel, AsstLabel, ThinkingText              lipgloss.Style
+	MemoryLine, MemoryBlock, ToolBar, ToolBlock, ToolHeader, CodeText, MetaText, FooterStyle            lipgloss.Style
+	JumpPill, ScopePill, ScopePillMounted, KeyCap, AmberPill, CyanPill                                  lipgloss.Style
+	BadgeOK, BadgeWarn, BadgeNote, BadgeCmd, BadgeErr, BadgeInfo, BadgeSub, OverlayFrame, SelectedRow   lipgloss.Style
+	DiffAdd, DiffDel, DiffHunk                                                                          lipgloss.Style
+	DiffAddTint, DiffDelTint, DiffGutter, DiffFileHeader                                                lipgloss.Style
+	ForgeBand, ForgeBandTitle, ForgeBandMeta, ForgeBandKeyCap                                           lipgloss.Style
+	ForgeBandHover, ForgeBandHoverUL, ForgeBandTabActive, ForgeBandTabIdle                              lipgloss.Style
+	ForgeBandBadgeInfo, ForgeBandBadgeWarn, ForgeBandBadgeOK, ForgeBandBadgeErr                         lipgloss.Style
+	ForgeBandBadgeIce, ForgeBandDiffAdd, ForgeBandDiffDel, ForgeBandRule                                lipgloss.Style
+	TextStyle, WarnStyle, NoteStyle, LuminousStyle, LuminousBold, HoverStyle, HoverBold, HoverUnderline lipgloss.Style
+	ActiveTabStyle, EscBold, DimBackdrop                                                                lipgloss.Style
+	UserBandText, UserBandMeta, UserBandFork, UserBandChip                                              lipgloss.Style
+	ToolBgCode                                                                                          lipgloss.Style
+	PeekText, PeekPrefix, PeekCard, PeakBold, ShoulderCyan, ShoulderDanger, ShoulderWarn                lipgloss.Style
+	CodeBlockLine, CodeBlockLang, SubtlePill, FaintItalic, ModalDimText                                 lipgloss.Style
+	HoverRail, UserEdgeAccent, UserEdgeWarn, CodeRail, DividerDash2                                     string
+	MicroDim, MicroBeamCyan, MicroBeamWarn, MicroPeakCyanStr, MicroPeakWarnStr                          string
+	ForgeEdgeForgingA, ForgeEdgeForgingB, ForgeEdgeWarn, ForgeEdgeOK, ForgeEdgeFrozen                   string
+	ForgeEdgeErr                                                                                        string
+	PrimaryChip, RowBand, RowBandBold, RowBandMeta, RowBandAccent, RowBandWarn, OverlayFull             lipgloss.Style
+	DiffFileBand                                                                                        lipgloss.Style
 }
 
 type paletteSpec struct {
@@ -87,7 +87,7 @@ func buildTheme(p paletteSpec, r *lipgloss.Renderer) Theme {
 	mountedFg := pick(p.light, p.luminous, p.accent)
 	return Theme{
 		Light: p.light, Accent: p.accent, AccentSoft: p.accentSoft, Muted: p.muted, Faint: p.faint,
-		Text: p.text, Success: p.success, Warning: p.warning, Command: p.danger, Danger: p.danger,
+		Text: p.text, Success: p.success, Warning: p.amberFg, Note: p.accent, Command: p.danger, Danger: p.danger,
 		Purple: p.accent, Surface: p.surface, UserBandBg: p.userBandBg, ToolBg: p.toolBg,
 		PeekBg: p.peekBg, hoverCol: p.hoverCol, luminous: p.luminous,
 		TabActive: fgB(p.accent).Padding(0, 1), TabInactive: fg(p.muted).Padding(0, 1), Divider: div,
@@ -100,7 +100,7 @@ func buildTheme(p paletteSpec, r *lipgloss.Renderer) Theme {
 		ToolHeader:  fgB(p.muted), CodeText: fg(p.codeFg), MetaText: fg(p.muted), FooterStyle: fg(p.muted).Padding(0, 1),
 		JumpPill: bgFg(p.userBandBg, p.accent).Bold(true).Padding(0, 2), ScopePill: fgB(p.text), ScopePillMounted: fgB(mountedFg),
 		KeyCap: fgB(p.keyCapFg), AmberPill: fgB(p.amberFg), CyanPill: fgB(p.cyanFg),
-		BadgeOK: fgB(p.success), BadgeWarn: fgB(p.warning), BadgeCmd: fgB(p.danger), BadgeErr: fgB(p.danger), BadgeInfo: fgB(p.accent), BadgeSub: fgB(p.accent),
+		BadgeOK: fgB(p.success), BadgeNote: fgB(p.text), BadgeWarn: fgB(p.amberFg), BadgeCmd: fgB(p.danger), BadgeErr: fgB(p.danger), BadgeInfo: fgB(p.accent), BadgeSub: fgB(p.accent),
 		OverlayFrame: newStyle().Border(lipgloss.NormalBorder()).BorderForeground(p.modalBorder).Background(p.modalBg).Padding(1, 2),
 		SelectedRow:  fgB(p.text), DiffAdd: okSt, DiffDel: errSt, DiffHunk: acc,
 		DiffAddTint:        bgFg(p.diffAddBg, p.success),
@@ -123,7 +123,7 @@ func buildTheme(p paletteSpec, r *lipgloss.Renderer) Theme {
 		ForgeBandDiffAdd:   bgFg(p.userBandBg, p.success),
 		ForgeBandDiffDel:   bgFg(p.userBandBg, p.danger),
 		ForgeBandRule:      bgFg(p.userBandBg, p.faint),
-		TextStyle:          fg(p.text), WarnStyle: warn, LuminousStyle: fg(p.luminous), LuminousBold: fgB(p.luminous),
+		TextStyle:          fg(p.text), NoteStyle: fg(p.text), WarnStyle: fg(p.amberFg), LuminousStyle: fg(p.luminous), LuminousBold: fgB(p.luminous),
 		HoverStyle: hov, HoverBold: fgB(p.hoverCol), HoverUnderline: fgB(p.hoverCol).Underline(true),
 		ActiveTabStyle: fgB(p.activeTabFg).Underline(true).Reverse(reducedColor()), EscBold: fgB(p.escFg), DimBackdrop: fg(p.dimBackdrop),
 		UserBandText: bgFg(p.userBandBg, p.text), UserBandMeta: bgFg(p.userBandBg, p.muted),

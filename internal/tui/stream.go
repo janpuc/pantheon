@@ -235,7 +235,7 @@ func renderLocalCmdBlock(theme Theme, it ChatItem, spinnerView string, width int
 		return head + "\n" + theme.MetaText.Render("  "+spinnerView+" running locally"+elapsed), -1
 	}
 	statusBadge := pick(it.ExitCode == 0, theme.BadgeOK.Render("exit 0"), theme.BadgeErr.Render(fmt.Sprintf("exit %d", it.ExitCode)))
-	triage := pick(it.ExitCode != 0 && strings.TrimSpace(it.TriageSummary) != "", "  "+theme.BadgeWarn.Render(clipText(strings.TrimSpace(it.TriageSummary), max(20, width/2))), "")
+	triage := pick(it.ExitCode != 0 && strings.TrimSpace(it.TriageSummary) != "", "  "+theme.BadgeNote.Render(clipText(strings.TrimSpace(it.TriageSummary), max(20, width/2))), "")
 	headerLine := head + "  " + statusBadge + theme.MetaText.Render(formatDurTag(it.DurationMs)) + triage
 	var outLines []string
 	if trimmed := strings.TrimRight(it.Text, "\n"); trimmed != "" {
