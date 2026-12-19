@@ -767,6 +767,10 @@ func (m Model) renderForgeGraph(rows []forgeGraphRow, width, height, _ int, meta
 	}
 	meta.graphStart = start
 	end := min(len(rows), start+height)
+	// A group title never ends the visible list on its own: its rows go to the counter.
+	if end < len(rows) && end-1 > start && rows[end-1].kind == fgHeader {
+		end--
+	}
 	now := m.now()
 	more := 0
 	for _, r := range rows[end:] {
@@ -776,7 +780,7 @@ func (m Model) renderForgeGraph(rows []forgeGraphRow, width, height, _ int, meta
 	}
 	tail := ""
 	if more > 0 {
-		tail = m.theme.MetaText.Render(fmt.Sprintf("%d more, %s ", more, displayKey(m.keys.First("forge_toggle_graph"))))
+		tail = m.theme.MetaText.Render(fmt.Sprintf("+%d more, %s shows all ", more, displayKey(m.keys.First("forge_toggle_graph"))))
 	}
 	for i := start; i < end; i++ {
 		r := rows[i]

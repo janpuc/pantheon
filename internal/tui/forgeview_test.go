@@ -436,7 +436,7 @@ func TestStackedForgeReservesCounterAndDescribesFoldState(t *testing.T) {
 	m := forgeModel(t, changes)
 	m.width, m.height, m.forgeSel = 80, 24, changes[0].ID
 	view := ansi.Strip(strings.Join(m.renderForgeGraph(m.forgeRows(), 80, 1, 1, &forgeViewMeta{}, 0), "\n"))
-	if !regexp.MustCompile(`→ {2,}2 more, Tab $`).MatchString(view) {
+	if !regexp.MustCompile(`→ {2,}\+2 more, Tab shows all $`).MatchString(view) {
 		t.Errorf("counter is not separated from the clipped title: %q", view)
 	}
 	m.forgeSel = "fold"
