@@ -88,25 +88,22 @@ After an automatic GitHub mirror push, Pantheon watches the pushed commit's chec
 
 Sometimes you need a quick answer (a CLI flag, an error code, a syntax reminder, or a second opinion) without polluting your active conversation context or bloating the Space transcript.
 
-Press `?` as the first character of an empty composer (or `Alt+/` in the TUI and PWA) to open a **side question**:
+Type `?` as the first character of an empty draft to open a **side question**:
 
 - A side question streams answers in a docked sheet and supports follow-up turns inside it.
-- A side question stays out of your main transcript unless you explicitly keep it. If you ask for a file change and work starts, its run cards still appear in the originating Stream.
-- Three endings keep context hygiene effortless:
-  - `Esc`: dismiss completely with zero trace left in Stream.
-  - `Alt+P` (Promote to Stream): append the exchange into the active Stream thread and close the sheet.
-  - `Alt+S` (Save to Brain): distill the answer into a durable Brain claim for the active Space or global scope.
+- It stays out of your main transcript unless you keep it. If you ask for a file change and work starts, its run cards still appear in the originating Stream.
+- `Esc` discards it with no trace. `Ctrl+S` moves the exchange into the chat.
 
 ---
 
-## Exact Undo (`Alt+Z`) and Retry (`Alt+R`) Semantics
+## Undo and Retry
 
-Pantheon separates reversible chat turns from durable worker executions so shortcuts never cause surprise side effects.
+Pantheon separates reversible chat turns from durable worker executions so nothing has surprise side effects. Say "undo that" or "try again", or bind `undo_turn` and `retry` in `[keys.composer]`.
 
 ### Chat Turns in Stream
 
-- **Undo (`Alt+Z`)**: calls `POST /api/v1/stream/undo` to delete the most recent user message and assistant reply pair from the active Stream scope (`global` or mounted Space). Both turns are removed atomically in reverse insertion order so follow-up messages never see the abandoned turn.
-- **Retry (`Alt+R`)**: runs the exact same undo operation and immediately resubmits the prior user prompt against the currently selected foreground model. Useful after switching models or refining a prompt.
+- **Undo**: calls `POST /api/v1/stream/undo` to delete the most recent user message and assistant reply pair from the active Stream scope (`global` or mounted Space). Both turns are removed atomically in reverse insertion order so follow-up messages never see the abandoned turn.
+- **Retry**: runs the exact same undo operation and immediately resubmits the prior user prompt against the currently selected foreground model. Useful after switching models or refining a prompt.
 
 ### Background Worker Pods
 

@@ -87,7 +87,7 @@ flowchart TB
 
 ## Install the CLI and TUI
 
-The single static `pantheon` binary includes an interactive Stream workspace with work cards, remappable `[keybindings]`, a shortcuts list (`/keys`), a Picker (`Ctrl+P`), OSC 7501 status, and OSC 8 artifact links:
+The single static `pantheon` binary includes an interactive Stream workspace with work cards, one configurable key map (`[keys]`), a picker (`Ctrl+P`), OSC 7501 status, and OSC 8 artifact links:
 
 ### With `mise`
 
@@ -129,37 +129,23 @@ pantheon init
 pantheon doctor
 
 # Generate shell completions (bash, zsh, or fish)
-pantheon config completion fish > ~/.config/fish/completions/pantheon.fish
+pantheon completion fish > ~/.config/fish/completions/pantheon.fish
 ```
 
-User settings, named server profiles (`--profile <name>` or `PANTHEON_PROFILE`), and remappable TUI shortcuts live at `~/.config/pantheon/config.toml` (respecting `$XDG_CONFIG_HOME`). Remap live inside the TUI with `/bind <action> <key>` or from the CLI with `pantheon config set keybindings.<action> <key>`:
+Settings live in `~/.config/pantheon/config.toml` (respecting `$XDG_CONFIG_HOME`). Pantheon only reads that file, so it can live in your dotfiles. The token lives next to it in `token` with mode `0600`. `pantheon keys --toml` prints the default key map to copy from:
 
 ```toml
 server_url = "https://pantheon.example.com"
-token = "your-operator-token"
-theme = "dark"
-default_profile = "home"
-
-[profiles.home]
-server_url = "https://pantheon.example.com"
-token = "your-operator-token"
 theme = "dark"
 
-[local]
-auto_allow_commands = ["git status", "git diff", "git log", "ls", "rg", "find", "cat", "head", "tail", "wc", "pwd", "which"]
+[ui]
+boot_splash = true
+images = true
+ghost_text = true
+haptics = true
 
-[keybindings]
-palette = "ctrl+p"
-models = "ctrl+l"
-usage = "alt+u,ctrl+g"
-help = "ctrl+/"
-fork_mode = "alt+/"
-toggle_tools = "ctrl+o"
-scroll_top = "ctrl+home"
-scroll_bottom = "ctrl+end"
-undo = "alt+z"
-retry = "alt+r"
-copy_reply = "alt+y"
+[keys]
+in = ["ctrl+p"]
 ```
 
 ## Quickstart with Helm
@@ -209,8 +195,9 @@ pantheon push [--project p] <f>   # Upload a local file
 pantheon pull <id> [dest]         # Download an artifact
 pantheon api [resource action]    # Call any API operation dynamically from OpenAPI 3.1
 pantheon worker --name hermes --builds-dir ~/Builds --once  # Run one queued remote worker job
-pantheon init                     # Interactive XDG config.toml setup
-pantheon config <show|set|reset-keybindings|profile|completion>
+pantheon init                     # Create config.toml and the token file
+pantheon config show|edit         # Inspect or edit local configuration
+pantheon keys [--check|--toml]    # Show or check the key map
 pantheon doctor                   # Verify server, auth, quotas, and push
 ```
 

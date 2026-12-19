@@ -316,6 +316,17 @@ func (r *StatusReporter) Notify(id, title, body string, actions []NotifyAction) 
 	}
 }
 
+func (r *StatusReporter) UploadKittyImage(seq string) {
+	if r == nil || seq == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.w != nil {
+		_, _ = io.WriteString(r.w, seq)
+	}
+}
+
 // ClearKittyImages emits KittyClearAllSeq to clear any placed inline graphics cleanly.
 func (r *StatusReporter) ClearKittyImages() {
 	if r == nil {
@@ -323,7 +334,7 @@ func (r *StatusReporter) ClearKittyImages() {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.enabled && r.w != nil {
+	if r.w != nil {
 		_, _ = io.WriteString(r.w, KittyClearAllSeq)
 	}
 }
@@ -335,7 +346,7 @@ func (r *StatusReporter) DeleteKittyImage(id uint32) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.enabled && r.w != nil {
+	if r.w != nil {
 		_, _ = io.WriteString(r.w, KittyDeleteImageSeq(id))
 	}
 }

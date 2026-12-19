@@ -15,7 +15,6 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/janpuc/pantheon/internal/engine"
 )
 
@@ -305,26 +304,13 @@ func TestSidePeekOverlayPromoteSaveAndDismiss(t *testing.T) {
 		t.Fatalf("expected Esc to dismiss Side-Peek cleanly with 0 Stream items, open=%v items=%d", m.peek.Open, len(m.items))
 	}
 
-	// 3. Alt+/ opens the Side-Peek, a completed answer plus Alt+P promotes to Stream.
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}, Alt: true})
-	m = updated.(Model)
-	if !m.peek.Open {
-		t.Fatalf("expected Alt+/ to open the Side-Peek")
-	}
-	m.peek.Turns = []PeekTurn{{Question: "Check ingress port", Answer: "Restate ingress runs on 8080.", Model: "sub/agy/gemini-4-neon", WorkRole: "chat"}}
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}, Alt: true})
-	m = updated.(Model)
-	if m.peek.Open || len(m.items) != 2 || !strings.Contains(m.notice, "Promoted to Stream") {
-		t.Fatalf("expected Alt+P to promote the turn to Stream and close the peek, open=%v items=%d notice=%q", m.peek.Open, len(m.items), m.notice)
-	}
-
-	// 4. Alt+S saves to the Brain and closes the peek without adding to Stream.
+	// Ctrl+S keeps a completed side answer in the Stream.
 	m.peek.Open = true
-	m.peek.Turns = []PeekTurn{{Question: "Cache PVC", Answer: "Worker cache uses miroir-fast-local 5Gi."}}
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}, Alt: true})
+	m.peek.Turns = []PeekTurn{{Question: "Check the entrance", Answer: "It is ready.", Model: "fixture", WorkRole: "chat"}}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
 	m = updated.(Model)
-	if m.peek.Open || len(m.items) != 2 || !strings.Contains(m.notice, "Saved to notes") {
-		t.Fatalf("expected Alt+S to save to notes and close the peek, open=%v items=%d notice=%q", m.peek.Open, len(m.items), m.notice)
+	if m.peek.Open || len(m.items) != 2 || m.items[1].Text != "It is ready." {
+		t.Fatalf("expected Ctrl+S to keep the answer, open=%v items=%+v", m.peek.Open, m.items)
 	}
 }
 
@@ -494,60 +480,18 @@ func TestStreamMicroCraftHeaderQuietMetaSlashNavAndOSC52(t *testing.T) {
 		t.Fatalf("expected Tab to complete highlighted slash command %q, got %q", matches[1].Cmd+" ", m.composer.Value())
 	}
 
-	// 3. Remote-native OSC 52 clipboard copy via Alt+Y and /copy.
+	// 3. Remote-native OSC 52 clipboard copy via Ctrl+T.
+	m.setComposerValue("")
 	var oscBuf bytes.Buffer
 	m.statusReporter = NewStatusReporter(&oscBuf, true)
 	m.items = []ChatItem{
 		{Role: "user", Text: "Give me the command"},
 		{Role: "assistant", Text: "kubectl -n pantheon get pods"},
 	}
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}, Alt: true})
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
 	m = updated.(Model)
 	wantOSC := "\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte("kubectl -n pantheon get pods")) + "\x1b\\"
 	if oscBuf.String() != wantOSC || m.notice != "Copied the reply" {
 		t.Fatalf("expected OSC 52 sequence %q and notice='Copied the reply', got seq=%q notice=%q", wantOSC, oscBuf.String(), m.notice)
-	}
-}
-
-// TestStreamUndoAndRetryShortcutsAndSlashCommands checks the undo and the retry of a turn.
-func TestStreamUndoAndRetryShortcutsAndSlashCommands(t *testing.T) {
-	m := NewModel(nil, "")
-	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
-	m = updated.(Model)
-	m.items = []ChatItem{
-		{Role: "user", Text: "Explain the Flux sync status"},
-		{Role: "assistant", Text: "All kustomizations are ready."},
-	}
-	m.refreshViewportContent()
-
-	// Alt+Z undoes the last turn and restores the prompt into the composer.
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'z'}, Alt: true})
-	m = updated.(Model)
-	if len(m.items) != 0 {
-		t.Fatalf("expected Alt+Z to remove the last turn, got %d items", len(m.items))
-	}
-	if m.composer.Value() != "Explain the Flux sync status" {
-		t.Fatalf("expected Alt+Z to restore the prompt into the composer, got %q", m.composer.Value())
-	}
-
-	// Alt+R retries the last turn.
-	m.items = []ChatItem{
-		{Role: "user", Text: "Check pods in ai"},
-		{Role: "assistant", Text: "3 pods running."},
-	}
-	m.composer.Reset()
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}, Alt: true})
-	m = updated.(Model)
-	if m.notice != "Retrying the last turn" || len(m.items) != 1 || m.items[0].Text != "Check pods in ai" {
-		t.Fatalf("expected Alt+R to retry the last turn, notice=%q items=%+v", m.notice, m.items)
-	}
-
-	// The Shortcuts overlay shows the remapped undo and retry bindings.
-	_ = m.keys.Set("undo", "alt+u")
-	_ = m.keys.Set("retry", "alt+t")
-	m.shortcutsOpen = true
-	ov := ansi.Strip(shortcutsFrame(m))
-	if !strings.Contains(ov, "Alt+U") || !strings.Contains(ov, "Alt+T") {
-		t.Fatalf("expected the Shortcuts overlay to render the remapped undo and retry bindings, got:\n%s", ov)
 	}
 }

@@ -234,53 +234,6 @@ func TestStatefulSplitRuneSGRMouseLeakBlocker(t *testing.T) {
 	}
 }
 
-func TestTopBarFixedXTitleCaseTransparentAndShiftTab(t *testing.T) {
-	// 1. Zero .Background on KeyCap, AmberPill, and CyanPill in both dark and light themes.
-	for _, th := range []Theme{DefaultTheme(), LightTheme()} {
-		if _, isNoColor := th.KeyCap.GetBackground().(lipgloss.NoColor); !isNoColor {
-			t.Fatalf("KeyCap must have zero background (light=%v), got %#v", th.Light, th.KeyCap.GetBackground())
-		}
-		if _, isNoColor := th.AmberPill.GetBackground().(lipgloss.NoColor); !isNoColor {
-			t.Fatalf("AmberPill must have zero background (light=%v), got %#v", th.Light, th.AmberPill.GetBackground())
-		}
-		if _, isNoColor := th.CyanPill.GetBackground().(lipgloss.NoColor); !isNoColor {
-			t.Fatalf("CyanPill must have zero background (light=%v), got %#v", th.Light, th.CyanPill.GetBackground())
-		}
-	}
-
-	m := NewModel(nil, "")
-	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
-	m = updated.(Model)
-
-	// 2. Consistent Title Case in the header without ⇧Tab clutter.
-	header, zonesStream := m.headerLayout(120)
-	plainTop := ansi.Strip(header)
-	for _, want := range []string{"Φ", "Stream"} {
-		if !strings.Contains(plainTop, want) {
-			t.Fatalf("the header is missing the element %q, got %q", want, plainTop)
-		}
-	}
-	if strings.Contains(plainTop, "⇧Tab") || strings.Contains(plainTop, "Forge") {
-		t.Fatalf("the header must omit ⇧Tab and the Forge, got %q", plainTop)
-	}
-
-	// 3. The title keeps its X coordinate when the change history opens over the Stream.
-	xOf := func(zones []HitZone, id string) int {
-		for _, z := range zones {
-			if z.ID == id {
-				return z.X1
-			}
-		}
-		return -1
-	}
-	streamX := xOf(zonesStream, "tab:stream")
-	_ = streamX
-
-	// 4. Shift+Tab no longer switches surfaces, the Stream is the only one.
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
-	m = updated.(Model)
-}
-
 func TestCompositeOverlayQuarterScreenAndScrollableModals(t *testing.T) {
 	m := NewModel(nil, "")
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 60, Height: 18})
@@ -306,7 +259,7 @@ func TestCompositeOverlayQuarterScreenAndScrollableModals(t *testing.T) {
 		t.Fatalf("expected composited overlay height 18 at 60x18, got %d", len(lines))
 	}
 	plain := ansi.Strip(v)
-	if !strings.Contains(plain, "Φ") || !strings.Contains(plain, "Keys") || !strings.Contains(plain, "Settings") {
+	if !strings.Contains(plain, "Φ") || !strings.Contains(plain, "Keys") || strings.Contains(plain, "Settings") {
 		t.Fatalf("expected the Shortcuts modal composited over the visible base view, got:\n%s", plain)
 	}
 	if !strings.Contains(plain, "↓") || !strings.Contains(plain, "more") {
@@ -314,16 +267,16 @@ func TestCompositeOverlayQuarterScreenAndScrollableModals(t *testing.T) {
 	}
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
 	m = updated.(Model)
-	if m.keysCursor != 1 {
-		t.Fatalf("expected the Down key to move the Shortcuts cursor, got cursor=%d", m.keysCursor)
+	if m.shortcutsScroll != 1 {
+		t.Fatalf("expected the Down key to move the Shortcuts cursor, got cursor=%d", m.shortcutsScroll)
 	}
 	m.shortcutsOpen = false
 
 	// 2. Quotas overlay at 60x18 has no square brackets on plans and scrolls via mouse wheel.
 	m.usageOpen = true
 	uv := ansi.Strip(m.View())
-	if !strings.Contains(uv, "Quotas") || !strings.Contains(uv, "Routing") || !strings.Contains(uv, "Scoreboard") {
-		t.Fatalf("expected the cockpit tabs, got:\n%s", uv)
+	if !strings.Contains(uv, "Quotas") || strings.Contains(uv, "Routing") || strings.Contains(uv, "Scoreboard") {
+		t.Fatalf("expected the Quotas sheet without tabs, got:\n%s", uv)
 	}
 	if strings.Contains(uv, "[plus]") || strings.Contains(uv, "[max]") {
 		t.Fatalf("expected the cockpit without square brackets, got:\n%s", uv)
@@ -488,20 +441,20 @@ func TestInlineAttachmentAtomicCursorPendingSubmitAndUserBandPills(t *testing.T)
 	m.composer.SetCursor(len([]rune("Check [#1 screen.png]")))
 
 	// 1. Atomic Left arrow jumps cleanly over the entire [#1 screen.png] token to col 6.
-	updated, _ = m.handleStreamKey(tea.KeyMsg{Type: tea.KeyLeft})
+	updated, _ = m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyLeft})
 	m = updated.(Model)
 	if got := m.composer.LineInfo().CharOffset; got != 6 {
 		t.Fatalf("expected atomic Left jump across [#1 screen.png] to col 6, got %d", got)
 	}
 	// Atomic Right arrow jumps cleanly over the entire token back to col 21.
-	updated, _ = m.handleStreamKey(tea.KeyMsg{Type: tea.KeyRight})
+	updated, _ = m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyRight})
 	m = updated.(Model)
 	if got := m.composer.LineInfo().CharOffset; got != 21 {
 		t.Fatalf("expected atomic Right jump across [#1 screen.png] to col 21, got %d", got)
 	}
 
 	// 2. Pressing Enter while uploading sets pendingSubmit and updates the Oculus hairline notch.
-	updated, _ = m.handleStreamKey(tea.KeyMsg{Type: tea.KeyEnter})
+	updated, _ = m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyEnter})
 	m = updated.(Model)
 	if !m.pendingSubmit {
 		t.Fatalf("expected Enter while uploading to arm pendingSubmit")

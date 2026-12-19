@@ -58,20 +58,7 @@ func (m Model) now() time.Time {
 
 func (m *Model) startBootSplash() { m.bootSplashActive, m.bootSplashStart = true, m.now() }
 
-func (m *Model) scheduleSanctuaryIdleCheck() tea.Cmd {
-	idleSec := m.uiCfg.EffectiveSanctuaryIdleSeconds()
-	if idleSec <= 0 {
-		return nil
-	}
-	m.idleCheckGen++
-	gen, wait := m.idleCheckGen, time.Duration(idleSec)*time.Second
-	if !m.lastInputAt.IsZero() {
-		if elapsed := m.now().Sub(m.lastInputAt); elapsed > 0 && elapsed < wait {
-			wait -= elapsed
-		}
-	}
-	return tea.Tick(max(time.Second, wait), func(time.Time) tea.Msg { return sanctuaryIdleCheckMsg{gen: gen} })
-}
+const bootSplashDuration = 1150 * time.Millisecond
 
 func (m Model) clearStreamCanvas() (tea.Model, tea.Cmd) {
 	m.closeAllOverlays()

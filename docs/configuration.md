@@ -1,6 +1,6 @@
 # Configuration Schema
 
-Pantheon separates server configuration (declarative YAML rendered from Helm values plus 12-factor secret environment overrides) from client configuration (standard XDG `config.toml` with named profiles and remappable keybindings). Zero personal model IDs, endpoints, or namespaces are hardcoded in the binary.
+Pantheon separates server configuration (declarative YAML rendered from Helm values plus 12-factor secret environment overrides) from client configuration (an XDG `config.toml` the app only reads, a token file and one key map). Zero personal model IDs, endpoints, or namespaces are hardcoded in the binary.
 
 ## Configuration Precedence
 
@@ -10,7 +10,7 @@ When resolving model routing and runtime settings, `pantheond` applies the follo
 
 | Priority | Source | Use Case |
 | --- | --- | --- |
-| 1 (highest) | Runtime database overrides (via PWA Policy drawer or `POST /api/v1/policy`) | Temporary live adjustments or per-project overrides without redeploying |
+| 1 (highest) | Runtime database overrides (`POST /api/v1/policy`) | Temporary live adjustments or per-project overrides without redeploying |
 | 2 | Explicit environment variables (`PANTHEON_*`) | Kubernetes Secret injection, 12-factor overrides, local dev |
 | 3 | Declarative YAML file (`/etc/pantheon/config.yaml` via `PANTHEON_CONFIG`) | GitOps-managed Helm ConfigMap (`roles`, `brain`, `gateway`) |
 | 4 (lowest) | Dynamic discovery defaults | First discovered gateway or subscription model when unset |
@@ -19,10 +19,9 @@ When resolving model routing and runtime settings, `pantheond` applies the follo
 
 | Priority | Source | Example |
 | --- | --- | --- |
-| 1 (highest) | CLI flags | `--url`, `--token`, `--profile`, `--config` |
-| 2 | Environment variables | `PANTHEON_URL`, `PANTHEON_TOKEN`, `PANTHEON_PROFILE`, `PANTHEON_CONFIG` |
-| 3 | XDG config file | `$XDG_CONFIG_HOME/pantheon/config.toml` (default `~/.config/pantheon/config.toml`) |
-| 4 (lowest) | Built-in defaults | `http://127.0.0.1:8080`, default keybindings |
+| 1 (highest) | Environment variables | `PANTHEON_URL`, `PANTHEON_TOKEN`, `PANTHEON_THEME` |
+| 2 | Files in `$XDG_CONFIG_HOME/pantheon/` (default `~/.config/pantheon/`) | `config.toml` and `token` |
+| 3 (lowest) | Built-in defaults | `http://127.0.0.1:8080` and the default key map |
 
 ---
 
@@ -257,118 +256,100 @@ In agent mode on an existing Space, the automatic Go sensors are scoped to the c
 
 ## Client Configuration (`~/.config/pantheon/config.toml`)
 
-The `pantheon` CLI reads `$XDG_CONFIG_HOME/pantheon/config.toml` (falling back to `~/.config/pantheon/config.toml`). Whenever `pantheon init` or `pantheon config set` writes the file, it enforces `0700` on the directory and `0600` on the file.
+The file is yours. Pantheon reads it at start and never writes it, so it can live in a dotfiles repository. `pantheon init` creates a minimal one once. An unknown key is an error that names the key and its line, so a typo never passes silently.
 
 ```toml
-active_profile = "prod"
-
-[profiles.prod]
-url = "https://pantheon.example.com"
-# Either store a token directly or fetch it dynamically at startup:
-token_cmd = "op read op://Infra/Pantheon/token"
-default_project = "payments-api"
-
-[profiles.local]
-url = "http://127.0.0.1:8080"
-token = "dev-local-token"
+server_url = "https://pantheon.example.com"
+theme = "dark"          # dark or light
 
 [ui]
-theme = "dark"            # dark | light
-autocomplete = true       # Legacy alias synced with [intelligence].autocomplete
+boot_splash = true      # the basilica while the TUI starts
+images = true           # previews drawn in the terminal when it supports Kitty graphics
+ghost_text = true       # grey completion while you type, Right accepts it
+haptics = true          # trackpad taps on macOS
 
-[intelligence]
-provider = "auto"         # auto | apple | remote | off
-autocomplete = true       # Streaming ghost-text inline suggestions
-next_step_chip = true     # Empty-composer 2-5 word follow-up chip
-command_risk = true       # Risk badge and gloss for ! commands and local.exec approvals
-command_triage = true     # 1-line root cause on failed ! command headers
-semantic_tab_title = true # Live 2-5 word OSC 0 terminal tab titles
-screenshot_ocr = true     # Pre-upload Vision/tesseract OCR and secret guard
-
-[haptics]
-enabled = true
-
-# Per-event physical pattern: "off" | "light" (.alignment) | "medium" (.levelChange) | "strong" (.generic)
-hover = "light"
-click = "medium"
-scroll_wheel = "off"
-scroll_boundary = "light"
-scroll_edge = "strong"
-tab_accept = "off"
-mode_switch = "off"
-alert = "medium"
-
-# Cadence and cooldown tuning
-scroll_every_steps = 6
-hover_cooldown_ms = 80
-scroll_cooldown_ms = 90
-edge_cooldown_ms = 160
-
-# Visual presence settings (boot splash, idle screen, Kitty inline images)
-[ui]
-boot_splash = false
-boot_splash_ms = 1150
-sanctuary_idle_seconds = 300 # 0 disables automatic idle Sanctuary
-inline_images = true         # Render Kitty Graphics inline thumbnails on Ghostty/Kitty/WezTerm
-
-[keybindings]
-palette = "ctrl+p"
-models = "ctrl+l"
-usage = "alt+u,ctrl+g"
-help = "f1,ctrl+/"
-fork_mode = "alt+/"
-toggle_tools = "ctrl+o"
-scroll_top = "ctrl+home"
-scroll_bottom = "ctrl+end"
-undo = "alt+z"
-retry = "alt+r"
-copy_reply = "alt+y"
+[local]                 # optional
+shell = "/opt/homebrew/bin/fish"
+hard_deny = ["terraform destroy"]
 ```
 
-### Managing Profiles and Keybindings
+The bearer token lives in its own file, `~/.config/pantheon/token`, with mode `0600`. `PANTHEON_TOKEN` wins over it.
+
+### Keys
+
+Every key goes through one map. Sections are contexts: `[keys]` works everywhere, the others only while that thing is open. An action takes a list of chords, and `[]` unbinds it. Esc always closes one layer and Ctrl+C always stops the current turn. Letters type whenever the composer is visible, so single letter keys only exist in contexts without a composer.
+
+Two actions on one chord in one context, an unknown action and a chord the terminal cannot send (such as `ctrl+i`, which is Tab) are reported by name. `pantheon keys` prints the effective map, `pantheon keys --check` exits non zero on any problem and `pantheon keys --toml` prints the defaults below. Copy a line into your file to change it.
+
+```toml
+[keys]
+in = ["ctrl+p"]
+next = ["tab"]
+prev = ["shift+tab"]
+details = ["ctrl+o"]
+scroll_up = ["pgup","shift+up"]
+scroll_down = ["pgdown","shift+down"]
+latest = ["ctrl+end"]
+quit = ["ctrl+d"]
+out = []
+model = []
+quotas = []
+keys = []
+# esc always Close one layer
+# ctrl+c always Stop the current turn
+
+[keys.composer]
+send = ["enter"]
+newline = ["ctrl+j","shift+enter"]
+send_now = ["ctrl+s"]
+history_prev = ["up"]
+history_next = ["down"]
+accept = ["right"]
+copy_reply = ["ctrl+t"]
+retry = []
+undo_turn = []
+
+[keys.select]
+open = ["enter"]
+older = ["up"]
+newer = ["down"]
+
+[keys.question]
+choose = ["enter"]
+up = ["up"]
+down = ["down"]
+write = ["t"]
+retry = ["r"]
+
+[keys.agent]
+open = ["enter"]
+open_url = ["o"]
+undo = ["u"]
+land = ["l"]
+line_up = ["up","k"]
+line_down = ["down","j"]
+page_down = ["pgdown","space"]
+top = ["g"]
+follow = ["G"]
+
+[keys.list]
+up = ["up"]
+down = ["down"]
+choose = ["enter"]
+complete = ["tab"]
+
+[keys.side]
+keep = ["ctrl+s"]
+```
+
+### Commands
 
 ```bash
-# Inspect effective resolved configuration (tokens are always masked)
-pantheon config show
-
-# Switch active profile or target one for a single command
-pantheon config use local
-pantheon --profile prod doctor
-
-# Remap a shortcut (updates config.toml and live UI hints immediately)
-pantheon config set keybindings.help "ctrl+h"
-
-# Override local intelligence provider or individual features
-pantheon config set intelligence.provider apple
-pantheon config set intelligence.command_risk true
-
-# Tune individual Force Touch haptic patterns or cadence
-pantheon config set haptics.scroll_wheel off
-pantheon config set haptics.scroll_edge strong
-pantheon config set haptics.scroll_every_steps 2
+pantheon config show     # effective values and where each came from, the token masked
+pantheon config edit     # open config.toml in $EDITOR
+pantheon keys            # the effective key map
+pantheon doctor          # server, auth, terminal and key map checks
 ```
-
-### Local Intelligence Provider Selection (`[intelligence]`)
-
-Pantheon runs client-side micro-tasks (ghost autocomplete, next-step chips, shell risk glosses, failed command triage, semantic tab titles, and pre-upload screenshot OCR with secret guard) through one configurable provider:
-
-- `auto` (default): uses Apple Neural Engine (`FoundationModels.framework`) and `Vision.framework` in-process on Apple Silicon macOS 26+ when Apple Intelligence is enabled, and falls back transparently to your server `roles.microTask` model on Linux, Intel Macs, or macOS without Apple Intelligence.
-- `apple`: prefers Apple Neural Engine in-process, falling back to `remote` with a clear status note in `pantheon doctor` if unavailable.
-- `remote`: routes all micro-tasks strictly to your server `roles.microTask` model over `/api/v1/stream/suggest` and `/api/v1/micro/*`.
-- `off`: disables model-backed micro-tasks while retaining 0ms deterministic risk classification and secret scanning.
-
-Set `PANTHEON_INTELLIGENCE_PROVIDER=auto|apple|remote|off` to override `config.toml` per shell session, or inspect and toggle live inside the TUI with `/intelligence`.
-
-### Force Touch Haptics (`[haptics]`)
-
-On Apple Silicon macOS (`darwin/arm64`), the `pantheon` TUI links `AppKit` in-process and fires native Force Touch trackpad feedback via `NSHapticFeedbackManager` with zero external daemons and zero overhead on Linux or Windows. Every trigger loads calibrated defaults automatically when omitted from `~/.config/pantheon/config.toml` and can be customized step by step:
-
-- Physical patterns: `"off"` (disabled), `"light"` (`.alignment`), `"medium"` (`.levelChange`), and `"strong"` (`.generic`). Legacy boolean values (`true` and `false`) are also accepted cleanly.
-- Per-event triggers: `hover`, `click`, `scroll_wheel`, `scroll_boundary`, `scroll_edge`, `tab_accept`, `mode_switch`, and `alert`.
-- Cadence and cooldowns: `scroll_every_steps` (default `6`), `hover_cooldown_ms` (default `80`), `scroll_cooldown_ms` (default `90`), and `edge_cooldown_ms` (default `160`).
-- Override globally per shell session with `PANTHEON_HAPTICS=false` (or `true`), inspect effective values with `pantheon config show`, or tune live inside the TUI using `/haptics`.
-
----
 
 ## Complete Environment Variable Reference
 
@@ -521,9 +502,8 @@ extraVolumeMounts: []
 
 | Variable | Description |
 | --- | --- |
-| `PANTHEON_URL` | Override server URL |
-| `PANTHEON_TOKEN` | Override bearer token |
-| `PANTHEON_PROFILE` | Select named profile from `config.toml` |
-| `PANTHEON_CONFIG` | Override path to `config.toml` |
-| `PANTHEON_THEME` | Override TUI theme (`dark` or `light`) |
+| `PANTHEON_URL` | Override the server URL |
+| `PANTHEON_TOKEN` | Override the bearer token |
+| `PANTHEON_THEME` | Override the TUI theme (`dark` or `light`) |
+| `PANTHEON_INTELLIGENCE_PROVIDER` | Local intelligence provider: `auto`, `apple`, `remote` or `off` |
 | `PANTHEON_PROGRAM_STATUS` | Force OSC 7501 status reporting (`1` on, `0` off, default auto) |

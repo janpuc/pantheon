@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/janpuc/pantheon/internal/codemode"
-	"github.com/janpuc/pantheon/internal/config"
 )
 
 func localModel(t *testing.T) (Model, string) {
@@ -81,7 +80,7 @@ func TestBangTurnsLocalOnAndSSHNever(t *testing.T) {
 // The model turns access on and off through the bridge, and the pane follows.
 func TestModelCallsLocalOnAndOffAndPaneFollows(t *testing.T) {
 	m, _ := localModel(t)
-	br := NewLocalBridgeClient("http://127.0.0.1:1", "", m.herePath, config.DefaultLocalAutoAllowCommands())
+	br := NewLocalBridgeClient("http://127.0.0.1:1", "", m.herePath)
 	br.SetEnabled(false)
 	m.bridge = br
 	res := br.HandleCall(context.Background(), codemode.LocalToolRequest{CallID: "1", Method: "readFile", Args: map[string]any{"path": "main_test.go"}})
@@ -115,7 +114,7 @@ func TestRevertJournalLivesOnDiskAndSurvivesARestart(t *testing.T) {
 	if err := os.WriteFile(target, []byte("before\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	br := NewLocalBridgeClient("http://127.0.0.1:1", "", root, config.DefaultLocalAutoAllowCommands())
+	br := NewLocalBridgeClient("http://127.0.0.1:1", "", root)
 	if res := br.HandleCall(context.Background(), codemode.LocalToolRequest{CallID: "r", Method: "readFile", Args: map[string]any{"path": "notes.txt"}}); !res.OK {
 		t.Fatalf("read: %+v", res)
 	}
@@ -125,7 +124,7 @@ func TestRevertJournalLivesOnDiskAndSurvivesARestart(t *testing.T) {
 	if names := journalNames(journalDir()); len(names) == 0 {
 		t.Fatal("expected a journal file on disk")
 	}
-	again := NewLocalBridgeClient("http://127.0.0.1:1", "", root, config.DefaultLocalAutoAllowCommands())
+	again := NewLocalBridgeClient("http://127.0.0.1:1", "", root)
 	again.loadJournal()
 	res := again.HandleCall(context.Background(), codemode.LocalToolRequest{CallID: "u", Method: "revert", Args: map[string]any{"path": "notes.txt"}})
 	if !res.OK {
@@ -144,7 +143,7 @@ func TestRevertJournalLivesOnDiskAndSurvivesARestart(t *testing.T) {
 // A binary file from the Space reaches the folder through base64.
 func TestWriteFileBase64PutsBinaryHere(t *testing.T) {
 	root := t.TempDir()
-	br := NewLocalBridgeClient("http://127.0.0.1:1", "", root, config.DefaultLocalAutoAllowCommands())
+	br := NewLocalBridgeClient("http://127.0.0.1:1", "", root)
 	res := br.HandleCall(context.Background(), codemode.LocalToolRequest{CallID: "b", Method: "writeFile", Args: map[string]any{"path": "shot.png", "content": "iVBORw0K", "encoding": "base64"}})
 	if !res.OK {
 		t.Fatalf("write: %+v", res)

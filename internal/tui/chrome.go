@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/config"
 	"github.com/janpuc/pantheon/internal/usage"
 )
 
@@ -340,7 +341,7 @@ func (m Model) currentRail() railState {
 	switch {
 	case !m.autoScroll && m.viewport.TotalLineCount() > m.viewport.Height:
 		below := max(0, m.viewport.TotalLineCount()-m.viewport.YOffset-m.viewport.Height)
-		rs.right, rs.rightID = fmt.Sprintf("↓ %s  %s", pluralize(below, "line below", "lines below"), displayKey(m.keys.First("scroll_bottom"))), "stream:jump-bottom"
+		rs.right, rs.rightID = "↓ "+pluralize(below, "line below", "lines below"), "stream:jump-bottom"
 	case m.composerHiddenLines() > 0:
 		rs.right = "↑ " + pluralize(m.composerHiddenLines(), "line above", "lines above")
 	case m.lowPoolWarning() != "":
@@ -492,97 +493,18 @@ func shortPoolName(label string) string {
 	return label
 }
 
-type keyHint struct {
-	id, key, label string
-	primary, warn  bool
+// transientHint is the one hint the user cannot guess: how to keep a side answer. Everything
+// else is either labeled where it sits or works like every other terminal app.
+func (m Model) transientHint() string {
+	if m.anyOverlayOpen() || !m.peek.Open || !m.peek.HasCompletedTurn() {
+		return ""
+	}
+	if chord := m.keys.First(config.Side, "keep"); chord != "" {
+		return displayKey(chord) + " keep answer"
+	}
+	return ""
 }
 
-func (m Model) hintFor(action, label string) keyHint {
-	spec, _ := m.keys.Spec(action)
-	return keyHint{id: "hint:" + action, key: compactKeyCap(m.keys.First(action)), label: defaultIfEmpty(label, spec.Hint)}
-}
-
-// renderHints lays hints out left to right and drops from the front until they fit, so
-// the last hint (the way to all keys) always survives.
-func (m Model) renderHints(hints []keyHint, maxW, startX, y int) (string, int, []HitZone) {
-	type piece struct {
-		s  string
-		w  int
-		id string
-	}
-	build := func(h keyHint) piece {
-		keySt, lblSt := m.theme.KeyCap, m.theme.MetaText
-		if h.warn {
-			keySt, lblSt = m.theme.BadgeErr, m.theme.MetaText
-		}
-		plain := h.key + pick(h.label != "", " "+h.label, "")
-		if m.hoveredTarget == h.id {
-			return piece{m.theme.HoverBold.Render(plain), lipgloss.Width(plain), h.id}
-		}
-		if h.primary {
-			chip := " " + plain + " "
-			return piece{m.theme.PrimaryChip.Render(chip), lipgloss.Width(chip), h.id}
-		}
-		return piece{keySt.Render(h.key) + pick(h.label != "", " "+lblSt.Render(h.label), ""), lipgloss.Width(plain), h.id}
-	}
-	pieces := make([]piece, len(hints))
-	total := 0
-	for i, h := range hints {
-		pieces[i] = build(h)
-		total += pieces[i].w + pick(i > 0, 3, 0)
-	}
-	for len(pieces) > 1 && total > maxW {
-		total -= pieces[0].w + 3
-		pieces = pieces[1:]
-	}
-	if len(pieces) == 1 && total > maxW {
-		return "", 0, nil
-	}
-	var zones []HitZone
-	parts := make([]string, len(pieces))
-	x := startX
-	for i, p := range pieces {
-		parts[i] = p.s
-		zones = append(zones, HitZone{p.id, x, y, x + p.w, y + 1})
-		x += p.w + 3
-	}
-	return strings.Join(parts, "   "), total, zones
-}
-
-// streamHints are the few keys that act right now and are not shown anywhere else on
-// screen. The footer stays quiet otherwise: a focused card names its own keys.
-func (m Model) streamHints() []keyHint {
-	back := keyHint{id: "hint:block_back", key: "Esc", label: "back"}
-	switch {
-	case m.peek.Open:
-		return []keyHint{m.hintFor("peek_promote", ""), m.hintFor("peek_save", ""), m.hintFor("peek_discard", "")}
-	case m.focusedAgentID != "":
-		hints := []keyHint{back}
-		if len(m.agentHelpers()) > 0 {
-			hints = append([]keyHint{{id: "hint:watch_helper", key: "Enter", label: "watch helper"}}, hints...)
-		}
-		if n := m.agentNewSteps(); n > 0 {
-			hints = append([]keyHint{{id: "hint:follow", key: "End", label: fmt.Sprintf("follow, %s", pluralize(n, "new step", "new steps"))}}, hints...)
-		}
-		return hints
-	case m.emptyCanvasVisible(), m.anyOverlayOpen():
-		return nil
-	case m.transcriptFocus && m.focusedRunCard() != nil:
-		return []keyHint{back}
-	case m.transcriptFocus:
-		return []keyHint{m.hintFor("block_copy", ""), back}
-	case m.streaming:
-		return []keyHint{{id: "hint:send", key: "⏎", label: "queue"}, {id: "hint:interrupt", key: "^C", label: "stop"}}
-	case m.localCmdRunning:
-		return []keyHint{{id: "hint:interrupt", key: "^C", label: "stop"}}
-	case m.ghostSuffix != "":
-		return []keyHint{{id: "hint:complete_all", key: "→", label: "accept"}}
-	}
-	return nil
-}
-
-// statusIdentity is the left half of the Stream status row: the Mouth model, the pool it
-// draws on with what is left and when it resets, and the context share of the last turn.
 func (m Model) statusIdentity(maxW int) string {
 	if m.status == nil {
 		return m.theme.MetaText.Render(pick(m.client != nil && m.client.BaseURL != "", "connecting", "offline"))
@@ -680,41 +602,21 @@ func (m Model) noticeText() (string, lipgloss.Style) {
 // Mouth. The left half doubles as the notice slot for a few seconds.
 func (m Model) statusRowLayout(width, y int) (string, []HitZone) {
 	width = pick(width > 0, width, 80)
-	inner := max(10, width-2)
-	var hints []keyHint
+	hint := m.transientHint()
+	leftW := max(8, width-ansi.StringWidth(hint)-4)
 	var left string
-	var zones []HitZone
-	leftW := 0
-	hints = m.streamHints()
 	if notice, st := m.noticeText(); notice != "" {
-		txt := clipText(notice, max(8, inner*3/5))
-		left, leftW, zones = st.Render(txt), lipgloss.Width(txt), nil
-	} else {
-		maxHints := pick(width < 80, 2, len(hints))
-		hints = hints[max(0, len(hints)-maxHints):]
-		hw := 0
-		for i, h := range hints {
-			hw += lipgloss.Width(h.key) + pick(h.label != "", 1+lipgloss.Width(h.label), 0) + pick(i > 0, 3, 0)
-		}
-		if m.focusedAgentID == "" {
-			left = m.statusIdentity(max(10, inner-hw-3))
-			leftW = lipgloss.Width(left)
-		} else if m.localOn {
-			mark := "⇄ local read/write"
-			if dir := ShortenLocalPath(m.hereDir()); dir != "" {
-				mark += " " + dir
-			}
-			mark = clipText(mark, max(10, inner-hw-3))
-			left, leftW = m.theme.CyanPill.Render(mark), lipgloss.Width(mark)
-		}
+		left = st.Render(clipText(notice, leftW))
+	} else if m.focusedAgentID == "" {
+		left = m.statusIdentity(leftW)
+	} else if m.localOn {
+		left = m.theme.CyanPill.Render(clipText("⇄ local read/write "+ShortenLocalPath(m.hereDir()), leftW))
 	}
-	right, rightW, rightZones := m.renderHints(hints, max(0, inner-leftW-2), 0, y)
-	shift := 1 + inner - rightW
-	for i := range rightZones {
-		rightZones[i].X1 += shift
-		rightZones[i].X2 += shift
+	right := ""
+	if hint != "" {
+		right = m.theme.MetaText.Render(hint) + " "
 	}
-	return " " + left + strings.Repeat(" ", max(1, inner-leftW-rightW)) + right, append(zones, rightZones...)
+	return rowWithRight(" "+left, right, width), nil
 }
 
 func (m Model) renderStatusRow(width int) string {
@@ -730,14 +632,13 @@ func (m Model) queuedRows(width int) []string {
 		return nil
 	}
 	inner := max(20, width-2)
-	hint := displayKey(m.keys.First("queue_edit")) + " edit"
 	var rows []string
 	start := max(0, len(m.queued)-2)
 	for i, q := range m.queued[start:] {
 		label := pick(i == 0 && start == 0, "queued for after this turn", fmt.Sprintf("queued %d", start+i+1))
-		text := clipText(strings.Join(strings.Fields(q), " "), max(8, inner-len(label)-len(hint)-10))
+		text := clipText(strings.Join(strings.Fields(q), " "), max(8, inner-len(label)-10))
 		left := "   " + m.theme.MetaText.Render(label) + "  " + m.theme.TextStyle.Render("\""+text+"\"")
-		rows = append(rows, clampPaneLine(spreadLine(left, m.theme.MetaText.Render(pick(i == len(m.queued[start:])-1, hint, ""))+" ", width, 2), width))
+		rows = append(rows, clampPaneLine(left, width))
 	}
 	return rows
 }
@@ -772,7 +673,7 @@ func (m Model) trackCaret() {
 	}
 	w, h := m.dims()
 	l := m.layout()
-	if m.anyOverlayOpen() || m.bootSplashActive || m.sanctuaryActive || l.tooSmall {
+	if m.anyOverlayOpen() || m.bootSplashActive || m.focusedAgentID != "" || l.tooSmall {
 		m.caret.visible.Store(false)
 		return
 	}
@@ -783,6 +684,8 @@ func (m Model) trackCaret() {
 	switch {
 	case m.peek.Open:
 		col = base + lipgloss.Width(m.peek.Input)
+	case m.q.textMode:
+		col = 3 + lipgloss.Width(m.q.text)
 	default:
 		if !m.composer.Focused() {
 			m.caret.visible.Store(false)
@@ -796,9 +699,6 @@ func (m Model) trackCaret() {
 			visRows := min(m.composerMaxRows(), len(wrapped))
 			row -= max(0, visRows-1-(m.composer.Line()+li.RowOffset))
 			col = base + li.ColumnOffset
-		}
-		if m.composerMode == modeCommand && m.cmdRiskPreview != nil && strings.TrimSpace(m.composer.Value()) != "" {
-			row--
 		}
 	}
 	m.setTrackedCaret(row, col, w, h)

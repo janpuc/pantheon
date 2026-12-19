@@ -117,7 +117,7 @@ func (m Model) handleForgeActionDone(msg forgeActionDoneMsg) (tea.Model, tea.Cmd
 	if msg.err != nil {
 		return m, m.setNotice("Error: "+FormatUserErrorSummary(msg.err), 2*noticeTTL)
 	}
-	m.haptics.PreviewPattern("light")
+	m.haptics.triggerLocked(hapticLight)
 	id, label := msg.changeID, msg.changeID
 	if ch := m.forgeChangeByID(id); ch != nil {
 		label = ch.QualifiedDisplayID()
@@ -181,8 +181,8 @@ func (m Model) hasForgingChanges() bool {
 	return working > 0
 }
 
-// forgeSanctuaryState names the first running change and counts what waits, for the idle screen.
-func (m Model) forgeSanctuaryState() (workingTitle string, waiting int) {
+// emptyStreamWork names the first running change and counts what waits.
+func (m Model) emptyStreamWork() (workingTitle string, waiting int) {
 	for _, ch := range m.forgeChanges {
 		switch {
 		case ch.Status == brain.ForgeStatusForging && workingTitle == "":
@@ -278,11 +278,7 @@ func (m Model) openWork(ref string) (tea.Model, tea.Cmd) {
 		return m, m.setNotice("Nothing to open", noticeTTL)
 	}
 	if idx := m.runCardItemIdx(runID); idx >= 0 {
-		m.setTranscriptFocus(true)
-		m.blockIdx = idx
-		m.autoScroll = false
-		m.refreshViewportContent()
-		m.scrollBlockIntoView()
+		m.selectCard(idx)
 		return m, nil
 	}
 	return m.watchAgent(runID, spaceID)
@@ -305,8 +301,3 @@ func changeCardState(st brain.ForgeChangeStatus) string {
 	return "started"
 }
 
-// forgeCloneCommand is the git command that clones a Space over HTTPS.
-func forgeCloneCommand(baseURL, spaceID string) string {
-	base := defaultIfEmpty(strings.TrimRight(strings.TrimSpace(baseURL), "/"), "http://localhost:8080")
-	return "git clone " + base + "/git/" + defaultIfEmpty(sanitizeSpaceSlug(spaceID), "space") + ".git"
-}

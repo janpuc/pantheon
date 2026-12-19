@@ -63,11 +63,11 @@ helm upgrade --install pantheon oci://ghcr.io/janpuc/charts/pantheon \
 | `pantheon pull <artifact-id> [dest]` | Download an artifact or verified worker bundle to local disk |
 | `pantheon api <resource> <action> [args] [--flags]` | Call any server operation discovered live from OpenAPI 3.1 |
 | `pantheon mcp [--endpoint /mcp]` | Serve the workspace MCP bridge over stdio for external editors and agents |
-| `pantheon init` | Run the interactive first-run setup wizard (`~/.config/pantheon/config.toml`) |
-| `pantheon config [show\|set\|use\|path]` | View masked config, update settings or keybindings, or switch profiles |
+| `pantheon init` | Create `~/.config/pantheon/config.toml` and the token file once |
+| `pantheon config show\|edit` | Show effective values with their source, or open the file in `$EDITOR` |
+| `pantheon keys [--check\|--toml]` | Show the effective key map, check it, or print the defaults |
 | `pantheon doctor` | Run end-to-end diagnostics against config, server, quotas, push, intelligence, and terminal |
 | `pantheon completion <shell>` | Print a bash, zsh or fish completion script |
-| `pantheon profile <show\|use\|list>` | List and switch named server profiles |
 
 ### Shell Completions
 
@@ -130,190 +130,80 @@ pantheon api POST /api/v1/stream/suggest -f project_id="" -f prefix="Can we chec
 
 ## The Terminal Workspace
 
-Running `pantheon` (or `pantheon in <space>`) opens the full-screen terminal workspace. The theme is explicit, so the terminal is never asked for its background colour. The boot splash is off by default.
+Running `pantheon` (or `pantheon in <space>`) opens the full-screen terminal workspace. It works like a chat app you already know: you are always in one chat, you open things over it, and Esc closes them.
 
-### The Chrome
+### One model
 
-There are three pieces of chrome, and each is generated from the same tables the handlers use.
+- **Where you are** is the chat your message goes to: the Stream or one Space. It changes only when you ask, with `Ctrl+P`, `/in`, `/out` or in words such as "go to clock". Esc never changes it.
+- **What is open** sits over that chat: the picker, a question, a highlighted card, an agent. Esc closes exactly one. Enough Escs always end at the composer on the newest message.
+- **Letters type** whenever you can see the composer. Single letter keys exist only where the composer is gone, in an open question or an agent.
+- **Tab** goes to the next thing you can act on: open questions first, then work cards from the newest. It never stops on chat text. **Enter** opens or sends.
 
-- **Header row**: the brand glyph and the name of the mounted Space, or `Stream` when none is mounted. On the right it counts only the work that is off screen, `○ 1 working` and `◆ 2 waiting`. When all waiting work sits in one other Space it says `◆ 1 in garden`. A click on the name opens the Space picker. Zero counts are not drawn.
-- **Composer**: one rule above it carries the live activity, such as `Streaming`, `Running command` or `? side question`, with one timer while something runs.
-- **Footer**: one quiet line. It shows the chat model and the pool it draws on with what is left. It lists a key only when that key acts right now and is not already named elsewhere on screen. Each key hint shows once per screen.
+### What you see
 
-The empty Stream shows the Sovereign Basilica with one line of keys. A Space with history never shows it.
+- **Header**: the name of the Stream or the Space, and on the right only what is off screen, such as `○ 1 working` or `◆ 1 in garden`.
+- **Your turns** have a cyan bar. Replies are plain text. Work is a card. A question has an amber `◆`.
+- **Work cards** show what was asked with the change number and state, what happens now in plain words ("Editing index.html", "Running tests", "Checking the page") and, once landed, what it was checked with and the preview link. Raw tool output never shows on a card. When a Space goes live the Stream gets one `● clock is live` line with the address.
+- **A Space** shows its live address or stage in one line under the header, and a Blocked item when something truly waits for you.
+- **Questions** dock above the composer as one amber line and never scroll away. Tab opens the options in the composer's place, `1` to `9` pick, `t` writes your own answer and your draft is kept.
+- **Tool calls** fold into one meta row per turn. A failed call stays visible. `Ctrl+O` unfolds them.
+- **Footer**: the chat model and what is left in its pool. No key hints.
+- **Images**: a preview screenshot is drawn on the newest finished card with Kitty Unicode placeholders, so it scrolls and clears with the text. Older cards keep the caption and the link.
 
-### One Pane
-
-There are no screens to switch. `/in <space>` mounts a Space and `/out` goes back. `Enter` on a work card opens the read only view of its agent. `Esc` goes back one level and never quits.
-
-### Who is speaking
-
-No label names a speaker. Your turns have a cyan bar on every line. The reply is plain text. A note from Pantheon is muted with a `·`. Work is a card. A question has an amber `◆`.
-
-### Tool calls
-
-A finished turn folds its tool calls into one meta row, for example `6.2s  412 tok  3 tools, 1 failed ▸`. A failed call stays visible under a folded turn, one line with the tool, what it was given and how long it took, then one `↳` line with the reason. Up to three failed calls are drawn, and `+N more failed` counts the rest. `Ctrl+O` unfolds every call in the same one line plus one result line form.
-
-### Work cards
-
-Each piece of work is one card, placed where it was asked for and updated in place. It shows three things without being opened.
-
-- **What was asked**: the title, with the change number and its state on the right, such as `clock #1 · working 1:12` or `clock #1 · landed 11:05`.
-- **What happens now**: the current step in plain words with the model on the right. A quiet agent reads `no update for 48s`, never `stuck`.
-- **Whether anything is wrong**: a failed check stays visible as a `×` line, and a landed card shows what it was checked with, such as `5 files +505 · tests ✓ · page ✓ · 2m05s`, and the preview link.
-
-Landed, the preview works and live are three separate facts. `page ✓` means a real browser opened the advertised address and found the expected content.
-
-Focus the items with `Tab`. `Enter` on a card opens its agent. A landed card offers `u` to undo it, and a ready card offers `D` to land it.
+The empty Stream shows the Sovereign Basilica.
 
 ### Watching an agent
 
-`Enter` on a card or `/in <agent>` opens the transcript of that agent. It is read only and has no composer, because words in the Stream already reach the work. Tool calls are one line each, with evidence such as the link and the screenshot right under the line it belongs to. A helper agent is one `↳` line and `Enter` opens it. `Esc` goes back to the same place. Scrolling up pauses following and `End` resumes it.
+Tab to a card and press Enter, or say "show me the chime agent". The agent view is read only and has no composer. It leads with the outcome and the preview, then one line per tool call with its evidence under it. `o` opens the preview or live site, `u` undoes the change, `l` lands a ready one, `j` and `k` scroll, `G` follows the latest step. A helper agent is one `↳` line and Enter opens it. Esc returns to the chat at the same place.
 
 ---
 
 ## The Key Map
 
-One key table drives the handlers, the hint rows and the Shortcuts overlay, so help cannot drift from behaviour. The tables below are that table, split by surface. Rows marked as fixed cannot be remapped.
+Every key goes through one map, configured in the `[keys]` section of `~/.config/pantheon/config.toml` and printed by `pantheon keys`. See [configuration](configuration.md#keys) for the format and the full default map. The keys to remember are Enter, Esc, Tab, `Ctrl+P`, `Ctrl+C` and `Ctrl+O`.
 
-### Everywhere
+| Keys | What it does |
+| --- | --- |
+| `Enter` | Send, or open what is highlighted |
+| `Esc` | Close one layer. It never quits and never stops a turn |
+| `Tab`, `Shift+Tab` | Next or previous question or card |
+| `Ctrl+P` | Go into a Space, an agent or a question. `Ctrl+P` then `Enter` jumps to the last other Space |
+| `Ctrl+C` | Stop the current turn |
+| `Ctrl+O` | Fold or unfold tool details |
+| `Ctrl+S` | Stop the turn and send the draft now |
+| `Ctrl+J`, `Shift+Enter` | New line |
+| `Up`, `Down` | Previous and next prompt. `Up` on an empty draft first pulls back a queued message |
+| `Right` | Accept ghost text |
+| `PgUp`, `PgDn`, `Shift+Up`, `Shift+Down` | Scroll |
+| `Ctrl+End` | Jump to the latest message |
+| `Ctrl+D` | Quit with an empty draft |
 
-| Keys | Action | What it does |
-| --- | --- | --- |
-| `Ctrl+P` | `palette` | Open the Picker |
-| `Ctrl+L` | `models` | Pick the chat model |
-| `Alt+U` or `Ctrl+G` | `usage` | Show quotas |
-| `Ctrl+/` | `help` | Show these keyboard shortcuts |
-| `Alt+/` | `side_peek` | Ask a side question |
-| `Ctrl+O` | `toggle_tools` | Fold or unfold the blocks |
-| `Esc` | `close` | Go back one level |
-| `Ctrl+C` | `interrupt` | Stop the turn, then the app |
-| `Ctrl+D` | `quit` | Quit with an empty composer |
-
-### Stream, composer
-
-| Keys | Action | What it does |
-| --- | --- | --- |
-| `Enter` | `send` | Send the message or queue it |
-| `Alt+Enter` or `Ctrl+Enter` | `send_now` | Interrupt and send now |
-| `Shift+Enter` or `Ctrl+J` | `newline` | Insert a new line |
-| `Alt+Up` or `Ctrl+N` | `queue_edit` | Pull the queued message back |
-| `Up`, `Down` | `history` | Previous and next prompt |
-| `Right` | `complete` | Accept the suggestion |
-| `?` | `peek_char` | Side question on an empty draft |
-| `!` | `shell_char` | Local shell on an empty draft |
-| `Ctrl+A`, `Ctrl+E`, `Ctrl+K`, `Ctrl+U`, `Ctrl+W`, `Ctrl+Y` | `line_edit` | Readline editing |
-| `Alt+B`, `Alt+F`, `Alt+Left`, `Alt+Right`, `Ctrl+Left`, `Ctrl+Right` | `word_jump` | Jump by word |
-
-The composer is a text field, so readline wins every conflict inside it. `Ctrl+K` and `Ctrl+U` kill text, they never open an overlay.
-
-### Stream, transcript
-
-| Keys | Action | What it does |
-| --- | --- | --- |
-| `PgUp`, `PgDn` | `scroll_page` | Scroll the transcript |
-| `Ctrl+Home` | `scroll_top` | Jump to the start |
-| `Ctrl+End` | `scroll_bottom` | Jump to the latest output |
-| `Tab` or `Alt+K` | `focus_blocks` | Move to the items |
-| `Alt+Y` or `Ctrl+T` | `copy_reply` | Copy the latest reply |
-| `Alt+Z` or `Ctrl+X` | `undo` | Undo the last turn |
-| `Alt+R` or `Ctrl+R` | `retry` | Undo and resend the last turn |
-
-### Stream, transcript blocks
-
-| Keys | Action | What it does |
-| --- | --- | --- |
-| `j`, `k`, `Up`, `Down` | `block_move` | Move between blocks |
-| `y` | `block_copy` | Copy the focused block |
-| `Enter` | `block_fold` | Open the focused item |
-| `o` | `block_open` | Watch the agent of this work |
-| `u` | `block_undo` | Undo the delivered change |
-| `D` | `block_deliver` | Deliver the ready change |
-| `Esc`, `Tab`, `i` | `block_back` | Return to the composer |
-
-### Side question
-
-| Keys | Action | What it does |
-| --- | --- | --- |
-| `Alt+P` or `Ctrl+F` | `peek_promote` | Promote into Stream |
-| `Alt+S` or `Ctrl+S` | `peek_save` | Save to the Brain |
-| `Esc` | `peek_discard` | Discard the side question |
-
-### Overlays
-
-| Keys | Action | What it does |
-| --- | --- | --- |
-| `Esc` | `overlay_close` | Close the overlay |
-| `Up`, `Down`, `PgUp`, `PgDn` | `overlay_move` | Move or scroll |
-| `Tab` | `overlay_tab` | Next tab or scope |
-| `Enter` | `overlay_select` | Select the highlighted row |
-| `r` | `overlay_refresh` | Refresh the quotas |
-
-### Notes on the Keys
-
-- A key keeps one intent per surface. A capital guards the action that moves `main`: `D` lands a ready card.
-- There are no function keys.
-- Nothing asks for a confirmation. Landed work offers `u` on its card, and landing offers `u` to undo for 8 seconds.
-- `Esc` goes back one level and never quits or stops a turn. `Ctrl+C` interrupts.
-- `Enter` while a turn runs queues the message. `Alt+Enter` or `Ctrl+Enter` interrupts the turn and sends now.
-- On macOS the Option key sends Alt. The actions that list a second key work without holding Option: the quotas view (`Ctrl+G`), send now (`Ctrl+Enter`), the word jumps (`Ctrl+Left` and `Ctrl+Right`) and the items (`Tab`).
+Readline editing works in the composer and is not part of the map. There are no function keys and no Alt chords, so the defaults work with any keyboard layout.
 
 ---
 
 ## Slash Commands
 
-Six commands remain. Everything else is said in plain words and the chat acts on it, for example "undo that", "make it live", "steer the clock build to use a map" or "stop using my files".
+Six commands remain. Everything else is said in plain words, for example "undo that", "make it live", "go to clock" or "stop using my files".
 
 | Command | What it does |
 | --- | --- |
-| `/in [space or agent]` | Mount a Space or open an agent. With no argument it opens the Picker on Spaces. Coming in shows where you left off |
-| `/out` | Back to the global Stream, or out of an agent. Shows only inside a Space or an agent |
-| `/model [model]` | Change the chat model for this pane only. With no argument it opens the Picker on models |
-| `/quotas` | Show quotas. Also `/usage` |
-| `/keys` | Keyboard shortcuts and settings. Also `/help` |
-| `/quit` | Leave Pantheon. Also `/exit` |
+| `/in [space or agent]` | Go into a Space or open an agent. With no argument it opens the picker |
+| `/out` | Back to the Stream |
+| `/model [model]` | Change the chat model for this pane only. With no argument it lists the models |
+| `/quotas` | Show quotas |
+| `/keys` | Show the key map |
+| `/quit` | Leave Pantheon |
 
-The global Stream and each Space keep their own conversation. Two panes in one Space share it. `/in` carries the last exchange of the place you left into the next message of this pane only, so "continue with that" works.
-
----
-
-## Overlays
-
-### The Picker
-
-`Ctrl+P` opens the Picker. It lists Spaces recent first, then the chat models with their tier and pool, then actions. `Tab` cycles the scope between All, Spaces, Models and Actions. `Enter` selects.
-
-### Quotas
-
-`Alt+U` or `Ctrl+G` opens the quotas view. It has three tabs: **Quotas**, **Routing** and **Scoreboard**.
-
-- **Quotas** lists every pool with its windows, the share left in each window, the reset time in your local time zone, the roles that draw from the pool and the burn rate. `r` refreshes.
-- **Routing** lists the effective policy of every role and marks a live override, with the configured value next to it.
-- **Scoreboard** lists the measured performance of every model on your own workload.
-
-### Shortcuts and Settings
-
-`Ctrl+/` or `/keys` opens the Shortcuts overlay. It has two tabs, **Keys** and **Settings**.
-
-- **Keys** starts with the keys that act on the current screen, then the keys of that screen by surface. Type to filter, and a filter searches every key. `Ctrl+R` remaps the highlighted action, and `Backspace` restores the default.
-- **Settings** holds the toggles for ghost text suggestions, the next step chip, command risk checks, command triage, the terminal tab title, screenshot text recognition, the local intelligence provider, Force Touch haptics, inline images, the boot splash and the idle screen. Every change is written to `~/.config/pantheon/config.toml`.
+The Stream and each Space keep their own conversation. `/in` carries the last exchange of the place you left into your next message, so "continue with that" works.
 
 ### Side question
 
-A side question is a quick question that never pollutes the Stream. Open it with `Alt+/` or by typing `?` as the first character of an empty composer. It is scoped to the mounted Space.
+Type `?` as the first character of an empty draft to ask a quick question that never lands in the chat. `Ctrl+S` moves the answer into the chat. Esc discards it.
 
-- `Alt+P` promotes the exchange into the Stream.
-- `Alt+S` saves the answer to the Brain.
-- `Esc` discards it with no trace in the Stream.
+### Sending while a turn runs
 
----
-
-## Sending While a Turn Runs
-
-- `Enter` while chat is working queues the message. The queued text shows above the composer and is sent when the turn ends.
-- `Alt+Up` pulls the queued message back into the composer.
-- `Alt+Enter` or `Ctrl+Enter` interrupts the running turn and sends the text now.
-- `Ctrl+C` interrupts the turn. `Esc` goes back one level and does not stop it.
+`Enter` queues the draft and sends it when the turn ends. `Ctrl+S` stops the turn and sends now. `Ctrl+C` stops the turn.
 
 ---
 
@@ -335,12 +225,12 @@ Pantheon is remote first. Local access is ad hoc, per request, with no linked fo
 ## Terminal Support
 
 - Synchronized output is always on. Terminals that do not know the mode ignore it.
-- The mouse uses cell motion. Full motion tracking is only enabled when Force Touch haptics are on and the session is local.
+- The mouse uses cell motion. Full motion tracking is only enabled when haptics are on and the session is local.
 - `NO_COLOR` is honoured. A 16 colour terminal and a 256 colour terminal are supported, and truecolor is used only when the terminal says it supports it.
 - The theme is explicit, so the terminal is never asked for its background colour and the workspace never waits for an answer.
 - The Bubble Tea background probe is removed at build time with a Go overlay, so the workspace never waits five seconds for a terminal that does not answer the OSC 11 query. `go install` keeps the upstream Bubble Tea behaviour and `make build` applies the overlay.
 - `TERM=dumb` or no terminal at all prints one line and exits. Use `pantheon in <space> -p "<prompt>"` for a one shot run.
-- The boot splash is off by default. Turn it on with `ui.boot_splash` in `~/.config/pantheon/config.toml`.
+- The boot splash shows the basilica while the TUI starts. Turn it off with `ui.boot_splash = false`.
 - All times are shown in your local time zone.
 - The smallest supported size is 40 by 10. Below that one row says that Pantheon needs 40 by 10.
 
@@ -352,28 +242,14 @@ A sandbox claim from the warm pool takes roughly 0.3 to 0.9 seconds. A cold star
 
 ---
 
-## Local Intelligence Layer (Apple Neural Engine and Remote Parity)
+## Ghost Text, Tab Titles and Haptics
 
-Pantheon includes a unified client-side Local Intelligence Layer designed purely for terminal UX speed, safety, and polish (never replacing frontier models for coding, build briefs, Brain distillation, or RLM `llm.map`):
+- **Ghost text** completes the draft while you type, from the local Apple model on macOS 26 Apple Silicon or the server micro model elsewhere. `Right` accepts it. Turn it off with `ui.ghost_text = false`.
+- **Tab titles** follow the topic of the conversation.
+- **Screenshot guard**: pasted screenshots are read with local OCR and files are scanned for tokens before upload. A match becomes a docked question.
+- **Haptics**: on macOS Apple Silicon the trackpad gives quiet feedback on clicks, scroll edges and alerts. Turn it off with `ui.haptics = false`.
 
-- **macOS Apple Silicon (`darwin/arm64`)**: compiles a small in-process Swift static library directly into the `pantheon` CLI binary with weak-linked `FoundationModels.framework` (Apple Neural Engine on macOS 26+) and `Vision.framework` (macOS 15+ OCR). Zero extra daemons, zero local ports, and safe launch on older macOS versions.
-- **Linux, Intel macOS, and Remote Parity**: routes the exact same capabilities transparently to your server `roles.microTask` model via `POST /api/v1/stream/suggest` (`mode: "next_step"`), `POST /api/v1/micro/classify-cmd`, `POST /api/v1/micro/triage-output`, and `POST /api/v1/micro/tab-title`, with optional local `tesseract` OCR on Linux.
-
-Five micro-features work automatically in Stream:
-
-1. **Streaming ghost autocomplete and empty-composer next-step chips**: streams inline completions at the cursor (`60ms` debounce on Apple Neural Engine, `300ms` on remote, instant cancel on next keystroke), warms local KV cache right after each reply, and offers a 2 to 5 word follow-up chip on an empty composer. Press `Tab` for the next word, or `Right Arrow` for the full suggestion, and `Esc` to dismiss.
-2. **Command safety risk badges (`read-only`, `mutating`, `destructive`)**: instant deterministic classification with concise glosses on both `[Run (y) / Deny (n)]` `local.exec` approval bars and a quiet line directly under the `!` shell mode.
-3. **Failed `!` command one line triage**: non-zero `!` commands surface a concise root-cause hint directly on the collapsed command header alongside `exit N`.
-4. **Live semantic terminal tab titles**: updates OSC 0 terminal tab titles (`Pantheon / Fix SQLite Lock` or `Pantheon (2) / Fix SQLite Lock`) without middle dots, dashes, or quotes.
-5. **Pre-upload screenshot OCR and secret guard**: runs local OCR on pasted or attached screenshots (`Vision.framework` on macOS, optional `tesseract` on Linux) and scans both OCR text and text, config and code files for tokens or private keys before uploading. Any match pauses with an amber `[Attach anyway (y) / Drop (n)]` bar. Clean screenshot text feeds bounded context into autocomplete.
-
-Configure `[intelligence]` in `~/.config/pantheon/config.toml`, override with `PANTHEON_INTELLIGENCE_PROVIDER`, inspect status in `pantheon doctor`, or toggle every switch in the Settings tab of the Shortcuts overlay.
-
-## Force Touch Haptics
-
-On macOS Apple Silicon (`darwin/arm64`), Pantheon provides native in-process Force Touch tactile feedback across hover targets, clicks, wheel scroll cadence, scroll boundaries, scroll edges, and alerts. Every trigger loads calibrated defaults from `[haptics]` in `~/.config/pantheon/config.toml` (`off`, `light`, `medium`, or `strong` per event, plus step cadence and millisecond cooldowns) and stays completely silent on unsupported platforms.
-
-Turn haptics on and off from the Settings tab of the Shortcuts overlay. The per-event strengths live in `~/.config/pantheon/config.toml` under `[haptics]`.
+`PANTHEON_INTELLIGENCE_PROVIDER` picks the provider (`auto`, `apple`, `remote` or `off`), and `pantheon doctor` shows which one is active.
 
 ## Clipboard, Links, File Drop, and Modern Terminal Protocols
 
@@ -384,7 +260,7 @@ Turn haptics on and off from the Settings tab of the Shortcuts overlay. The per-
 - **Zero-poll realtime pulse (`/api/v1/realtime`)**: maintains one persistent SSE subscription backed by PostgreSQL `LISTEN / NOTIFY` (with an automatic in-process broadcast fallback) so runs, step rail updates, work updates, and multi-device Stream events arrive in milliseconds without background polling.
 - **Zero-install embedded SSH TUI and Git origin**: when `PANTHEON_SSH_ADDR` and OpenSSH public keys (`PANTHEON_SSH_AUTHORIZED_KEYS` or `PANTHEON_SSH_AUTHORIZED_KEYS_FILE`) are enabled on `pantheond` (or via Helm `ssh.enabled: true`), clients connect directly over SSH (`ssh -p 2222 user@host`) with strict public-key-only fail-closed auth and zero local CLI install. The same SSH endpoint also serves non-PTY Git operations (`git clone ssh://user@host:2222/<space>.git`).
 - **Zero-drop BLAKE3 blobs**: artifacts, screenshots, and frozen checkpoints verify immutably via BLAKE3 digests (`/api/v1/blobs`).
-- **OSC 52 clipboard (`/copy` and `Alt+Y`)**: copies the latest assistant reply directly to your local clipboard even across SSH or tmux sessions.
+- **OSC 52 clipboard (`Ctrl+T`)**: copies the latest assistant reply directly to your local clipboard even across SSH or tmux sessions.
 - **OSC 8 hyperlinks**: live `/preview/` URLs and artifact download links render as clickable links in supporting terminals.
 - **Drag-and-drop file upload**: dropping a file path into the composer uploads it via `/api/v1/artifacts` and attaches it to the next turn.
 - **OSC 7501 program status protocol**: automatically emits `idle`, `working`, `done`, `blocked`, and `error` status sequences so terminals such as Rex, Ghostty, and iTerm show live tab indicators and jump directly to waiting Pantheon sessions. Override detection with `PANTHEON_PROGRAM_STATUS=1` or `0`.

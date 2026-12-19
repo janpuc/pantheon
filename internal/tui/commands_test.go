@@ -19,24 +19,24 @@ var removedSlashCommands = []string{
 // else is said in plain words and the chat acts on it.
 func TestSlashMenuHasExactlySixCommands(t *testing.T) {
 	want := []string{"/in", "/out", "/model", "/quotas", "/keys", "/quit"}
-	if len(slashCommandRegistry) != len(want) {
-		t.Fatalf("expected %d slash commands, got %d", len(want), len(slashCommandRegistry))
+	m := testModel(t, 110, 40)
+	m.project = "demo"
+	var names []string
+	for _, def := range m.matchingSlashCommands("/") {
+		names = append(names, def.Cmd)
 	}
-	for i, cmd := range want {
-		if slashCommandRegistry[i].cmd != cmd {
-			t.Fatalf("expected command %d to be %s, got %s", i, cmd, slashCommandRegistry[i].cmd)
-		}
+	if !slices.Equal(names, want) {
+		t.Fatalf("got %v, want %v", names, want)
 	}
 }
 
 // TestSlashMenuGroupsTheCommands checks that every command carries a known group.
 func TestSlashMenuGroupsTheCommands(t *testing.T) {
 	groups := map[string][]string{}
-	for _, def := range slashCommandRegistry {
-		if !slices.Contains(slashGroups, def.group) {
-			t.Fatalf("command %s carries the unknown group %q", def.cmd, def.group)
-		}
-		groups[def.group] = append(groups[def.group], def.cmd)
+	m := testModel(t, 110, 40)
+	m.project = "demo"
+	for _, def := range m.matchingSlashCommands("/") {
+		groups[def.Group] = append(groups[def.Group], def.Cmd)
 	}
 	want := map[string][]string{"Go": {"/in", "/out"}, "App": {"/model", "/quotas", "/keys", "/quit"}}
 	for group, cmds := range want {
@@ -83,13 +83,6 @@ func TestSlashMenuHasNoRemovedCommand(t *testing.T) {
 	for _, sc := range all {
 		for _, gone := range removedSlashCommands {
 			if sc.Cmd == gone {
-				t.Fatalf("expected the removed command %s to be gone", gone)
-			}
-		}
-	}
-	for _, def := range slashCommandRegistry {
-		for _, gone := range removedSlashCommands {
-			if def.cmd == gone {
 				t.Fatalf("expected the removed command %s to be gone", gone)
 			}
 		}

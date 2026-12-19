@@ -14,7 +14,6 @@ import (
 	"github.com/charmbracelet/glamour/ansi"
 	"github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/janpuc/pantheon/internal/config"
 )
 
 // Theme defines a calm, static Cyber-Roman palette with pre-cached lipgloss styles.
@@ -796,25 +795,13 @@ func appendBasilicaHero(content []string, light bool, width, height, fullMinH, c
 	return append(content, "")
 }
 
-// RenderEmptyCanvasEmblemWithForge renders the basilica of the empty Stream with its key line.
-// The key line teaches the first character modes and the Picker, once, on an empty screen.
-func RenderEmptyCanvasEmblemWithForge(theme Theme, width, height, frame int, project string, boost bool, kb config.KeyMap, forgingTitle string, forgeReadyCount int) string {
-	return renderEmptyCanvasEmblem(theme, width, height, frame, boost, kb, forgingTitle, forgeReadyCount, true)
-}
-
-// renderEmptyCanvasEmblem renders the basilica. The key line is left out while an overlay
-// is open, because the overlay names its own keys.
-func renderEmptyCanvasEmblem(theme Theme, width, height, frame int, boost bool, kb config.KeyMap, forgingTitle string, forgeReadyCount int, showKeys bool) string {
+func renderEmptyCanvasEmblem(theme Theme, width, height, frame int, boost bool, forgingTitle string, forgeReadyCount int) string {
 	width = max(20, width)
 	forging := strings.TrimSpace(forgingTitle)
 	forgingActive := forging != ""
 	isBoost := boost || forgingActive
 	t, amber, pal := float64(frame)*0.1, !forgingActive && forgeReadyCount > 0, emblemPaletteFor(theme.Light)
 	wordmark := basilicaWordmark(pal, 0.78+0.22*math.Sin(t*pick(isBoost, 3.0, 1.4)), amber)
-	hintText := fmt.Sprintf("? side question   @ file   ! shell   %s switch   /keys", compactKeyCap(kb.First("palette")))
-	if lipgloss.Width(hintText) > width {
-		hintText = "? side question   /keys"
-	}
 	content := appendBasilicaHero(nil, theme.Light, width, height, 20, 14, t, isBoost, amber, 0)
 	content = append(content, centerLineSpaces(wordmark, width))
 	switch {
@@ -823,7 +810,6 @@ func renderEmptyCanvasEmblem(theme Theme, width, height, frame int, boost bool, 
 	case forgeReadyCount > 0:
 		content = append(content, "", centerLineSpaces(theme.AmberPill.Render(fmt.Sprintf("◆ %d waiting on you", forgeReadyCount)), width))
 	}
-	content = append(content, "", pick(showKeys, centerLineSpaces(theme.MetaText.Render(clipText(hintText, width)), width), ""))
 	return padCenteredContent(content, height)
 }
 
@@ -838,24 +824,4 @@ func RenderBootSplashScreen(theme Theme, width, height, frame int, progress floa
 		content = append(content, "", centerLineSpaces(theme.MetaText.Render(clipText(s, max(16, width-4))), width))
 	}
 	return padCenteredContent(content, height)
-}
-
-// RenderSanctuaryScreenWithForge renders the idle screen. The status line stays visible
-// whenever something runs or needs the user, so idle never hides work.
-func RenderSanctuaryScreenWithForge(theme Theme, width, height, frame int, statusLine string, forgingTitle string, forgeReadyCount int) string {
-	width, height = max(20, width), max(8, height)
-	status := strings.TrimSpace(statusLine)
-	busy := strings.TrimSpace(forgingTitle) != "" || strings.HasPrefix(status, "»") || strings.HasPrefix(status, "›")
-	amber := !busy && (forgeReadyCount > 0 || status != "")
-	t, pal := float64(frame)*0.1, emblemPaletteFor(theme.Light)
-	content := appendBasilicaHero(nil, theme.Light, width, height, 22, 15, t, busy, amber, 0)
-	content = append(content, centerLineSpaces(basilicaWordmark(pal, 0.78+0.22*math.Sin(t*pick(busy, 3.0, 1.4)), amber), width))
-	if status != "" {
-		content = append(content, "", centerLineSpaces(pick(busy, theme.BadgeInfo, theme.BadgeWarn).Render(clipText(status, max(20, width-6))), width))
-	} else if forgeReadyCount > 0 {
-		content = append(content, "", centerLineSpaces(theme.AmberPill.Render(fmt.Sprintf("◆ %d waiting on you", forgeReadyCount)), width))
-	}
-	topPad := max(0, (max(len(content), height-2)-len(content))/2)
-	out := padLinesTo(append(make([]string, topPad, max(height, topPad+len(content)+2)), content...), height-2, "")
-	return strings.Join(append(out, centerLineSpaces(theme.MetaText.Render("Any key returns"), width)), "\n")
 }
