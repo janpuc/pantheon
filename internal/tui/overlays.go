@@ -897,6 +897,21 @@ func (m Model) shortcutRows() []shortcutRow {
 	return rows
 }
 
+// shortcutSplit picks where the second column of the keys screen starts. It always starts at
+// a section header, the one that keeps the two columns closest in height.
+func shortcutSplit(rows []shortcutRow) int {
+	best, bestH := (len(rows)+1)/2, len(rows)+1
+	for i := 1; i < len(rows); i++ {
+		if rows[i].header == "" {
+			continue
+		}
+		if h := max(i, len(rows)-i); h < bestH {
+			best, bestH = i, h
+		}
+	}
+	return best
+}
+
 type settingRow struct {
 	label, value, key string
 	next              string
@@ -1126,24 +1141,22 @@ func (m Model) renderShortcuts(w, regionH int) (string, int) {
 			body = append(body, render(i, r))
 		}
 	} else {
-		half := (len(rows) + 1) / 2
-		for half < len(rows) && rows[half].header == "" && half > 0 && rows[half-1].header != "" {
-			half++
-		}
-		for i := 0; i < half; i++ {
-			left := render(i, rows[i])
-			right := ""
+		half := shortcutSplit(rows)
+		for i := 0; i < max(half, len(rows)-half); i++ {
+			left, right := "", ""
+			if i < half {
+				left = clampPaneLine(render(i, rows[i]), colW)
+			}
 			if j := half + i; j < len(rows) {
 				right = render(j, rows[j])
 			}
-			left = clampPaneLine(left, colW)
 			body = append(body, left+strings.Repeat(" ", max(0, colW-ansi.StringWidth(left)))+"   "+right)
 		}
 	}
 	head := []string{m.theme.BadgeInfo.Render("› ") + visibleOverlayFilter(m.keysFilter, innerW-3) + renderGhostCaret(m.theme) + pick(m.keysFilter == "", m.theme.MetaText.Render(clipText("Filter keys. Shift+drag selects text with the terminal", innerW-3)), "")}
 	scroll := 0
 	if cursorRow >= 0 {
-		visRow := pick(cols == 2 && cursorRow >= (len(rows)+1)/2, cursorRow-(len(rows)+1)/2, cursorRow)
+		visRow := pick(cols == 2 && cursorRow >= shortcutSplit(rows), cursorRow-shortcutSplit(rows), cursorRow)
 		scroll = max(0, visRow-max(2, regionH-12))
 	}
 	return m.overlayFrame(title, hint, head, body, nil, scroll, prefW, regionH, false)
@@ -1214,7 +1227,7 @@ func (m Model) peekContentLines(width int) []string {
 		model = m.displayModelName(m.peek.Turns[n-1].Model)
 	}
 	scope := pick(m.peek.ChangeID != "", "this change", pick(m.project != "", m.project, "global"))
-	title := " " + m.theme.BadgeWarn.Render("? Side-Peek") + "  " + m.theme.MetaText.Render(strings.Join(appendNonEmpty(nil, scope, model), "  "))
+	title := " " + m.theme.BadgeWarn.Render("? Side question") + "  " + m.theme.MetaText.Render(strings.Join(appendNonEmpty(nil, scope, model), "  "))
 	if m.peek.Streaming && !m.peek.StartedAt.IsZero() {
 		title = spreadLine(title, m.theme.MetaText.Render(m.pulse()+" "+formatLiveTimer(m.now().Sub(m.peek.StartedAt))+" "), width, 1)
 	}
@@ -1332,7 +1345,7 @@ func (m Model) handlePeekChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 	case "error":
 		stopPeek()
 		if ch.Err != nil {
-			cur.Answer = "The Side-Peek failed: " + FormatUserErrorSummary(ch.Err)
+			cur.Answer = "The side question failed: " + FormatUserErrorSummary(ch.Err)
 		}
 		return m, nil
 	}

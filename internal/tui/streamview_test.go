@@ -293,7 +293,7 @@ func TestSidePeekOverlayPromoteSaveAndDismiss(t *testing.T) {
 		t.Fatalf("expected leading '? ' stripped in Side-Peek turn, got %+v", m.peek.Turns)
 	}
 	v := m.View()
-	if !strings.Contains(v, "? Side-Peek") || !strings.Contains(v, "what port is restate on") {
+	if !strings.Contains(v, "? Side question") || !strings.Contains(v, "what port is restate on") {
 		t.Fatalf("expected Side-Peek overlay rendered, got:\n%s", v)
 	}
 

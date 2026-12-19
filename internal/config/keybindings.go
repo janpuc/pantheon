@@ -71,7 +71,7 @@ var keyDescriptors = []keyFieldDesc{
 	{SurfaceStream, "Composer", "queue_edit", "", "edit queued", "Pull the queued message back", "alt+up,f4", false, false},
 	{SurfaceStream, "Composer", "history", "", "history", "Previous and next prompt", "up,down", true, false},
 	{SurfaceStream, "Composer", "complete", "", "complete", "Accept the next word", "tab", true, false},
-	{SurfaceStream, "Composer", "peek_char", "", "peek", "Side-Peek on an empty draft", "?", true, false},
+	{SurfaceStream, "Composer", "peek_char", "", "peek", "Side question on an empty draft", "?", true, false},
 	{SurfaceStream, "Composer", "shell_char", "", "shell", "Local shell on an empty draft", "!", true, false},
 	{SurfaceStream, "Composer", "line_edit", "", "edit", "Readline editing", "ctrl+a,ctrl+e,ctrl+k,ctrl+u,ctrl+w,ctrl+y", true, false},
 	{SurfaceStream, "Composer", "word_jump", "", "word", "Jump by word", "alt+b,alt+f,alt+left,alt+right,ctrl+left,ctrl+right", true, false},
@@ -91,9 +91,9 @@ var keyDescriptors = []keyFieldDesc{
 	{SurfaceTranscript, "Blocks", "block_deliver", "", "Deliver", "Deliver the ready change", "D", false, true},
 	{SurfaceTranscript, "Blocks", "block_back", "", "back", "Return to the composer", "esc,tab,i", true, false},
 
-	{SurfacePeek, "Side-Peek", "peek_promote", "", "promote", "Promote into Stream", "alt+p,f2", false, false},
-	{SurfacePeek, "Side-Peek", "peek_save", "", "save", "Save to the Brain", "alt+s,f3", false, false},
-	{SurfacePeek, "Side-Peek", "peek_discard", "", "discard", "Discard the Side-Peek", "esc", true, false},
+	{SurfacePeek, "Side question", "peek_promote", "", "promote", "Promote into Stream", "alt+p,f2", false, false},
+	{SurfacePeek, "Side question", "peek_save", "", "save", "Save to the Brain", "alt+s,f3", false, false},
+	{SurfacePeek, "Side question", "peek_discard", "", "discard", "Discard the side question", "esc", true, false},
 
 	{SurfaceForge, "Navigate", "forge_move", "", "move", "Move in the focused pane", "j,k,up,down", true, false},
 	{SurfaceForge, "Navigate", "forge_top", "", "top", "Jump to the top", "g,home", false, false},

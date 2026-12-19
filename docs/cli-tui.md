@@ -184,7 +184,7 @@ One key table drives the handlers, the hint rows and the Shortcuts overlay, so h
 | `Alt+Up` or `F4` | `queue_edit` | Pull the queued message back |
 | `Up`, `Down` | `history` | Previous and next prompt |
 | `Tab` | `complete` | Accept the next word |
-| `?` | `peek_char` | Side-Peek on an empty draft |
+| `?` | `peek_char` | Side question on an empty draft |
 | `!` | `shell_char` | Local shell on an empty draft |
 | `Ctrl+A`, `Ctrl+E`, `Ctrl+K`, `Ctrl+U`, `Ctrl+W`, `Ctrl+Y` | `line_edit` | Readline editing |
 | `Alt+B`, `Alt+F`, `Alt+Left`, `Alt+Right`, `Ctrl+Left`, `Ctrl+Right` | `word_jump` | Jump by word |
@@ -215,13 +215,13 @@ The composer is a text field, so readline wins every conflict inside it. `Ctrl+K
 | `D` | `block_deliver` | Deliver the ready change |
 | `Esc`, `Tab`, `i` | `block_back` | Return to the composer |
 
-### Side-Peek
+### Side question
 
 | Keys | Action | What it does |
 | --- | --- | --- |
 | `Alt+P` or `F2` | `peek_promote` | Promote into Stream |
 | `Alt+S` or `F3` | `peek_save` | Save to the Brain |
-| `Esc` | `peek_discard` | Discard the Side-Peek |
+| `Esc` | `peek_discard` | Discard the side question |
 
 ### Change History
 
@@ -387,9 +387,9 @@ A change must be ready before it can land. Verified builds normally land automat
 - **Keys** starts with the keys that act on the current screen, then the full table by surface. Type to filter. `Ctrl+R` remaps the highlighted action, and `Backspace` restores the default.
 - **Settings** holds the toggles for ghost text suggestions, the next step chip, command risk checks, command triage, the terminal tab title, screenshot text recognition, the local intelligence provider, Force Touch haptics, inline images, the boot splash and the idle screen. Every change is written to `~/.config/pantheon/config.toml`.
 
-### Side-Peek
+### Side question
 
-Side-Peek is a quick question that never pollutes the Stream. Open it with `Alt+/` or by typing `?` as the first character of an empty composer. In the Stream it is scoped to the mounted Space, in the change history it is scoped to the selected change.
+A side question is a quick question that never pollutes the Stream. Open it with `Alt+/` or by typing `?` as the first character of an empty composer. In the Stream it is scoped to the mounted Space, in the change history it is scoped to the selected change.
 
 - `Alt+P` promotes the exchange into the Stream.
 - `Alt+S` saves the answer to the Brain.

@@ -135,7 +135,7 @@ func TestV125SevenPolishItems(t *testing.T) {
 	if !strings.Contains(viewWithPeek, "Keep me visible above Side-Peek") {
 		t.Fatalf("docked Side-Peek must keep main Stream visible above, got:\n%s", viewWithPeek)
 	}
-	if !strings.Contains(viewWithPeek, "? Side-Peek") {
+	if !strings.Contains(viewWithPeek, "? Side question") {
 		t.Fatalf("docked Side-Peek must render its header, got:\n%s", viewWithPeek)
 	}
 	if strings.Contains(viewWithPeek, "ephemeral, not saved to stream") {
