@@ -305,6 +305,7 @@ func buildRemoteVsLocalSystemPrompt(lc *localContext) string {
 		state = "This pane can reach the user's machine but local access is OFF"
 		access = "- Access is off. \"Here\" means the folder below. When the user says here, names a file with @ or asks to use their files, call local.on() first and then do it. Say nothing about the switch beyond one short line.\n- Never touch their machine while access is off.\n"
 	}
+	access += "- \"Put it here\": read the file from the Space with pantheon.gitRead(spaceId, path) for text or pantheon.readArtifact(id).base64 for an image, then local.writeFile(path, content, {base64: true for binary}) in the folder. Agents never write to this machine. If local tools are missing, say \"your laptop is not connected\".\n"
 	return fmt.Sprintf(`%s (platform: %s, shell: %s, folder: %s, git branch: %s).
 %s- local.* acts on the user's machine, for what they asked in this pane. Agents and Spaces live on the server and never see this folder unless you attach files to the request.
 - local.exec runs under POSIX /bin/sh -c with the user's login PATH. Write plain POSIX syntax (&&, ||, $?) and avoid fish-only constructs. Commands the user types with ! run in %s.

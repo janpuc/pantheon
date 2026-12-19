@@ -44,7 +44,7 @@ func TestAtFileTurnsLocalOnWithThreeMarks(t *testing.T) {
 		t.Fatalf("expected access on for %s, on=%v dir=%q", here, m.localOn, m.pinnedDir)
 	}
 	view := stripOSCAndCSI(m.View())
-	for _, want := range []string{"⇄", "═══", "local read/write " , "Local read/write is on"} {
+	for _, want := range []string{"⇄", "═══", "local read/write ", "Local read/write is on"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("expected %q:\n%s", want, view)
 		}
@@ -138,5 +138,19 @@ func TestRevertJournalLivesOnDiskAndSurvivesARestart(t *testing.T) {
 		if raw, _ := os.ReadFile(filepath.Join(journalDir(), n)); strings.Contains(string(raw), "notes.txt") {
 			t.Fatal("a reverted entry must leave the journal")
 		}
+	}
+}
+
+// A binary file from the Space reaches the folder through base64.
+func TestWriteFileBase64PutsBinaryHere(t *testing.T) {
+	root := t.TempDir()
+	br := NewLocalBridgeClient("http://127.0.0.1:1", "", root, config.DefaultLocalAutoAllowCommands())
+	res := br.HandleCall(context.Background(), codemode.LocalToolRequest{CallID: "b", Method: "writeFile", Args: map[string]any{"path": "shot.png", "content": "iVBORw0K", "encoding": "base64"}})
+	if !res.OK {
+		t.Fatalf("write: %+v", res)
+	}
+	got, _ := os.ReadFile(filepath.Join(root, "shot.png"))
+	if len(got) != 6 || got[0] != 0x89 || got[1] != 'P' {
+		t.Fatalf("expected the decoded bytes, got %x", got)
 	}
 }

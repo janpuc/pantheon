@@ -613,7 +613,7 @@ const localAPIDecls = `declare const local: {
   readFile(path: string): { path: string; content: string; sha256?: string; size_bytes: number };
   batchRead(paths: string[]): { files: Array<{ path: string; content?: string; sha256?: string; size_bytes?: number; truncated?: boolean; error?: string }>; read_count: number; error_count: number };
   listDir(path?: string): { path: string; entries: Array<{ name: string; is_dir: boolean; size_bytes?: number }> };
-  writeFile(path: string, content: string): { path: string; bytes_written: number; sha256?: string; added?: number; removed?: number };
+  writeFile(path: string, content: string, opts?: { base64?: boolean }): { path: string; bytes_written: number; sha256?: string; added?: number; removed?: number };
   batchWrite(files: Array<{ path: string; content: string; expected_sha256?: string }>): { files: Array<{ path: string; bytes_written: number; sha256?: string; added?: number; removed?: number }>; count: number; total_added: number; total_removed: number };
   exec(cmd: string, opts?: { cwd?: string; timeout_ms?: number }): { stdout: string; stderr: string; exit_code: number; duration_ms: number; truncated?: boolean };
 };
@@ -1758,12 +1758,21 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			})
 		}
 		reg("local", map[string]hostMethod{
-			"on":         localFn("on", func(hostArgs) map[string]any { return map[string]any{} }),
-			"off":        localFn("off", func(hostArgs) map[string]any { return map[string]any{} }),
-			"revert":     localFn("revert", func(a hostArgs) map[string]any { return map[string]any{"path": a.str(0, "")} }),
-			"readFile":   localFn("readFile", func(a hostArgs) map[string]any { return map[string]any{"path": a.str(0, "")} }),
-			"listDir":    localFn("listDir", func(a hostArgs) map[string]any { return map[string]any{"path": a.str(0, "")} }),
-			"writeFile":  localFn("writeFile", func(a hostArgs) map[string]any { return map[string]any{"path": a.str(0, ""), "content": a.str(1, "")} }),
+			"on":       localFn("on", func(hostArgs) map[string]any { return map[string]any{} }),
+			"off":      localFn("off", func(hostArgs) map[string]any { return map[string]any{} }),
+			"revert":   localFn("revert", func(a hostArgs) map[string]any { return map[string]any{"path": a.str(0, "")} }),
+			"readFile": localFn("readFile", func(a hostArgs) map[string]any { return map[string]any{"path": a.str(0, "")} }),
+			"listDir":  localFn("listDir", func(a hostArgs) map[string]any { return map[string]any{"path": a.str(0, "")} }),
+			"writeFile": localFn("writeFile", func(a hostArgs) map[string]any {
+				p := map[string]any{"path": a.str(0, ""), "content": a.str(1, "")}
+				var opts struct {
+					Base64 bool `json:"base64"`
+				}
+				if a.jsonInto(2, &opts) == nil && opts.Base64 {
+					p["encoding"] = "base64"
+				}
+				return p
+			}),
 			"batchRead":  localFn("batchRead", func(a hostArgs) map[string]any { return map[string]any{"paths": a.slice(0)} }),
 			"batchWrite": localFn("batchWrite", func(a hostArgs) map[string]any { return map[string]any{"files": a.slice(0)} }),
 			"exec": localFn("exec", func(a hostArgs) map[string]any {

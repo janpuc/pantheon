@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -711,7 +712,15 @@ func (c *LocalBridgeClient) handleWrite(ctx context.Context, req codemode.LocalT
 	batch := req.Method == "batchWrite"
 	var specs []writeSpec
 	if !batch {
-		specs = []writeSpec{{rawPath: argStr(req.Args, "path"), content: argStr(req.Args, "content")}}
+		content := argStr(req.Args, "content")
+		if argStr(req.Args, "encoding") == "base64" {
+			raw, err := base64.StdEncoding.DecodeString(content)
+			if err != nil {
+				return nil, fmt.Errorf("local.writeFile: content is not valid base64")
+			}
+			content = string(raw)
+		}
+		specs = []writeSpec{{rawPath: argStr(req.Args, "path"), content: content}}
 	} else {
 		rawFiles, err := reqBatchSlice(req.Args, "files", "batchWrite")
 		if err != nil {
