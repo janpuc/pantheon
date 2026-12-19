@@ -85,14 +85,15 @@ func (m *Model) refreshViewportContent() {
 		vpH := pick(m.viewport.Height > 0, m.viewport.Height, max(4, h-6))
 		forgingTitle, forgeReadyN := m.forgeSanctuaryState()
 		doc := renderEmptyCanvasEmblem(m.theme, w, vpH, m.animFrame, m.streaming, m.keys, forgingTitle, forgeReadyN, !m.anyOverlayOpen())
-		if extra := m.renderStreamExtras(w); extra != "" {
+		extra := m.renderStreamExtras(w)
+		if extra != "" {
 			doc = extra + "\n\n" + doc
 		}
 		m.streamToolLines, m.streamTurnLines, m.streamTurnStarts = nil, nil, nil
 		m.streamLinks = ExtractRenderedLinks(doc, baseURL, m.pinnedDir)
 		m.streamDocLines = strings.Split(doc, "\n")
 		m.viewport.SetContent(doc)
-		if m.autoScroll {
+		if m.autoScroll && extra == "" {
 			m.viewport.GotoBottom()
 		} else {
 			m.viewport.GotoTop()
@@ -115,7 +116,7 @@ func (m *Model) refreshViewportContent() {
 		Project: m.project, Pulse: m.pulse(), Frame: m.animFrame, BaseURL: baseURL, PinnedDir: m.pinnedDir, HoveredTarget: m.hoveredTarget,
 		DefaultModel: m.foregroundModel(), Now: m.now(), Keys: m.keys, Cache: m.streamCache, KittyCache: m.kittyCache,
 		InlineImagesEnabled: m.inlineImagesEnabled, ModelName: m.displayModelName, IsFrontier: isFrontier,
-		ResolveRunCard: m.resolveRunCard,
+		ResolveRunCard: m.resolveRunCard, Questions: m.cardQuestionLines,
 	})
 	if extra := m.renderStreamExtras(w); extra != "" {
 		doc += "\n\n" + extra

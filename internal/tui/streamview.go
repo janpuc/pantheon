@@ -344,7 +344,7 @@ func (m Model) renderBaseView(w, h int) string {
 		}
 		vp := m.viewport
 		vp.Height = max(1, l.bodyH-bannerH-lipgloss.Height(bottomDock))
-		if m.autoScroll {
+		if m.autoScroll && len(m.items) > 0 {
 			vp.GotoBottom()
 		}
 		vpView := highlight(vp.View(), "stream", vp.YOffset)
@@ -599,6 +599,9 @@ func (m Model) activateChrome(id string) (tea.Model, tea.Cmd) {
 		return m.openWork(m.offscreenWork().firstWorking)
 	case "count:needs":
 		return m.openWork(m.offscreenWork().firstWaiting)
+	case "count:questions":
+		m.focusQuestion(0)
+		return m, nil
 	case "rail:quotas":
 		m.openOverlay("usage")
 		return m, nil

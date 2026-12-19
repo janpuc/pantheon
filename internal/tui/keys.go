@@ -176,6 +176,11 @@ func (m Model) handleKeyMsgCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	kb := m.keys
 
+	if m.q.focus != "" && !m.anyOverlayOpen() && !m.peek.Open {
+		if next, cmd, ok := m.handleQuestionKey(msg); ok {
+			return next, cmd
+		}
+	}
 	if m.pendingApproval != nil && slices.Contains([]string{"y", "Y", "enter", "n", "N", "esc"}, key) {
 		allow, ap := key == "y" || key == "Y" || key == "enter", m.pendingApproval
 		m.pendingApproval, m.approvalRisk = nil, nil
@@ -373,6 +378,10 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "focus_blocks":
 		// Tab leaves the composer for the items, a draft stays as typed. An open menu keeps Tab.
 		if key != "tab" || (m.composerMode == modeNormal && !m.hasActiveAtPicker() && len(m.slashMatches()) == 0) {
+			if key == "tab" && len(m.openQuestions()) > 0 {
+				m.focusQuestion(0)
+				return m, nil
+			}
 			if len(m.focusableItems()) > 0 {
 				m.setTranscriptFocus(true)
 				return m, nil

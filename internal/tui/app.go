@@ -207,6 +207,7 @@ type Model struct {
 	forgeChanges                                      []brain.ForgeChange
 	forgeMeta                                         map[string]ForgeRow
 	forgeActionPending                                string
+	q                                                 questionState
 	forgeDetail                                       map[string]*brain.ForgeChange
 	forgeLastMoveAt                                   time.Time
 	queued                                            []string
@@ -697,6 +698,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case forgeActionDoneMsg:
 		return m.handleForgeActionDone(msg)
+	case questionAnsweredMsg:
+		return m.handleQuestionAnswered(msg)
 	case spaceCreatedMsg:
 		if msg.err != nil {
 			m.notice = "Space sync failed: " + FormatUserErrorSummary(msg.err)

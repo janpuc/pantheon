@@ -285,6 +285,11 @@ type RunCanceller interface {
 	CancelRun(ctx context.Context, runID, reason string) (*brain.Run, error)
 }
 
+// BlockedAnswerer answers an open Blocked item or question for the user.
+type BlockedAnswerer interface {
+	AnswerBlocked(ctx context.Context, id string, answer json.RawMessage) (*brain.BlockedItem, error)
+}
+
 // RunSteerer sends a note to a running agent. It reads the note at its next step, or at once.
 type RunSteerer interface {
 	SteerRunImmediate(ctx context.Context, runID, message string, immediate bool) (*brain.RunSteer, error)
@@ -581,6 +586,8 @@ declare const pantheon: {
   addCheckedRule(spaceId: string, title: string, kind: 'regex_forbid' | 'regex_require' | 'path_forbid' | 'command', spec: { pattern?: string; patterns?: string[]; paths?: string[]; command?: string; message?: string }): { rule: any };
   // Ask the user a preference question with options. The conversation goes on with the default.
   ask(question: string, options: string[], defaultOption: string): { id: string };
+  // Answer a Blocked item for the user. Approving an irreversible one takes { approve: true, reason }.
+  answerBlocked(id: string, answer: any): any;
   listRules(spaceId?: string): Array<{ id: string; title: string; kind: string; enabled: boolean }>;
   setRule(ruleId: string, enabled: boolean): any;
   listWatchers(spaceId?: string): Array<any>;
@@ -1662,6 +1669,18 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 				return nil, err
 			}
 			return map[string]string{"id": item.ID}, nil
+		}),
+		"answerBlocked": bindHostMethod(2, false, func(a hostArgs) (any, error) {
+			id := a.trimStr(0, "")
+			asker, ok := e.Runs.(BlockedAnswerer)
+			if id == "" || !ok {
+				return nil, fmt.Errorf("pantheon.answerBlocked needs the ID of an open Blocked item")
+			}
+			raw, err := a[1].JSONStringify()
+			if err != nil {
+				return nil, fmt.Errorf("decode answer: %w", err)
+			}
+			return asker.AnswerBlocked(ctx, id, json.RawMessage(raw))
 		}),
 		"listRules": {softBrain: true, emptyList: true, fn: func(a hostArgs) (any, error) {
 			return e.Brain.Store.ListCheckedRules(ctx, firstStr(a.trimStr(0, ""), req.ProjectID))

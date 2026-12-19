@@ -144,9 +144,9 @@ func (m Model) pulse() string {
 // view already says it, so it is not counted again. waitingIn names the Space when all
 // waiting work sits in one other Space.
 type workCounts struct {
-	working, waiting           int
-	waitingIn                  string
-	firstWorking, firstWaiting string
+	working, waiting, questions int
+	waitingIn, questionsIn      string
+	firstWorking, firstWaiting  string
 }
 
 func (m Model) offscreenWork() workCounts {
@@ -170,6 +170,23 @@ func (m Model) offscreenWork() workCounts {
 		for sp := range spaces {
 			if sp != m.project {
 				c.waitingIn = sp
+			}
+		}
+	}
+	qSpaces := map[string]bool{}
+	for _, q := range m.openQuestions() {
+		if q.AgentID != "" && q.SpaceID == m.project {
+			if idx := m.runCardItemIdx(q.AgentID); idx >= 0 && m.itemOnScreen(idx) {
+				continue
+			}
+		}
+		c.questions++
+		qSpaces[q.SpaceID] = true
+	}
+	if len(qSpaces) == 1 {
+		for sp := range qSpaces {
+			if sp != m.project {
+				c.questionsIn = sp
 			}
 		}
 	}
@@ -232,6 +249,7 @@ func (m Model) headerLayout(width int) (string, []HitZone) {
 		}
 		add("count:running", m.pulse(), work.working, "working", m.theme.CyanPill)
 		add("count:needs", "◆", work.waiting, pick(work.waitingIn != "", "in "+work.waitingIn, "waiting"), m.theme.AmberPill)
+		add("count:questions", "◆", work.questions, pick(work.questionsIn != "", "in "+work.questionsIn, pick(work.questions == 1, "question", "questions")), m.theme.AmberPill)
 		return out
 	}
 	avail := width - x - 3

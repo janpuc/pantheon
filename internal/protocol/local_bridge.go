@@ -281,6 +281,7 @@ func buildCodeModeBatchPrompt(hasLocalBridge bool) string {
 	b.WriteString("- Flow: pantheon.startCook(spaceId, goal, opts?), makeSpaceLive(spaceId, opts?), addCheckedRule(spaceId, title, kind, spec), listRules(spaceId?), setRule(ruleId, enabled), addWatcher(spaceId, kind, opts?), listWatchers(spaceId?)\n")
 	b.WriteString("- Message board: pantheon.post(note, about?) leaves a note for later runs. recall(query, scope?, limit?) and recallAcrossProjects(query, limit?) read it. retain(claim) keeps a fact with a layer and confidence.\n")
 	b.WriteString("- Questions: pantheon.ask(question, options, defaultOption) asks a preference or an ambiguity with two to nine options and goes on with the default. Use it instead of a question in prose when the answer is a pick.\n")
+	b.WriteString("- Blocked: pantheon.listDecisions() shows what waits for the user. When the user answers in words, pantheon.answerBlocked(id, answer) passes it on. Approving an irreversible item takes {approve: true, reason} and the reason is the user's own words.\n")
 	b.WriteString("- Irreversible actions only: pantheon.emitCard({project_id?, title, summary, body?, options?})\n")
 	if hasLocalBridge {
 		b.WriteString("- This machine, on only because the user asked for it here: local.listDir(path?), local.readFile(path), local.batchRead([path, ...]), local.writeFile(path, content), local.batchWrite([{path, content, expected_sha256?}]), local.exec(cmd, {cwd?, timeout_ms?}?)\n")

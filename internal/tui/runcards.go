@@ -491,7 +491,13 @@ func renderRunCard(theme Theme, v RunCardView, docW int, focused, hovered bool, 
 		lines[last] = rowWithRight(strings.TrimRight(lines[last], " "), theme.MetaText.Render(strings.Join(tail, "   "))+" ", docW)
 	}
 	zones := []LineRange{{0, len(lines), 0, -1, "run_card", v.RunID}}
-	return markFocus(theme, strings.Join(lines, "\n"), focused), zones
+	card := markFocus(theme, strings.Join(lines, "\n"), focused)
+	if opts.Questions != nil {
+		if qs := opts.Questions(v.RunID, docW); len(qs) > 0 {
+			card += "\n" + strings.Join(qs, "\n")
+		}
+	}
+	return card, zones
 }
 
 // runCardAction runs undo or land on the card of a run.

@@ -180,7 +180,7 @@ func TestGlassSnapshotEventsUpdateRowsPreviewsAndBanner(t *testing.T) {
 	m = next.(Model)
 	plain := stripOSCAndCSI(m.View())
 	for _, want := range []string{
-		"◆ Blocked", "Need permission for the deploy", "Grant access to the staging namespace", "/answer <text>",
+		"◆ Blocked", "Need permission for the deploy", "Grant access to the staging namespace", "say your answer",
 		"fix-ci", "preview-b", "gemini-4-neon", "0:42", "Wrote index.html", "/preview/run-fix/", "Preview", "ready",
 	} {
 		if !strings.Contains(plain, want) {
@@ -258,7 +258,7 @@ func TestGlassSnapshotEventsUpdateRowsPreviewsAndBanner(t *testing.T) {
 	next, _ = m.Update(v2EventMsg{ev: V2Event{Seq: 15, Kind: brain.EventBlockedClosed, Data: json.RawMessage(`{"id":"b2"}`)}})
 	m = next.(Model)
 	plain = stripOSCAndCSI(m.View())
-	if strings.Contains(plain, "◆ Blocked") || strings.Contains(plain, "/answer <text>") {
+	if strings.Contains(plain, "◆ Blocked") || strings.Contains(plain, "say your answer") {
 		t.Fatalf("expected the Blocked banner to hide when empty, got:\n%s", plain)
 	}
 

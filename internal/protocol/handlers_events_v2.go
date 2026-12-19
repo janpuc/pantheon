@@ -348,32 +348,11 @@ func (s *Server) handleAnswerBlockedV2() http.HandlerFunc {
 				answer = raw
 			}
 		}
-		existing, err := s.Brain.Store.GetBlockedItem(r.Context(), id)
-		if errors.Is(err, sql.ErrNoRows) {
-			writeDomainError(w, http.StatusNotFound, fmt.Errorf("blocked item %q not found", id))
+		if s.Workflows == nil {
+			writeDomainError(w, http.StatusServiceUnavailable, fmt.Errorf("workflow manager not configured"))
 			return
 		}
-		if err != nil {
-			writeDomainError(w, http.StatusInternalServerError, err)
-			return
-		}
-		if existing.Kind == "irreversible" && len(answer) > 0 {
-			var decision struct {
-				Approve bool   `json:"approve"`
-				Reason  string `json:"reason"`
-			}
-			if json.Unmarshal(answer, &decision) == nil && decision.Approve {
-				if strings.TrimSpace(decision.Reason) == "" {
-					writeDomainError(w, http.StatusBadRequest, fmt.Errorf("approving an irreversible item requires a reason"))
-					return
-				}
-				err = s.Brain.Store.GrantGuardOverride(r.Context(), existing.SpaceID, existing.AgentID, existing.ID, existing.Command, existing.Rule, decision.Reason)
-			} else {
-				err = s.Brain.Store.CloseBlockedItem(r.Context(), id, answer)
-			}
-		} else {
-			err = s.Brain.Store.CloseBlockedItem(r.Context(), id, answer)
-		}
+		item, err := s.Workflows.AnswerBlocked(r.Context(), id, answer)
 		switch {
 		case errors.Is(err, brain.ErrBlockedAlreadyClosed):
 			writeDomainError(w, http.StatusConflict, fmt.Errorf("blocked item %s is already closed", id))
@@ -384,18 +363,6 @@ func (s *Server) handleAnswerBlockedV2() http.HandlerFunc {
 		case err != nil:
 			writeDomainError(w, http.StatusBadRequest, err)
 			return
-		}
-		item, err := s.Brain.Store.GetBlockedItem(r.Context(), id)
-		if err != nil {
-			writeDomainError(w, http.StatusInternalServerError, err)
-			return
-		}
-		if item.IsQuestion() && s.Workflows != nil {
-			var text string
-			if json.Unmarshal(answer, &text) != nil {
-				text = string(answer)
-			}
-			s.Workflows.RelayAnswer(r.Context(), *item, text)
 		}
 		writeJSON(w, http.StatusOK, item)
 	}

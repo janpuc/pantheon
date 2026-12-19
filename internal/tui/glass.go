@@ -547,18 +547,30 @@ func (m Model) agentHasPreview(ag V2Agent) bool {
 	return strings.TrimSpace(ag.PreviewURL) != ""
 }
 
+// blockedItems lists what truly waits for the user. A Question never does, it has its own line.
+func (m Model) blockedItems() []brain.BlockedItem {
+	var out []brain.BlockedItem
+	for _, b := range m.blocked {
+		if !b.IsQuestion() {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
 func (m Model) focusedBlockedItem() *brain.BlockedItem {
-	if len(m.blocked) == 0 {
+	blocked := m.blockedItems()
+	if len(blocked) == 0 {
 		return nil
 	}
 	if m.focusedAgentID != "" {
-		for i := range m.blocked {
-			if strings.EqualFold(m.blocked[i].AgentID, m.focusedAgentID) {
-				return &m.blocked[i]
+		for i := range blocked {
+			if strings.EqualFold(blocked[i].AgentID, m.focusedAgentID) {
+				return &blocked[i]
 			}
 		}
 	}
-	return &m.blocked[0]
+	return &blocked[0]
 }
 
 func (m *Model) removeV2Blocked(id string) {
@@ -1067,13 +1079,13 @@ func (m Model) blockedBannerLines(width int) []string {
 	if resume == "" {
 		resume = "Waiting for your answer"
 	}
-	hint := "/answer <text>"
+	hint := "say your answer"
 	irreversible := strings.EqualFold(strings.TrimSpace(item.Kind), "irreversible")
 	if irreversible {
-		hint = "/answer <reason>"
+		hint = "say yes and why, or no"
 	}
 	line1 := " " + m.theme.AmberPill.Render("◆ Blocked") + "  " + m.theme.AsstLabel.Render(clipText(singleLine(title, 120), max(12, width-30)))
-	if extra := len(m.blocked) - 1; extra > 0 {
+	if extra := len(m.blockedItems()) - 1; extra > 0 {
 		line1 += m.theme.MetaText.Render(fmt.Sprintf("  +%d more", extra))
 	}
 	lines := []string{clampPaneLine(line1, width)}
@@ -1434,6 +1446,9 @@ func (m Model) renderStreamExtras(width int) string {
 	}
 	if previews := m.renderStreamPreviews(width); previews != "" {
 		sections = append(sections, previews)
+	}
+	if qs := m.orphanQuestionLines(width); len(qs) > 0 {
+		sections = append(sections, strings.Join(qs, "\n"))
 	}
 	return strings.Join(sections, "\n\n")
 }
@@ -1865,7 +1880,7 @@ func (m Model) handleV2Snapshot(msg v2SnapshotMsg) (tea.Model, tea.Cmd) {
 		m.v2EventsStarted = true
 		cmds = append(cmds, m.cmdStartV2Events(msg.snap.WatermarkSeq))
 	}
-	if len(m.liveAgents()) > 0 || len(m.blocked) > 0 || len(m.allActivePreviews()) > 0 {
+	if len(m.liveAgents()) > 0 || len(m.blockedItems()) > 0 || len(m.allActivePreviews()) > 0 {
 		cmds = append(cmds, m.ensureAnimTick())
 	}
 	return m, batchNonNil(cmds...)
@@ -1877,7 +1892,7 @@ func (m Model) handleV2EventMsg(msg v2EventMsg) (tea.Model, tea.Cmd) {
 	if m.v2EventsCh != nil {
 		cmds = append(cmds, waitV2Event(m.v2EventsCh))
 	}
-	if len(m.liveAgents()) > 0 || len(m.blocked) > 0 {
+	if len(m.liveAgents()) > 0 || len(m.blockedItems()) > 0 {
 		cmds = append(cmds, m.ensureAnimTick())
 	}
 	return m, batchNonNil(cmds...)
