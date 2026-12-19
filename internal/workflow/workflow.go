@@ -144,7 +144,6 @@ type Manager struct {
 	agentMCP     *agentMCPRegistry
 	previewState *previewState
 	tendStart    func(context.Context, tendRequest) (string, error)
-	cookStep     func(context.Context, cookIterationRequest) (cookIterationOutcome, error)
 	cookMu       *sync.Mutex
 }
 
@@ -371,11 +370,6 @@ func (m *Manager) CompileProjectContext(ctx context.Context, projectID string) (
 // SubmitSpark turns a spark into a prototype task.
 func (m *Manager) SubmitSpark(ctx context.Context, in SparkInput) (*brain.Task, error) {
 	return m.runSparkSpike(ctx, in)
-}
-
-// TriggerDecayCheck marks Spaces that went quiet.
-func (m *Manager) TriggerDecayCheck(ctx context.Context) (int, error) {
-	return m.checkProjectDecay(ctx)
 }
 
 // isRunStopError tells a run that was stopped on purpose from one that failed.
@@ -1985,10 +1979,6 @@ func (m *Manager) runSparkSpike(ctx context.Context, in SparkInput) (*brain.Task
 	m.RefreshProjectResume(ctx, projID, "Spark captured: "+in.Idea, "", "Review the Spark card in Inbox and click Build MVP or Park.")
 	m.emit("INBOX_UPDATED", map[string]any{"task_id": task.ID, "project_id": projID, "kind": "spark"})
 	return task, nil
-}
-
-func (m *Manager) checkProjectDecay(ctx context.Context) (int, error) {
-	return m.RunGentleMomentumCheck(ctx)
 }
 
 func (m *Manager) emit(eventType string, payload map[string]any) {

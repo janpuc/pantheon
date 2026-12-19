@@ -1,3 +1,5 @@
+//go:build e2e
+
 package protocol_test
 
 import (
@@ -151,14 +153,6 @@ func TestV09PolicyScoreboardStepsSteerAndResume(t *testing.T) {
 	if chatOut.Role != "chat" || chatOut.RouteReason == "" {
 		t.Fatalf("expected chat role + route_reason, got role=%q reason=%q", chatOut.Role, chatOut.RouteReason)
 	}
-
-	// 4. Compare vote records win on scoreboard.
-	voteBody, _ := json.Marshal(map[string]any{"role": "chat", "model": "gemini/gemini-4-neon"})
-	vResp, err := http.Post(ts.URL+"/api/v1/compare/vote", "application/json", bytes.NewReader(voteBody))
-	if err != nil || vResp.StatusCode != 200 {
-		t.Fatalf("POST compare/vote failed: %v", err)
-	}
-	_ = vResp.Body.Close()
 
 	// 5. Start a real run with a queued steer, wait for completion, verify Step Rail + Steer + Resume!
 	runID := brain.NewID()

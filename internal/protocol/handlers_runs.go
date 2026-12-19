@@ -41,19 +41,6 @@ func (s *Server) handleStartRun() http.HandlerFunc {
 	})
 }
 
-func (s *Server) handleStartRace() http.HandlerFunc {
-	return jsonEP(http.StatusOK, func(r *http.Request, req workflow.RaceInput) (any, error) {
-		out, err := s.Workflows.RunBestOf2Race(r.Context(), req)
-		if err == nil {
-			s.markStatusDirty()
-		}
-		if err != nil && errors.Is(err, sql.ErrNoRows) {
-			return nil, wrapErr(http.StatusNotFound, err)
-		}
-		return out, wrapErr(http.StatusBadRequest, err)
-	})
-}
-
 func (s *Server) loadRunWithRail(ctx context.Context, id string) (*brain.Run, []brain.RunStep, []brain.RunSteer, error) {
 	run, err := s.Brain.Store.GetRun(ctx, id)
 	if err != nil {

@@ -9,9 +9,27 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/janpuc/pantheon/internal/procgroup"
 )
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 // ResolveSubModel splits a Pantheon subscription model ID (sub/<cli-or-provider>/<model>)
 // into its engine adapter name, optional provider flag, and bare CLI model ID.
@@ -120,7 +138,7 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 	}
 
 	cmd := newSubprocessCmd(ctx, p.Binary, args, req.WorkDir, extraEnv...)
-	var stderr bytes.Buffer
+	var stderr lockedBuffer
 	cmd.Stderr = &stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -192,6 +210,8 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 			AssistantMessageEvent                         *struct{ Type, Delta, Thinking string } `json:"assistantMessageEvent"`
 			Message                                       *struct {
 				Role, ToolCallID, ToolName string
+				StopReason                 string          `json:"stopReason"`
+				ErrorMessage               string          `json:"errorMessage"`
 				IsError                    bool            `json:"isError"`
 				Content                    json.RawMessage `json:"content"`
 				Usage                      *struct {
@@ -201,8 +221,10 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 				} `json:"usage"`
 			} `json:"message"`
 			Messages []struct {
-				Role    string          `json:"role"`
-				Content json.RawMessage `json:"content"`
+				Role         string          `json:"role"`
+				StopReason   string          `json:"stopReason"`
+				ErrorMessage string          `json:"errorMessage"`
+				Content      json.RawMessage `json:"content"`
 			} `json:"messages"`
 		}
 		if json.Unmarshal([]byte(raw), &ev) != nil {
@@ -253,6 +275,10 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 			upsertTrace(tcID, tcName, argsRaw, outStr, tcErr)
 			emitEvent(onEvent, StreamEvent{Type: "tool_result", ToolCallID: tcID, ToolName: tcName, ToolResult: outStr})
 		case "message_end":
+			if ev.Message != nil && ev.Message.Role == "assistant" && (strings.EqualFold(ev.Message.StopReason, "error") || strings.TrimSpace(ev.Message.ErrorMessage) != "") {
+				rpcErr = fmt.Errorf("pi-rpc error: %s", firstNonEmpty(strings.TrimSpace(ev.Message.ErrorMessage), "assistant returned error"))
+				return errStopScan
+			}
 			if ev.Message != nil && ev.Message.Role == "toolResult" {
 				var outParts []string
 				for _, c := range parsePiBlocks(ev.Message.Content) {
@@ -266,6 +292,10 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 			}
 		case "turn_end":
 			if ev.Message != nil && ev.Message.Role == "assistant" {
+				if strings.EqualFold(ev.Message.StopReason, "error") || strings.TrimSpace(ev.Message.ErrorMessage) != "" {
+					rpcErr = fmt.Errorf("pi-rpc error: %s", firstNonEmpty(strings.TrimSpace(ev.Message.ErrorMessage), "assistant returned error"))
+					return errStopScan
+				}
 				if ev.Message.Usage != nil {
 					inputTokens += ev.Message.Usage.Input
 					cachedTokens += ev.Message.Usage.CacheRead
@@ -297,6 +327,10 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 					if ev.Messages[i].Role != "assistant" {
 						continue
 					}
+					if strings.EqualFold(ev.Messages[i].StopReason, "error") || strings.TrimSpace(ev.Messages[i].ErrorMessage) != "" {
+						rpcErr = fmt.Errorf("pi-rpc error: %s", firstNonEmpty(strings.TrimSpace(ev.Messages[i].ErrorMessage), "assistant returned error"))
+						return errStopScan
+					}
 					needText, needThink := text.Len() == 0, thinking.Len() == 0
 					for _, c := range parsePiBlocks(ev.Messages[i].Content) {
 						if needText && c.Type == "text" {
@@ -321,8 +355,11 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 	if scanErr != nil && !errors.Is(scanErr, errStopScan) {
 		return nil, fmt.Errorf("read pi-rpc stdout: %w", scanErr)
 	}
-	if text.Len() == 0 && len(traces) == 0 && stderr.Len() > 0 && !errors.Is(scanErr, errStopScan) {
-		return nil, fmt.Errorf("pi-rpc exited with no output: %s", strings.TrimSpace(stderr.String()))
+	if text.Len() == 0 && len(traces) == 0 {
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return nil, fmt.Errorf("pi-rpc exited with no output: %s", msg)
+		}
+		return nil, fmt.Errorf("pi-rpc returned an empty response")
 	}
 	return &TurnResult{
 		Engine: p.Name(), Model: req.Model, Text: text.String(), Thinking: thinking.String(),

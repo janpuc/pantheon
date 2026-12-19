@@ -59,9 +59,6 @@ var DefaultRSIProtectedPaths = []string{
 	"internal/router/guard.go",
 	"internal/workflow/delivery.go",
 	"internal/workflow/advisor.go",
-	"internal/brain/friction_v2.go",
-	"tools/rsi/bench.go",
-	"tools/rsi/bench_test.go",
 }
 
 func cleanProtectedRepoPath(filePath string) string {

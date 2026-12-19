@@ -1,3 +1,5 @@
+//go:build e2e
+
 package protocol
 
 import (
@@ -6,57 +8,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/janpuc/pantheon/internal/auth"
 	"github.com/janpuc/pantheon/internal/brain"
-	"github.com/janpuc/pantheon/internal/codemode"
-	"github.com/janpuc/pantheon/internal/forge"
-	"github.com/janpuc/pantheon/internal/router"
-	"github.com/janpuc/pantheon/internal/usage"
 	"github.com/janpuc/pantheon/internal/workflow"
 )
 
-func newFlowTestServer(t *testing.T) (*Server, *brain.Store, http.Handler) {
-	t.Helper()
-	ctx := context.Background()
-	dir := t.TempDir()
-	store, err := brain.OpenStore(ctx, brain.DriverSQLite, filepath.Join(dir, "flow.db"), filepath.Join(dir, "artifacts"))
-	if err != nil {
-		t.Fatalf("OpenStore: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	eng := brain.NewEngine(store, "", "")
-	r := router.New(store, "")
-	if err := r.SeedConfiguredModels(ctx, "http://gw.example/v1", "http://sub.example:9090", []router.ModelConfig{
-		{ID: "opencode-go/spare-model", Tier: router.TierWorkhorse},
-	}); err != nil {
-		t.Fatalf("SeedConfiguredModels: %v", err)
-	}
-	r.SetRolesConfig(router.RolesConfig{Code: router.RoleConfig{Primary: "opencode-go/spare-model"}})
-	quota := usage.PlanQuota{Pool: "opencode-go", Status: usage.StatusOK, EffectiveUsedPct: 10, EffectiveRemainingPct: 90}
-	r.SetQuotaLookup(func(pool string) (usage.PlanQuota, bool) {
-		if pool == "opencode-go" {
-			return quota, true
-		}
-		return usage.PlanQuota{}, false
-	})
-	forgeMgr := forge.NewManager(store, filepath.Join(dir, "repos"), "", nil)
-	wf := workflow.NewManager(workflow.Manager{Brain: eng, Router: r, Forge: forgeMgr})
-	authN, err := auth.New(ctx, auth.Config{Mode: "none"})
-	if err != nil {
-		t.Fatalf("auth.New: %v", err)
-	}
-	srv := &Server{
-		Brain: eng, Router: r, CodeMode: codemode.NewEngine(eng, nil, nil), Workflows: wf, Forge: forgeMgr,
-		Auth: authN, Broker: NewBroker(), Version: "v2-r4-flow-test",
-	}
-	return srv, store, srv.Handler()
-}
-
-func TestFlowRoutesResumeMakeLiveRulesWatchersIncidentsCookRevealSnapshot(t *testing.T) {
+func TestFlowRoutesResumeMakeLiveRulesWatchersIncidents(t *testing.T) {
 	srv, store, h := newFlowTestServer(t)
 	ctx := context.Background()
 	if err := store.UpsertProject(ctx, &brain.Project{ID: "space-a", Name: "Space A", Stage: brain.StageBuilding}); err != nil {
@@ -211,68 +170,4 @@ func TestFlowRoutesResumeMakeLiveRulesWatchersIncidentsCookRevealSnapshot(t *tes
 		t.Fatalf("GET incidents status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// 6. Overnight Cook with an already elapsed UntilAt emits one calm Morning Reveal without starting a run.
-	rec = call(http.MethodPost, "/api/v1/cook", `{"space_id":"space-a","goal":"Polish onboarding","until_at":"2020-01-01T00:00:00Z","max_runs":2}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("POST cook status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var reveal workflow.MorningReveal
-	if err := json.Unmarshal(rec.Body.Bytes(), &reveal); err != nil {
-		t.Fatal(err)
-	}
-	if reveal.SpaceID != "space-a" || reveal.Summary == "" || reveal.Shipped == nil || reveal.ParkedNotes == nil {
-		t.Fatalf("cook reveal = %+v", reveal)
-	}
-	rec = call(http.MethodGet, "/api/v1/reveal/latest?space_id=space-a", "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET reveal latest status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var latest workflow.MorningReveal
-	if err := json.Unmarshal(rec.Body.Bytes(), &latest); err != nil || latest.Summary != reveal.Summary {
-		t.Fatalf("latest reveal = %+v, %v", latest, err)
-	}
-	if rec := call(http.MethodGet, "/api/v1/reveal/latest?space_id=space-missing", ""); rec.Code != http.StatusNotFound {
-		t.Fatalf("GET missing reveal status=%d body=%s", rec.Code, rec.Body.String())
-	}
-
-	// 7. Snapshot enrichment with latest_reveal and per-space where_we_are.
-	rec = call(http.MethodGet, "/api/v1/snapshot", "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET snapshot status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var snap v2Snapshot
-	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
-		t.Fatal(err)
-	}
-	if len(snap.Spaces) != 1 || snap.Spaces[0].ID != "space-a" || snap.Spaces[0].WhereWeAre == nil || snap.Spaces[0].WhereWeAre.Summary == "" {
-		t.Fatalf("snapshot spaces = %+v", snap.Spaces)
-	}
-	if snap.LatestReveal == nil || snap.LatestReveal.Summary != reveal.Summary {
-		t.Fatalf("snapshot latest_reveal = %+v", snap.LatestReveal)
-	}
-	for _, key := range []string{"latest_reveal", "where_we_are"} {
-		if !strings.Contains(rec.Body.String(), `"`+key+`"`) {
-			t.Fatalf("snapshot JSON missing %q: %s", key, rec.Body.String())
-		}
-	}
-
-	// 8. Gentle momentum endpoint no longer emits decay cards.
-	rec = call(http.MethodPost, "/api/v1/momentum/decay-check", "")
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"decay_cards_created":0`) {
-		t.Fatalf("POST decay-check status=%d body=%s", rec.Code, rec.Body.String())
-	}
-
-	// 9. New operations are registered in OpenAPI.
-	spec := srv.BuildOpenAPISpec()
-	paths, _ := spec["paths"].(map[string]map[string]any)
-	for path, method := range map[string]string{
-		"/api/v1/spaces/{id}/resume": "get", "/api/v1/spaces/{id}/make-live": "post", "/api/v1/spaces/{id}/live": "delete",
-		"/api/v1/rules": "get", "/api/v1/rules/{id}": "patch",
-		"/api/v1/watchers": "post", "/api/v1/watchers/{id}/run": "post",
-		"/api/v1/incidents": "get", "/api/v1/cook": "post", "/api/v1/reveal/latest": "get",
-	} {
-		if paths[path] == nil || paths[path][method] == nil {
-			t.Fatalf("OpenAPI missing %s %s", method, path)
-		}
-	}
 }

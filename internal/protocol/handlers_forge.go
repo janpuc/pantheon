@@ -1,18 +1,25 @@
 package protocol
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/janpuc/pantheon/internal/auth"
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/forge"
+	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/telemetry"
+	"github.com/janpuc/pantheon/internal/workflow"
 )
 
 func (s *Server) forge() *forge.Manager {
@@ -306,5 +313,210 @@ func (s *Server) handleForkForgeChange() http.HandlerFunc {
 		s.publishForgeChange(map[string]any{"change_id": forked.ID, "space_id": forked.SpaceID, "status": forked.Status, "action": "fork", "parent_id": id})
 		s.refreshForgeMetrics(r.Context())
 		return map[string]any{"change": forked}, nil
+	})
+}
+
+func forgeActionError(err error) error {
+	if errors.Is(err, brain.ErrStateChanged) {
+		return wrapErr(http.StatusConflict, err)
+	}
+	return wrapErr(http.StatusBadRequest, err)
+}
+
+func (s *Server) retryForgeInput(ctx context.Context, ch *brain.ForgeChange, suppliedBrief, model string, role router.Role) (workflow.RunInput, error) {
+	if s.Workflows == nil || s.Workflows.Router == nil {
+		return workflow.RunInput{}, errStatus(http.StatusServiceUnavailable, "The worker is not available.")
+	}
+	brief := ch.Brief
+	var budget brain.RunBudget
+	if run, err := s.Brain.Store.GetRun(ctx, ch.RunID); err == nil {
+		brief = firstNonEmptyStr(brief, run.Brief)
+		budget = run.Budget
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return workflow.RunInput{}, err
+	}
+	if strings.TrimSpace(brief) == "" {
+		brief = strings.TrimSpace(suppliedBrief)
+		if brief == "" {
+			return workflow.RunInput{}, errStatus(http.StatusConflict, "The original brief was not saved. Supply the brief with this request.")
+		}
+	}
+	if model != "" {
+		cfg, found := s.Workflows.Router.ModelConfigFor(model)
+		if !found || !cfg.IsEnabled() {
+			return workflow.RunInput{}, errStatus(http.StatusConflict, "This model is no longer available for a build.")
+		}
+		if s.Workflows.Router.IsFrontier(model) {
+			role = router.RoleDeep
+		}
+	}
+	return workflow.RunInput{ProjectID: ch.SpaceID, Brief: brief, Title: ch.Title, Model: model, Role: string(role), RetryOf: ch.ID, Budget: budget}, nil
+}
+
+func (s *Server) handleRetryForgeChange() http.HandlerFunc {
+	return ep(http.StatusAccepted, func(r *http.Request) (any, error) {
+		ctx, id := r.Context(), forgeRequestReference(r, "id")
+		ch, err := s.Brain.Store.GetForgeChange(ctx, id)
+		if err != nil {
+			return nil, wrapNotFound(err, "forge change", id, http.StatusInternalServerError)
+		}
+		if ch.Status != brain.ForgeStatusFailed && ch.Status != brain.ForgeStatusAbandoned && ch.Status != brain.ForgeStatusDeclined {
+			return nil, errStatus(http.StatusConflict, "Only failed, abandoned or declined changes can be retried here.")
+		}
+		var request struct {
+			Model string `json:"model"`
+			Brief string `json:"brief"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil && !errors.Is(err, io.EOF) {
+			return nil, errStatus(http.StatusBadRequest, "The retry request is not valid JSON.")
+		}
+		in, err := s.retryForgeInput(ctx, ch, request.Brief, strings.TrimSpace(request.Model), router.RoleCode)
+		if err != nil {
+			return nil, err
+		}
+		run, err := s.Workflows.StartRun(ctx, in)
+		if err != nil {
+			return nil, err
+		}
+		retry, err := s.Brain.Store.GetForgeChangeByRun(ctx, run.ID)
+		return map[string]any{"change": retry, "run": run}, err
+	})
+}
+
+func (s *Server) handleRestoreForgeChange() http.HandlerFunc {
+	return ep(http.StatusOK, func(r *http.Request) (any, error) {
+		ctx, id := r.Context(), forgeRequestReference(r, "id")
+		ch, err := s.Brain.Store.RestoreForgeChange(ctx, id)
+		if errors.Is(err, brain.ErrStateChanged) {
+			return nil, errStatus(http.StatusConflict, "This change cannot be restored. Retry the build instead.")
+		}
+		if err != nil {
+			return nil, wrapNotFound(err, "forge change", id, http.StatusInternalServerError)
+		}
+		s.Broker.Publish("FORGE_UPDATED", map[string]any{"change_id": ch.ID, "space_id": ch.SpaceID, "status": ch.Status, "action": "restore"})
+		if ch.Gate != nil {
+			s.Broker.Publish("INBOX_UPDATED", map[string]any{"space_id": ch.SpaceID, "task_id": ch.Gate.TaskID})
+		}
+		return map[string]any{"change": ch}, nil
+	})
+}
+
+type forgeListRow struct {
+	brain.ForgeChange
+	FileCount   int               `json:"file_count"`
+	Model       string            `json:"model,omitempty"`
+	Tier        string            `json:"tier,omitempty"`
+	RouteReason string            `json:"route_reason,omitempty"`
+	StepDone    int               `json:"step_done"`
+	StepTotal   int               `json:"step_total"`
+	CurrentStep string            `json:"current_step,omitempty"`
+	ElapsedMs   *int64            `json:"elapsed_ms,omitempty"`
+	Tokens      int               `json:"tokens,omitempty"`
+	Checks      []brain.CheckFact `json:"checks,omitempty"`
+}
+
+func (s *Server) listForgeRows(ctx context.Context, spaceID string, status brain.ForgeChangeStatus, limit int) ([]forgeListRow, error) {
+	changes, err := s.Brain.Store.ListForgeChangeSummaries(ctx, spaceID, status, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]forgeListRow, 0, len(changes))
+	now := time.Now()
+	for _, ch := range changes {
+		row := forgeListRow{
+			ForgeChange: ch.ForgeChange, FileCount: ch.FileCount, StepTotal: len(workerStepPlan),
+			Model: ch.Model, RouteReason: ch.RouteReason, StepDone: ch.StepDone, CurrentStep: ch.CurrentStep,
+			Tokens: ch.Tokens, Checks: ch.Checks,
+		}
+		if ch.RunStarted != nil {
+			end := now
+			if ch.RunFinished != nil {
+				end = *ch.RunFinished
+			}
+			elapsed := max(0, end.Sub(*ch.RunStarted).Milliseconds())
+			row.ElapsedMs = &elapsed
+		}
+		if s.Router != nil && row.Model != "" {
+			row.Tier = string(s.Router.ModelTier(row.Model))
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}
+
+func (s *Server) mouthForgeContext(ctx context.Context, spaceID string) string {
+	if s.Forge == nil || spaceID == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	var state strings.Builder
+	if log, err := s.Forge.GitLog(ctx, spaceID, 1); err == nil {
+		if commit, subject, ok := strings.Cut(strings.TrimSpace(log), "\t"); ok {
+			fmt.Fprintf(&state, "main HEAD %s %q\n", commit, truncateUTF8Bytes(subject, 160))
+		}
+	}
+	if changes, err := s.Brain.Store.RecentForgeChanges(ctx, spaceID, 8); err == nil {
+		for _, ch := range changes {
+			title := truncateUTF8Bytes(router.RedactSecrets(ch.Title), 96)
+			age := max(0, time.Since(ch.UpdatedAt)).Round(time.Second)
+			fmt.Fprintf(&state, "%s %q %s %s ago\n", brain.ForgeDisplayID(ch.Number), title, ch.Status, age)
+		}
+	}
+	if state.Len() == 0 {
+		return ""
+	}
+	return "<space_forge_state>\n" + state.String() + "</space_forge_state>"
+}
+
+// spacesOverview gives the global chat one line per Space: its stage, the work in it and what
+// waits on you. A Space's own conversation stays in that Space.
+func (s *Server) spacesOverview(ctx context.Context) string {
+	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	projects, err := s.listProjectsWithNextAction(ctx)
+	if err != nil || len(projects) == 0 {
+		return ""
+	}
+	slices.SortFunc(projects, func(a, b brain.Project) int { return b.LastTouchedAt.Compare(a.LastTouchedAt) })
+	var out strings.Builder
+	for _, p := range projects[:min(len(projects), 20)] {
+		parts := []string{p.StageLabel}
+		if changes, err := s.Brain.Store.RecentForgeChanges(ctx, p.ID, 4); err == nil {
+			for _, ch := range changes {
+				title := truncateUTF8Bytes(router.RedactSecrets(ch.Title), 80)
+				parts = append(parts, fmt.Sprintf("%s %q %s", brain.ForgeDisplayID(ch.Number), title, ch.Status))
+			}
+		}
+		if blocked, err := s.Brain.Store.ListOpenBlockedItems(ctx, p.ID); err == nil && len(blocked) > 0 {
+			parts = append(parts, fmt.Sprintf("%d waiting on the user", len(blocked)))
+		}
+		fmt.Fprintf(&out, "- %s: %s\n", p.ID, strings.Join(parts, ", "))
+	}
+	return "<spaces>\n" + out.String() + "</spaces>"
+}
+
+func (s *Server) deployGitHandler(git http.Handler) http.Handler {
+	operatorGit := s.Auth.Middleware(git)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		credential, hasCredential := auth.DeployGitCredential(r)
+		if !hasCredential {
+			operatorGit.ServeHTTP(w, r)
+			return
+		}
+		repo, endpoint, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/git/"), "/")
+		spaceID, hasGitSuffix := strings.CutSuffix(repo, ".git")
+		read := (r.Method == http.MethodGet && endpoint == "info/refs" && r.URL.Query().Get("service") == "git-upload-pack") ||
+			(r.Method == http.MethodPost && endpoint == "git-upload-pack")
+		if !read || !hasGitSuffix || !forge.ValidSpaceID(spaceID) || s.Workflows == nil || !s.Workflows.LiveApps.Enabled ||
+			!s.Workflows.LiveApps.Credentials.Valid(spaceID, credential) {
+			http.Error(w, "deploy credential does not authorize this request", http.StatusForbidden)
+			return
+		}
+		if _, err := s.Brain.Store.GetProject(r.Context(), spaceID); err != nil {
+			http.Error(w, "Space is unavailable", http.StatusNotFound)
+			return
+		}
+		git.ServeHTTP(w, r)
 	})
 }

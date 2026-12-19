@@ -23,7 +23,6 @@ const (
 	EventMsgUser         = "msg.user"
 	EventMsgMirror       = "msg.mirror"
 	EventMsgAgent        = "msg.agent"
-	EventMsgReveal       = "msg.reveal"
 	EventAgentDelta      = "agent.delta"
 	EventAgentStarted    = "agent.started"
 	EventAgentStep       = "agent.step"
@@ -56,7 +55,6 @@ var validEventV2Kinds = map[string]struct{}{
 	EventMsgUser:         {},
 	EventMsgMirror:       {},
 	EventMsgAgent:        {},
-	EventMsgReveal:       {},
 	EventAgentDelta:      {},
 	EventAgentStarted:    {},
 	EventAgentStep:       {},

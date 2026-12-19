@@ -7,6 +7,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/janpuc/pantheon/internal/brain"
 )
@@ -197,10 +198,71 @@ type agentEntry struct {
 	lines []string
 }
 
-// stepLine is the one line of a tool call, with the diagnostic line of a failure under it.
+// stripUntrustedFences drops <<UNTRUSTED_OUTPUT ...>> and <<END_UNTRUSTED_OUTPUT ...>>
+// lines so diagnostics and expanded tool outputs show the real message instead of a nonce.
+func stripUntrustedFences(s string) string {
+	var out []string
+	for line := range strings.SplitSeq(s, "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "<<UNTRUSTED_OUTPUT") || strings.HasPrefix(t, "<<END_UNTRUSTED_OUTPUT") {
+			continue
+		}
+		out = append(out, line)
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
+}
+
+// stepSensorFailed detects when a run_sensors tool call succeeded at the transport layer
+// but reported one or more failing sensors ("All sensors passed: false").
+func stepSensorFailed(st brain.RunStep) bool {
+	if agentStepWord(st) != "check" {
+		return false
+	}
+	return strings.Contains(st.StdoutTail, "All sensors passed: false")
+}
+
+// stepDiagnostic extracts up to maxLines meaningful diagnostic lines from a failed step.
+func stepDiagnostic(st brain.RunStep, maxLines int) []string {
+	raw := firstNonEmptyString(stripUntrustedFences(st.StderrTail), stripUntrustedFences(st.StdoutTail), strings.TrimSpace(st.Detail))
+	if raw == "" {
+		return nil
+	}
+	var all []string
+	for line := range strings.SplitSeq(raw, "\n") {
+		t := strings.TrimSpace(line)
+		if t == "" || t == "All sensors passed: false" {
+			continue
+		}
+		all = append(all, t)
+	}
+	if len(all) == 0 {
+		return nil
+	}
+	// Prefer failing sensor lines or explicit error lines first.
+	var picked []string
+	for _, l := range all {
+		low := strings.ToLower(l)
+		if strings.Contains(low, "failed") || strings.Contains(low, "error") || strings.Contains(low, "panic") || strings.Contains(low, "timeout") || strings.Contains(low, "deadline") {
+			picked = append(picked, l)
+			if len(picked) >= maxLines {
+				return picked
+			}
+		}
+	}
+	if len(picked) > 0 {
+		return picked
+	}
+	if len(all) > maxLines {
+		return all[len(all)-maxLines:]
+	}
+	return all
+}
+
+// agentStepLines renders one tool call, with cleaned failure diagnostics underneath and full
+// output when the user toggles Ctrl+O (details).
 func (m Model) agentStepLines(st brain.RunStep, width int) []string {
 	theme := m.theme
-	failed := strings.EqualFold(st.Status, "failed") || strings.EqualFold(st.Status, "error")
+	failed := strings.EqualFold(st.Status, "failed") || strings.EqualFold(st.Status, "error") || stepSensorFailed(st)
 	running := slices.Contains([]string{"running", "pending", ""}, strings.ToLower(strings.TrimSpace(st.Status)))
 	glyph := pick(failed, theme.BadgeErr.Render("×"), pick(running, theme.CyanPill.Render("○"), theme.BadgeOK.Render("✓")))
 	word := agentStepWord(st)
@@ -220,18 +282,26 @@ func (m Model) agentStepLines(st brain.RunStep, width int) []string {
 	}
 	left := fmt.Sprintf("   %s %s %s", glyph, theme.MetaText.Render(fmt.Sprintf("%-6s", word)), theme.TextStyle.Render(clipText(singleLine(label, 200), max(10, width-lipglossWidth(right)-16))))
 	lines := []string{rowWithRight(left, theme.MetaText.Render(right)+" ", width)}
+	if m.toolsExpanded {
+		body := firstNonEmptyString(stripUntrustedFences(st.StdoutTail), stripUntrustedFences(st.StderrTail), strings.TrimSpace(st.Detail))
+		if body != "" {
+			bodyLines := strings.Split(body, "\n")
+			capLines := min(len(bodyLines), 24)
+			for _, bl := range bodyLines[:capLines] {
+				lines = append(lines, "     "+theme.MetaText.Render(clipText(bl, max(10, width-8))))
+			}
+			if len(bodyLines) > capLines {
+				lines = append(lines, "     "+theme.MetaText.Render(fmt.Sprintf("+%d more lines", len(bodyLines)-capLines)))
+			}
+		}
+		return lines
+	}
 	if failed {
-		diag := firstNonEmptyString(lastLine(st.StderrTail), lastLine(st.StdoutTail), st.Detail)
-		if diag != "" {
+		for _, diag := range stepDiagnostic(st, 3) {
 			lines = append(lines, "     "+theme.MetaText.Render(clipText(singleLine(diag, 200), max(10, width-8))))
 		}
 	}
 	return lines
-}
-
-func lastLine(s string) string {
-	lines := strings.Split(strings.TrimSpace(s), "\n")
-	return strings.TrimSpace(lines[len(lines)-1])
 }
 
 // wrapHard splits a long unbroken token such as a URL into chunks of at most maxW cells so
@@ -303,19 +373,30 @@ func (m Model) focusedAgentDocument(width int) string {
 	slices.SortStableFunc(steps, func(a, b brain.RunStep) int { return a.Seq - b.Seq })
 	evidenceAt := -1
 	for i, st := range steps {
-		if st.Phase == "generate" && strings.TrimSpace(st.Summary) != "" && !strings.HasPrefix(st.Summary, "Agent turn complete") {
-			var nl []string
-			for _, wl := range wrapPlainLines(strings.TrimSpace(st.Summary), max(20, width-6)) {
-				nl = append(nl, "   "+theme.TextStyle.Render(wl))
+		if st.Phase == "generate" {
+			narration := strings.TrimSpace(st.StdoutTail)
+			if narration == "" && strings.TrimSpace(st.Summary) != "" && !strings.HasPrefix(st.Summary, "Agent turn complete") && st.Summary != "Reasoning on implementation" && st.Summary != "Running agent model turn" {
+				narration = strings.TrimSpace(st.Summary)
 			}
-			entries = append(entries, agentEntry{st.StartedAt, append(nl, "")})
+			if narration != "" {
+				narrStyle := lipgloss.NewStyle().Foreground(theme.MetaText.GetForeground()).Italic(true)
+				wrapped := wrapPlainLines(narration, max(20, width-6))
+				if !m.toolsExpanded && len(wrapped) > 4 {
+					wrapped = wrapped[:4]
+				}
+				var nl []string
+				for _, wl := range wrapped {
+					nl = append(nl, "   "+narrStyle.Render(wl))
+				}
+				entries = append(entries, agentEntry{st.StartedAt, append(nl, "")})
+			}
 			continue
 		}
 		if st.Phase != "tool" && st.Phase != "" && st.Phase != "verify" && st.Phase != "sandbox" {
 			continue
 		}
 		entries = append(entries, agentEntry{st.StartedAt, m.agentStepLines(st, width)})
-		if w := agentStepWord(st); w == "check" || w == "page" || strings.EqualFold(st.Status, "failed") {
+		if w := agentStepWord(st); w == "check" || w == "page" || strings.EqualFold(st.Status, "failed") || stepSensorFailed(st) {
 			evidenceAt = len(entries) - 1
 		}
 		_ = i
@@ -433,6 +514,9 @@ func (m Model) handleAgentAction(action string) (tea.Model, tea.Cmd) {
 		if u := m.agentURL(); u != "" {
 			return m.openClickedLink(LinkHit{Target: u, Kind: "url"})
 		}
+	case "details":
+		m.toggleAllToolsExpanded()
+		m.refreshViewportContent()
 	case "undo", "land":
 		return m.runCardAction(m.focusedAgentID, action)
 	}

@@ -84,19 +84,7 @@ func TestMicroEndpoints(t *testing.T) {
 		return out
 	}
 
-	// 1. Fast-path destructive classify-cmd returns immediately without downgrading.
-	r1 := post("/api/v1/micro/classify-cmd", map[string]any{"command": "rm -rf /tmp/foo", "cwd": "."})
-	if r1["risk"] != "destructive" {
-		t.Fatalf("expected destructive risk, got %+v", r1)
-	}
-
-	// 2. Non-authoritative custom command delegates cleanly to microTask.
-	r2 := post("/api/v1/micro/classify-cmd", map[string]any{"command": "./scripts/deploy.sh", "cwd": "."})
-	if r2["risk"] != "mutating" || r2["gloss"] != "runs custom deploy script" {
-		t.Fatalf("unexpected custom classify-cmd: %+v", r2)
-	}
-
-	// 4. Tab title returns sanitized 2-4 word title.
+	// Tab title returns sanitized 2-4 word title.
 	r4 := post("/api/v1/micro/tab-title", map[string]any{
 		"prompt":        "Fix the sqlite busy error",
 		"reply_snippet": "Added busy_timeout pragma.",

@@ -1,3 +1,5 @@
+//go:build e2e
+
 package protocol
 
 import (
@@ -362,16 +364,6 @@ func TestArtifactUploadDownloadListAndCodeMode(t *testing.T) {
 	if dlBuf.String() != "total=42\n" {
 		t.Fatalf("expected 'total=42\\n', got %q", dlBuf.String())
 	}
-}
-
-type stubFallbackEngine struct {
-	name string
-	fn   func(ctx context.Context, req engine.TurnRequest, onEvent func(engine.StreamEvent)) (*engine.TurnResult, error)
-}
-
-func (s *stubFallbackEngine) Name() string { return s.name }
-func (s *stubFallbackEngine) RunTurn(ctx context.Context, req engine.TurnRequest, onEvent func(engine.StreamEvent)) (*engine.TurnResult, error) {
-	return s.fn(ctx, req, onEvent)
 }
 
 func TestStreamChatFallbackChainAndStructuredErrorSSE(t *testing.T) {

@@ -103,11 +103,6 @@ func TestProviderResolutionAndOffMode(t *testing.T) {
 	if pOff.Name() != "off" {
 		t.Fatalf("expected off provider, got %q", pOff.Name())
 	}
-	// Off provider still gives deterministic 0ms command risk classification.
-	risk, err := pOff.ClassifyCommand(context.Background(), ClassifyCommandRequest{Command: "rm -rf /tmp/x"})
-	if err != nil || risk.Risk != RiskDestructive {
-		t.Fatalf("expected destructive fast-path even when provider=off, got %+v err=%v", risk, err)
-	}
 
 	stAuto := InspectStatus("auto")
 	if stAuto.Active != "apple" && stAuto.Active != "remote" {

@@ -575,9 +575,6 @@ func (c *Client) GetRunTrace(ctx context.Context, runID string) ([]brain.TraceSp
 func (c *Client) SuggestText(ctx context.Context, req localai.CompleteRequest) (string, error) {
 	return apiKey[string](c, ctx, http.MethodPost, "/api/v1/stream/suggest", req, "suffix")
 }
-func (c *Client) ClassifyCommandRemote(ctx context.Context, req localai.ClassifyCommandRequest) (localai.CommandRisk, error) {
-	return apiDo[localai.CommandRisk](c, ctx, http.MethodPost, "/api/v1/micro/classify-cmd", req)
-}
 func (c *Client) SummarizeTitleRemote(ctx context.Context, req localai.TabTitleRequest) (string, error) {
 	return apiKey[string](c, ctx, http.MethodPost, "/api/v1/micro/tab-title", req, "title")
 }
@@ -1055,38 +1052,6 @@ type V2Agent struct {
 // V2Space is one Space row enriched with its deterministic Where-We-Are resume card.
 type V2Space struct{ Space }
 
-// MorningRevealQuota summarizes tokens, cost, and pool usage from an overnight cook.
-type MorningRevealQuota struct {
-	InputTokens  int                `json:"input_tokens"`
-	OutputTokens int                `json:"output_tokens"`
-	Tokens       int                `json:"tokens"`
-	CostUSD      float64            `json:"cost_usd"`
-	PoolUsedPct  map[string]float64 `json:"pool_used_pct,omitempty"`
-}
-
-// MorningReveal is the calm summary card emitted after an overnight cook.
-type MorningReveal struct {
-	SpaceID       string             `json:"space_id,omitempty"`
-	Goal          string             `json:"goal,omitempty"`
-	Shipped       []string           `json:"shipped"`
-	Previews      []string           `json:"previews"`
-	RolledBack    []string           `json:"rolled_back"`
-	ParkedNotes   []string           `json:"parked_notes"`
-	QuotaSpent    MorningRevealQuota `json:"quota_spent"`
-	MythDiscovery string             `json:"myth_discovery"`
-	Summary       string             `json:"summary"`
-	GeneratedAt   time.Time          `json:"generated_at"`
-}
-
-// CookRequest configures one bounded Overnight Cook invocation.
-type CookRequest struct {
-	SpaceID        string  `json:"space_id"`
-	Goal           string  `json:"goal"`
-	UntilAt        string  `json:"until_at,omitempty"`
-	MaxPoolUsedPct float64 `json:"max_pool_used_pct,omitempty"`
-	MaxRuns        int     `json:"max_runs,omitempty"`
-}
-
 // MakeLiveRequest configures the Spark-to-Live runtime template.
 type MakeLiveRequest struct {
 	Slug   string `json:"slug,omitempty"`
@@ -1127,7 +1092,6 @@ type V2Snapshot struct {
 	Blocked      []brain.BlockedItem        `json:"blocked"`
 	Previews     []brain.Preview            `json:"previews"`
 	Usage        map[string]usage.PlanQuota `json:"usage"`
-	LatestReveal *MorningReveal             `json:"latest_reveal,omitempty"`
 }
 
 // V2AgentDetail is the full dive view of one Agent with events, steps, previews, and result.
@@ -1265,19 +1229,6 @@ func (c *Client) ResumeSpace(ctx context.Context, spaceID string) (*brain.WhereW
 		return nil, fmt.Errorf("space id is required")
 	}
 	return apiDo[*brain.WhereWeAreCard](c, ctx, http.MethodGet, "/api/v1/spaces/"+url.PathEscape(id)+"/resume", nil)
-}
-
-// StartCook runs bounded Overnight Cook iterations and returns the Morning Reveal.
-func (c *Client) StartCook(ctx context.Context, in CookRequest) (*MorningReveal, error) {
-	if strings.TrimSpace(in.SpaceID) == "" {
-		return nil, fmt.Errorf("space id is required")
-	}
-	return apiDo[*MorningReveal](c, ctx, http.MethodPost, "/api/v1/cook", in)
-}
-
-// LatestReveal loads the latest Morning Reveal from the ordered event log.
-func (c *Client) LatestReveal(ctx context.Context, spaceID string) (*MorningReveal, error) {
-	return apiDo[*MorningReveal](c, ctx, http.MethodGet, withQueryParam("/api/v1/reveal/latest", "space_id", spaceID), nil)
 }
 
 // MakeSpaceLive renders and applies the Spark-to-Live runtime template.

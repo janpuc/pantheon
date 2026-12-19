@@ -2,7 +2,6 @@ package protocol
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"regexp"
@@ -109,37 +108,6 @@ func (s *Server) runMicroCompletion(ctx context.Context, sysPrompt, userPrompt s
 		}
 		cleaned := strings.TrimSpace(stripThinkTags(raw))
 		return cleaned, cleaned != ""
-	})
-}
-
-func (s *Server) handleMicroClassifyCmd() http.HandlerFunc {
-	return jsonEP(http.StatusOK, func(r *http.Request, req struct {
-		Command string `json:"command"`
-		Cwd     string `json:"cwd"`
-	}) (any, error) {
-		cmd := strings.TrimSpace(req.Command)
-		if cmd == "" {
-			return map[string]any{"risk": string(localai.RiskReadOnly), "gloss": "empty command"}, nil
-		}
-		fast, auth := localai.ClassifyCommandFast(cmd)
-		if !auth {
-			const sys = `/no_think Classify the shell command safety risk. Output strict JSON only: {"risk":"read-only|mutating|destructive","gloss":"<=6 word plain English gloss"}.`
-			if raw, model := s.runMicroCompletion(r.Context(), sys, "Directory: "+cleanLine(req.Cwd, 80)+"\nCommand: "+truncateRunes(cmd, 300), 48, 0.0, microClassifyTimeout); raw != "" {
-				if start, end := strings.IndexByte(raw, '{'), strings.LastIndexByte(raw, '}'); start >= 0 && end > start {
-					var obj struct{ Risk, Gloss string }
-					if json.Unmarshal([]byte(raw[start:end+1]), &obj) == nil {
-						if gloss := localai.SanitizeCommandGloss(obj.Gloss); gloss != "" {
-							risk := localai.NormalizeRiskLevel(obj.Risk)
-							if fast.Risk == localai.RiskDestructive {
-								risk = localai.RiskDestructive
-							}
-							return map[string]any{"risk": string(risk), "gloss": gloss, "model": model}, nil
-						}
-					}
-				}
-			}
-		}
-		return map[string]any{"risk": string(fast.Risk), "gloss": fast.Gloss}, nil
 	})
 }
 

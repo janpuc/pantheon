@@ -153,3 +153,29 @@ func TestAgentViewWrapsLongURLAndShowsQuestionsAndLocalMark(t *testing.T) {
 		t.Fatalf("local access mark must stay visible in agent view:\n%s", plain)
 	}
 }
+
+func TestAgentViewTransparencyFencesFailedSensorsNarrationAndExpand(t *testing.T) {
+	m := agentViewModel(t, 100, 34, 0)
+	m.focusedAgentDetail.Steps = []brain.RunStep{
+		{Seq: 1, Phase: "generate", StepName: "agent_turn_1_1", Status: "done", Summary: "Agent turn complete (100 input, 20 output tokens)", StdoutTail: "Checking pirpc.go for error handling."},
+		{Seq: 2, Phase: "tool", StepName: "agent_tools_1_1_1", Status: "failed", Summary: "code repo.read_file, repo.search", StdoutTail: "<<UNTRUSTED_OUTPUT nonce=abc123>>\nexecute_code failed: TypeError: not a function\n<<END_UNTRUSTED_OUTPUT nonce=abc123>>"},
+		{Seq: 3, Phase: "tool", StepName: "agent_tools_1_2_1", Status: "done", Summary: "run_sensors", StdoutTail: "All sensors passed: false\ngo-fmt: passed (exit 0)\ngo-test: failed (exit 1)\nFAIL TestFoo"},
+	}
+	m.refreshViewportContent()
+	plain := stripOSCAndCSI(m.View())
+	if strings.Contains(plain, "UNTRUSTED_OUTPUT") {
+		t.Fatalf("untrusted output nonce leaked into agent view:\n%s", plain)
+	}
+	for _, want := range []string{"Checking pirpc.go for error handling.", "repo.read_file, repo.search", "TypeError: not a function", "× check", "go-test: failed (exit 1)"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("expected %q in agent view:\n%s", want, plain)
+		}
+	}
+	// Ctrl+O expands full step output inside Agent View.
+	next, _ := m.handleAgentAction("details")
+	m = next.(Model)
+	expanded := stripOSCAndCSI(m.View())
+	if !strings.Contains(expanded, "go-fmt: passed (exit 0)") {
+		t.Fatalf("expected Ctrl+O to expand step output in agent view:\n%s", expanded)
+	}
+}

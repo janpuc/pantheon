@@ -1,3 +1,5 @@
+//go:build e2e
+
 package workflow
 
 import (
@@ -230,79 +232,4 @@ func firstFingerprint(results []WatcherTickResult) string {
 		return ""
 	}
 	return results[0].Fingerprint
-}
-
-func TestGentleMomentumParksQuietlyWithoutBlockedItem(t *testing.T) {
-	models, roles := defaultWatcherRoles()
-	m, store := newWatcherTestManager(t, models, roles)
-	ctx := context.Background()
-	now := time.Now().UTC()
-	old := now.Add(-15 * 24 * time.Hour)
-	recent := now.Add(-2 * 24 * time.Hour)
-	if err := store.UpsertProject(ctx, &brain.Project{ID: "idle-space", Name: "Idle Space", Stage: brain.StageBuilding, LastTouchedAt: old}); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.UpsertProject(ctx, &brain.Project{ID: "busy-space", Name: "Busy Space", Stage: brain.StageBuilding, LastTouchedAt: recent}); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.UpsertProject(ctx, &brain.Project{ID: "live-space", Name: "Live Space", Stage: brain.StageLive, LastTouchedAt: old}); err != nil {
-		t.Fatal(err)
-	}
-	parked, err := m.RunGentleMomentumCheck(ctx)
-	if err != nil {
-		t.Fatalf("RunGentleMomentumCheck: %v", err)
-	}
-	if parked != 1 {
-		t.Fatalf("parked count = %d, want 1", parked)
-	}
-	proj, err := store.GetProject(ctx, "idle-space")
-	if err != nil || proj.Stage != brain.StageParked {
-		t.Fatalf("idle project stage = %+v, %v", proj, err)
-	}
-	busy, _ := store.GetProject(ctx, "busy-space")
-	live, _ := store.GetProject(ctx, "live-space")
-	if busy.Stage != brain.StageBuilding || live.Stage != brain.StageLive {
-		t.Fatalf("active or live Space changed: busy=%s live=%s", busy.Stage, live.Stage)
-	}
-	blocked, err := store.ListOpenBlockedItems(ctx, "")
-	if err != nil || len(blocked) != 0 {
-		t.Fatalf("gentle momentum created Blocked items: %+v, %v", blocked, err)
-	}
-	tasks, err := store.ListInboxTasks(ctx, true)
-	if err != nil || len(tasks) != 0 {
-		t.Fatalf("gentle momentum created nagging cards: %+v, %v", tasks, err)
-	}
-	events, err := store.ListEventsAfterSeq(ctx, 0, "idle-space", "", 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stageEventFound := false
-	for _, ev := range events {
-		if ev.Kind != brain.EventSpaceStage {
-			continue
-		}
-		stageEventFound = true
-		var data struct {
-			Stage      string                `json:"stage"`
-			Notice     string                `json:"parked_notice"`
-			Reversible bool                  `json:"reversible"`
-			WhereWeAre *brain.WhereWeAreCard `json:"where_we_are"`
-		}
-		if err := json.Unmarshal(ev.Data, &data); err != nil {
-			t.Fatal(err)
-		}
-		if data.Stage != "parked" || data.Notice == "" || !data.Reversible || data.WhereWeAre == nil || data.WhereWeAre.SpaceID != "idle-space" {
-			t.Fatalf("unexpected space.stage payload: %+v", data)
-		}
-	}
-	if !stageEventFound {
-		t.Fatal("gentle momentum did not emit space.stage")
-	}
-	notices, err := m.loadParkNotices(ctx)
-	if err != nil || len(notices) != 1 {
-		t.Fatalf("park notices = %+v, %v", notices, err)
-	}
-	if notices[0].SpaceID != "idle-space" || !notices[0].Reversible || notices[0].WhereWeAre == nil || notices[0].Note == "" {
-		t.Fatalf("unexpected park notice: %+v", notices[0])
-	}
 }

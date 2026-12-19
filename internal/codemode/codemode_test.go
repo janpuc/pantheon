@@ -101,9 +101,9 @@ func TestCodeModeSandboxMCPAndRLMAndOverflow(t *testing.T) {
 		t.Fatalf("unexpected result: %#v", res.Result)
 	}
 
-	// Verify 4 KiB cap overflows to artifact://.
+	// Verify 24 KiB cap overflows to artifact://.
 	bigRes, err := cm.ExecuteCode(ctx, ExecRequest{
-		Code: `return "X".repeat(9000);`,
+		Code: `return "X".repeat(30000);`,
 	})
 	if err != nil {
 		t.Fatalf("ExecuteCode overflow: %v", err)
@@ -160,7 +160,6 @@ func TestCodeModeMCPKeysFiveRolesAndPantheonHelpers(t *testing.T) {
 		"recall(query: string, scope?: string, limit?: number)",
 		"startRun(projectId: string, prompt: string, repoUrl?: string, opts?:",
 		"getRun(runId: string)",
-		"listDecisions()",
 		"cancelRun(runId: string, reason?: string)",
 		"gitLog(spaceId: string, limit?: number)",
 		"gitShow(spaceId: string, ref: string)",
@@ -187,11 +186,10 @@ func TestCodeModeMCPKeysFiveRolesAndPantheonHelpers(t *testing.T) {
 		Code: `
 			const keys = Object.keys(mcp);
 			const recalled = pantheon.recall("PostgreSQL", "project:demo", 5);
-			const decisions = pantheon.listDecisions();
-			const run = pantheon.startRun("demo", "Verify migrations", undefined, {max_wall_sec: 900});
+						const run = pantheon.startRun("demo", "Verify migrations", undefined, {max_wall_sec: 900});
 			const fetched = pantheon.getRun(run.id);
 			const q = llm.query("classify", "ok");
-			return { keys, recalledLen: recalled.length, decisionCount: decisions.length, runStatus: fetched.run.status, maxWallSec: fetched.run.budget.max_wall_sec, q };
+			return { keys, recalledLen: recalled.length, runStatus: fetched.run.status, maxWallSec: fetched.run.budget.max_wall_sec, q };
 		`,
 	})
 	if err != nil {
@@ -207,7 +205,7 @@ func TestCodeModeMCPKeysFiveRolesAndPantheonHelpers(t *testing.T) {
 	if !strings.Contains(joined, "call") || !strings.Contains(joined, "flux") || !strings.Contains(joined, "prometheus") {
 		t.Fatalf("expected Object.keys(mcp) to include call, flux, prometheus, got %v", gotKeys)
 	}
-	if int(m["recalledLen"].(float64)) != 1 || int(m["decisionCount"].(float64)) != 1 || m["runStatus"] != "queued" || m["maxWallSec"] != float64(900) {
+	if int(m["recalledLen"].(float64)) != 1 || m["runStatus"] != "queued" || m["maxWallSec"] != float64(900) {
 		t.Fatalf("unexpected pantheon helper results: %+v", m)
 	}
 	if !strings.HasPrefix(m["q"].(string), "[fast]") {

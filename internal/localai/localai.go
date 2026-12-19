@@ -51,12 +51,6 @@ type CompleteRequest struct {
 	OCRContext   string   `json:"ocr_context,omitempty"`
 }
 
-// ClassifyCommandRequest asks for a risk tier and concise human gloss for a shell command.
-type ClassifyCommandRequest struct {
-	Command string `json:"command"`
-	Cwd     string `json:"cwd,omitempty"`
-}
-
 // CommandRisk holds the risk classification and <=6 word human gloss for a shell command.
 type CommandRisk struct {
 	Risk          RiskLevel `json:"risk"`
@@ -77,7 +71,6 @@ type Provider interface {
 	Status() ProviderStatus
 	Prewarm(ctx context.Context, req PrewarmRequest)
 	StreamComplete(ctx context.Context, req CompleteRequest, onDelta func(delta string)) (string, error)
-	ClassifyCommand(ctx context.Context, req ClassifyCommandRequest) (CommandRisk, error)
 	SummarizeTitle(ctx context.Context, req TabTitleRequest) (string, error)
 	OCRImage(ctx context.Context, imagePath string) (string, error)
 }
@@ -85,7 +78,6 @@ type Provider interface {
 // RemoteClient is the transport interface implemented by internal/tui.Client for remote microTask parity.
 type RemoteClient interface {
 	SuggestText(ctx context.Context, req CompleteRequest) (string, error)
-	ClassifyCommandRemote(ctx context.Context, req ClassifyCommandRequest) (CommandRisk, error)
 	SummarizeTitleRemote(ctx context.Context, req TabTitleRequest) (string, error)
 }
 
@@ -162,10 +154,6 @@ func (o *offProvider) Status() ProviderStatus                  { return o.status
 func (o *offProvider) Prewarm(context.Context, PrewarmRequest) {}
 func (o *offProvider) StreamComplete(context.Context, CompleteRequest, func(string)) (string, error) {
 	return "", nil
-}
-func (o *offProvider) ClassifyCommand(_ context.Context, req ClassifyCommandRequest) (CommandRisk, error) {
-	risk, _ := ClassifyCommandFast(req.Command)
-	return risk, nil
 }
 func (o *offProvider) SummarizeTitle(context.Context, TabTitleRequest) (string, error) {
 	return "", nil

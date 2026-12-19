@@ -359,14 +359,6 @@ func (s *Server) Handler() http.Handler {
 		{"agents.steer", "POST /api/v1/agents/{id}/steer", "Queue a mid-flight steering message for an active Agent", s.handleSteerAgentV2(), ps("space_id|Optional Space ID scope for readable name lookup"), ps("message*|Steering instruction for the Agent", "immediate|boolean|Interrupt the in-flight turn and apply steering at once")},
 		{"agents.stop", "POST /api/v1/agents/{id}/stop", "Stop an active Agent and cancel its worker run", s.handleStopAgentV2(), ps("space_id|Optional Space ID scope for readable name lookup"), ps("reason|Optional reason for stopping the Agent")},
 		{"blocked.answer", "POST /api/v1/blocked/{id}/answer", "Close an open Blocked item with Jan's answer", s.handleAnswerBlockedV2(), nil, ps("answer|string|Answer value or arbitrary JSON payload")},
-		{"sketches.create", "POST /api/v1/sketches", "Start a throwaway Sketch Agent with a living Preview and hold for reaction", s.handleStartSketch(), nil, ps("prompt*|Sketch idea or artifact request", "model|Optional explicit model override", "kind|Preview kind: static or dynamic")},
-		{"sketches.list", "GET /api/v1/sketches", "List throwaway Sketches with their Preview state", s.handleListSketches(), nil, nil},
-		{"sketches.iterate", "POST /api/v1/sketches/{id}/iterate", "Run a follow-up Sketch iteration and update its living Preview", s.handleIterateSketch(), nil, ps("message*|Follow-up change or reaction for the Sketch")},
-		{"sketches.promote", "POST /api/v1/sketches/{id}/promote", "Promote a Sketch transactionally into a real Space with an initial landed commit", s.handlePromoteSketch(), nil, ps("space_id|Optional target Space slug", "name|Optional Space display name", "stage|Optional initial Space stage")},
-		{"sketches.discard", "DELETE /api/v1/sketches/{id}", "Expire a Sketch Preview and mark the Sketch discarded", s.handleDiscardSketch(), nil, nil},
-		{"arenas.create", "POST /api/v1/arenas", "Start a 2 to 3 way creative Arena across distinct model families", s.handleStartArena(), nil, ps("space_id*|Target Space slug", "prompt*|Creative prompt for all Arena variants", "models|array|Optional explicit model IDs", "count|integer|Number of variants from 2 to 3")},
-		{"arenas.get", "GET /api/v1/arenas/{id}", "Get Arena variants, Previews, and pick or remix state", s.handleGetArena(), nil, nil},
-		{"arenas.pick", "POST /api/v1/arenas/{id}/pick", "Pick a winning Arena variant or launch a remix Agent from source variants", s.handlePickArena(), nil, ps("winner_agent_id|Winning variant Agent ID, readable name, or label", "remix_prompt|Plain-language remix instruction across source variants", "source_agent_ids|array|Optional variant Agent IDs to feed the remix Agent")},
 		{"guard.override", "POST /api/v1/guard/override", "Grant a single-use scoped override for one exact hard-denied command", s.handleGrantGuardOverride(), nil, ps("space_id|Space ID for the audit event", "agent_id|Agent ID that owns the blocked command", "blocked_id|Optional irreversible Blocked item to close", "command*|Exact blocked shell command", "rule|Hard-deny rule name", "reason*|Jan's reason for the single-use override")},
 
 		{"stream.events", "GET /api/v1/stream/events", "List recent Stream events", listEP("events", func(r *http.Request) ([]brain.Event, error) {
@@ -377,12 +369,9 @@ func (s *Server) Handler() http.Handler {
 		{"stream.compact", "POST /api/v1/stream/compact", "Select relevant earlier Stream turns verbatim against a follow-up query", s.handleSpotlightCompact(), nil, ps("project_id|Optional Space ID", "query*|Follow-up query to rank earlier turns against", "target_tokens|integer|Target token budget for kept turns")},
 		{"spotlight.score", "POST /api/v1/spotlight/score", "Score lines or items against a query using Pantheon Spotlight", s.handleSpotlightScore(), nil, ps("query*|Query or intent", "items*|array|Lines or items to score", "source|Optional source label", "thinking|Optional depth hint")},
 		{"stream.suggest", "POST /api/v1/stream/suggest", "Suggest inline ghost-text completion for the Stream composer", s.handleSuggestStream(), nil, ps("project_id|Optional mounted project ID for hot context", "prefix*|Current composer text before the cursor", "local_dir|Optional short path or basename of pinned local workspace", "git_branch|Optional active git branch in the pinned local workspace", "recent_files|array|Optional list of up to 6 recently referenced or edited filenames", "last_local_cmd|Optional summary of the most recent local command, exit code, and output snippet", "mode|Optional composer mode: normal, question, or command")},
-		{"micro.classify_cmd", "POST /api/v1/micro/classify-cmd", "Classify shell command risk level and produce a concise human gloss", s.handleMicroClassifyCmd(), nil, ps("command*|Shell command to classify", "cwd|Optional working directory")},
 		{"micro.tab_title", "POST /api/v1/micro/tab-title", "Generate a concise 2 to 4 word semantic terminal tab title", s.handleMicroTabTitle(), nil, ps("prompt|User prompt", "reply_snippet|Assistant reply snippet", "project|Optional mounted project ID")},
 		{"stream.promote", "POST /api/v1/stream/promote", "Promote an ephemeral Side-Peek exchange into the main Stream", s.handlePromotePeek(), nil, ps("session_id|Session ID (default 'default')", "project_id|Optional mounted project ID", "question|Single turn question (optional if turns array is supplied)", "answer|Single turn answer (optional if turns array is supplied)", "model|Optional model ID", "role|Optional work role", "turns|array|Ordered list of {question, answer, model, role} Side-Peek turns to append")},
 		{"stream.local_cmd", "POST /api/v1/stream/local-cmd", "Record a local shell command and output in Stream history for the Mouth", s.handleLocalCmd(), nil, ps("session_id|Session ID (default 'default')", "project_id|Optional mounted project ID", "command*|Shell command executed locally", "cwd|Local working directory", "exit_code|integer|Process exit status code", "duration_ms|integer|Execution duration in milliseconds", "output|Combined stdout/stderr output (capped at 32 KiB)", "truncated|boolean|Whether output was truncated")},
-		{"models.compare", "POST /api/v1/stream/compare", "Compare two models side by side", s.handleCompareModels(), nil, ps("message*|Prompt to compare", "model_a*|First model ID", "model_b*|Second model ID", "project_id|Optional project context")},
-		{"models.vote", "POST /api/v1/compare/vote", "Record a winner vote for an A/B model comparison", s.handleCompareVote(), nil, ps("model*|Winning model ID", "role|Work role (chat, code, fast, deep, review)")},
 		{"stream.agui", "GET /api/v1/agui/stream", "Subscribe to live server-sent events", s.handleAGUIStream, nil, nil},
 		{"realtime.stream", "GET /api/v1/realtime", "Subscribe to realtime state-change pulse events", s.handleRealtime, nil, nil},
 
@@ -390,7 +379,6 @@ func (s *Server) Handler() http.Handler {
 			return s.Brain.Store.ListRuns(r.Context(), r.URL.Query().Get("project_id"), 30)
 		}), ps("project_id|Optional project ID filter", "limit|integer|Maximum runs to return"), nil},
 		{"runs.start", "POST /api/v1/runs", "Start a durable worker run", s.handleStartRun(), nil, ps("project_id*|Target project slug", "brief*|Build brief and acceptance criteria", "role|Work role (code or deep)", "model|Optional explicit model override", "request_audit|boolean|Run opt-in cross-family blocker audit after checks", "repo_url|Optional Git repository URL to clone", "branch|Optional Git branch name", "mode|Worker mode override (auto, agent or bundle)", "live|boolean|Deploy the Space after the change lands", "budget|object|Per-run overrides: max_steps, max_wall_sec, max_tokens, max_input_tokens, max_cost_usd")},
-		{"runs.race", "POST /api/v1/runs/race", "Race two models in parallel worker runs", s.handleStartRace(), nil, ps("project_id*|Target project slug", "brief*|Build brief", "title|Optional race title", "model_a|First model ID", "model_b|Second model ID", "repo_url|Optional Git repository URL", "branch|Optional Git branch")},
 		{"runs.get", "GET /api/v1/runs/{id}", "Get worker run status and verdict", s.handleGetRun(), nil, nil},
 		{"runs.outcome", "GET /api/v1/runs/{id}/outcome", "Get a compact run outcome card computed from existing run, step, Forge, and tool-call rows", s.handleGetRunOutcome(), nil, nil},
 		{"runs.steps", "GET /api/v1/runs/{id}/steps", "Get live Step Rail and steering notes for a run", s.handleGetRunSteps(), nil, nil},
@@ -406,7 +394,6 @@ func (s *Server) Handler() http.Handler {
 		{"forge.undo", "POST /api/v1/forge/changes/{id}/undo", "Undo a landing with a revert commit for a mirrored Space or reset local-only main", s.handleUndoForgeChange(), ps("space_id|Space for an unqualified change number"), nil},
 		{"forge.abandon", "POST /api/v1/forge/changes/{id}/abandon", "Mark a Forge change as abandoned", s.handleAbandonForgeChange(), ps("space_id|Space for an unqualified change number"), nil},
 		{"forge.resolve", "POST /api/v1/forge/changes/{id}/resolve", "Resolve a conflicted change", s.handleResolveForgeChange(), ps("space_id|Space for an unqualified change number"), ps("notes|Optional resolution notes")},
-		{"forge.decide", "POST /api/v1/forge/changes/{id}/decide", "Approve, retry or decline a Forge decision", s.handleDecideForgeChange(), ps("space_id|Space for an unqualified change number"), ps("choice|Forge decision")},
 		{"forge.retry", "POST /api/v1/forge/changes/{id}/retry", "Start a new run for a failed or abandoned change", s.handleRetryForgeChange(), ps("space_id|Space for an unqualified change number"), ps("model|Optional configured model")},
 		{"forge.restore", "POST /api/v1/forge/changes/{id}/restore", "Restore an abandoned change when no live run was cancelled", s.handleRestoreForgeChange(), ps("space_id|Space for an unqualified change number"), nil},
 		{"forge.freeze", "POST /api/v1/forge/changes/{id}/freeze", "Freeze a Forge change into a BLAKE3 workspace checkpoint", s.handleFreezeForgeChange(), ps("space_id|Space for an unqualified change number"), ps("step_num|integer|Optional step number for checkpoint metadata")},
@@ -416,8 +403,6 @@ func (s *Server) Handler() http.Handler {
 		{"forge.delivery-events", "GET /api/v1/forge/changes/{id}/delivery-events", "List delivery, CI, repair and revert events", s.handleForgeDeliveryEvents(), ps("space_id|Space for an unqualified change number"), nil},
 		{"forge.xray", "GET /api/v1/forge/changes/{id}/xray", "List kernel and worker X-Ray security telemetry events for a Forge change", s.handleGetForgeXRay(), ps("space_id|Space for an unqualified change number", "limit|integer|Maximum X-Ray events to return"), nil},
 		{"spaces.symbols", "GET /api/v1/spaces/{id}/symbols", "Search indexed SCIP and AST symbols and callers for a Space", s.handleSearchSpaceSymbols(), ps("q|Symbol, file, or signature search query", "limit|integer|Maximum symbols to return"), nil},
-		{"lessons.space", "GET /api/v1/spaces/{id}/lessons", "List evidence-gated lessons with evidence counts and the rendered block", s.handleListSpaceLessons(), nil, nil},
-		{"lessons.status", "POST /api/v1/lessons/{id}/status", "Adopt or retire a lesson as a human action", s.handleSetLessonStatus(), nil, ps("status*|Lesson status (adopted or retired)")},
 		{"spaces.resume", "GET /api/v1/spaces/{id}/resume", "Get the deterministic Where-We-Are resume card for a Space", s.handleSpaceResume(), nil, nil},
 		{"spaces.make-live", "POST /api/v1/spaces/{id}/make-live", "Deploy and verify the landed app from Space source", s.handleSpaceMakeLive(), nil, ps("slug|DNS label starting with a letter, up to 41 characters", "dry_run|boolean|Render manifests without committing or applying")},
 		{"spaces.unlive", "DELETE /api/v1/spaces/{id}/live", "Remove the Space app and its persistent data", s.handleSpaceUnlive(), nil, nil},
@@ -433,11 +418,6 @@ func (s *Server) Handler() http.Handler {
 		{"watchers.run", "POST /api/v1/watchers/{id}/run", "Evaluate one watcher immediately", s.handleRunWatcher(), nil, nil},
 		{"incidents.list", "GET /api/v1/incidents", "List coalesced watcher incidents", s.handleListIncidents(), ps("space_id|Optional Space ID filter"), nil},
 
-		{"cook.start", "POST /api/v1/cook", "Run bounded Overnight Cook iterations and emit one Morning Reveal", s.handleStartCook(), nil, ps("space_id*|Target Space slug", "goal|Overnight cook goal", "until_at|RFC3339 stop time", "max_pool_used_pct|number|Pool used percentage ceiling, default 40", "max_runs|integer|Maximum bounded iterations, default 3")},
-		{"reveal.latest", "GET /api/v1/reveal/latest", "Read the latest Morning Reveal from the ordered event log", s.handleLatestReveal(), ps("space_id|Optional Space ID filter"), nil},
-
-		{"rsi.metrics", "GET /api/v1/rsi/metrics", "Read honest RSI friction and outcome metrics from the event log", s.handleRSIMetrics(), ps("since|RFC3339 timestamp or duration such as 24h"), nil},
-		{"myth.scout", "POST /api/v1/myth/scout", "Run one low-priority Myth Hunter scout and tuck at most one discovery into the next reveal", s.handleMythScout(), nil, nil},
 		{"remote-workers.enqueue", "POST /api/v1/remote-workers/jobs", "Enqueue a Mac or remote worker job that streams into an Agent row", s.guardRemoteWorkers(s.handleEnqueueRemoteJob()), nil, ps("worker_name|Remote worker name, default hermes", "agent_id|Agent row ID to stream into", "space_id|Space ID for the job", "repo|Repository directory name under the worker builds dir", "commit_rev|Git commit revision for the checked-out repo", "script_path*|Relative executable script path inside the repo", "args|array|String arguments passed directly to the executable", "args_json|array|JSON array alias for args")},
 		{"remote-workers.list", "GET /api/v1/remote-workers/jobs", "List queued, running, and completed remote worker jobs", s.guardRemoteWorkers(s.handleListRemoteJobs()), ps("worker_name|Optional worker name filter", "status|Optional status filter", "limit|integer|Maximum jobs to return"), nil},
 		{"remote-workers.claim", "POST /api/v1/remote-workers/{name}/claim", "Atomically claim the oldest queued job for a named remote worker", s.guardRemoteWorkers(s.handleClaimRemoteJob()), nil, nil},
@@ -506,24 +486,6 @@ func (s *Server) Handler() http.Handler {
 		{"brain.reflect", "POST /api/v1/brain/reflect", "Refresh project memory context", s.handleReflectBrain(), nil, ps("project_id|Project slug", "scope|Optional scope")},
 		{"brain.reindex", "POST /api/v1/brain/reindex", "Re-embed all active Brain claims using the configured embedding model", s.handleReindexBrain(), nil, ps("scope|Optional scope filter (global or project:<id>)")},
 		{"brain.compact", "POST /api/v1/brain/compact", "Compact older stream history into memory claims", s.handleBrainCompact(), nil, ps("project_id|Project slug", "session_id|Session ID")},
-
-		{"wake.decay", "POST /api/v1/momentum/decay-check", "Quietly park idle Building Spaces after 14 days without nagging cards", ep(http.StatusOK, func(r *http.Request) (any, error) {
-			n, err := s.Workflows.RunGentleMomentumCheck(r.Context())
-			return map[string]any{"parked_spaces": n, "decay_cards_created": 0}, err
-		}), nil, nil},
-		{"wake.check", "POST /api/v1/superpowers/wake-check", "Evaluate wake conditions on parked projects", ep(http.StatusOK, func(r *http.Request) (any, error) {
-			woken, err := s.Workflows.EvaluateWakeConditions(r.Context(), s.CodeMode.Web)
-			woken = nonNil(woken)
-			return map[string]any{"woken_projects": woken, "count": len(woken)}, err
-		}), nil, nil},
-		{"harvest.get", "GET /api/v1/superpowers/harvest", "Get opt-in spare-quota harvest policy", ep(http.StatusOK, func(r *http.Request) (any, error) {
-			return map[string]any{"policy": s.Workflows.GetHarvestPolicy(r.Context())}, nil
-		}), nil, nil},
-		{"harvest.set", "PUT /api/v1/superpowers/harvest", "Update opt-in spare-quota harvest policy", jsonEP(http.StatusOK, func(r *http.Request, req workflow.HarvestPolicy) (any, error) {
-			saved, err := s.Workflows.SaveHarvestPolicy(r.Context(), req)
-			return map[string]any{"policy": saved}, err
-		}), nil, ps("enabled|boolean|Enable or disable spare-quota harvesting", "min_remaining_pct|number|Minimum remaining quota percentage", "window_before_reset_min|integer|Minutes before reset window", "max_used_ceiling_pct|number|Maximum used ceiling percentage", "max_runs_per_pass|integer|Max maintenance tasks per pass")},
-		{"harvest.run", "POST /api/v1/superpowers/harvest/run", "Run spare-quota maintenance tasks", s.handleRunHarvest(), ps("force|boolean|Force run even outside reset window"), nil},
 
 		{"acp.call", "POST /api/v1/acp", "JSON-RPC Agent Client Protocol over HTTP", jsonEP(http.StatusOK, func(r *http.Request, req jsonRPCReq) (any, error) { return s.dispatchACP(r.Context(), req), nil }), nil, nil},
 		{"acp.ws", "GET /api/v1/acp/ws", "JSON-RPC Agent Client Protocol over WebSocket", s.handleACPWS, nil, nil},

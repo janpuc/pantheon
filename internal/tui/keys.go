@@ -116,8 +116,6 @@ func (m Model) handleEscape() (tea.Model, tea.Cmd) {
 		m.setComposerMode(modeNormal)
 	case m.cardSelected:
 		m.selectCard(-1)
-	case m.reveal != nil:
-		m.dismissReveal()
 	case m.uploadingFiles > 0 && m.uploadCancel != nil:
 		cancelAndClear(&m.uploadCancel)
 		m.clearUploadState()

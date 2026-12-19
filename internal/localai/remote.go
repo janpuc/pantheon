@@ -55,26 +55,6 @@ func (r *remoteProvider) StreamComplete(ctx context.Context, req CompleteRequest
 	return suffix, nil
 }
 
-func (r *remoteProvider) ClassifyCommand(ctx context.Context, req ClassifyCommandRequest) (CommandRisk, error) {
-	fast, auth := ClassifyCommandFast(req.Command)
-	if auth || r.client == nil {
-		return fast, nil
-	}
-	remoteCtx, cancel := context.WithTimeout(ctx, 1800*time.Millisecond)
-	defer cancel()
-	got, err := r.client.ClassifyCommandRemote(remoteCtx, req)
-	if err != nil || strings.TrimSpace(got.Gloss) == "" {
-		return fast, nil
-	}
-	got.Risk = NormalizeRiskLevel(string(got.Risk))
-	got.Gloss = SanitizeCommandGloss(got.Gloss)
-	// Never downgrade a deterministic destructive hit.
-	if fast.Risk == RiskDestructive {
-		got.Risk = RiskDestructive
-	}
-	return got, nil
-}
-
 func (r *remoteProvider) SummarizeTitle(ctx context.Context, req TabTitleRequest) (string, error) {
 	return r.remoteText(ctx, 2000*time.Millisecond,
 		func(c context.Context) (string, error) { return r.client.SummarizeTitleRemote(c, req) },

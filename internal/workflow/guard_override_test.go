@@ -109,3 +109,13 @@ func TestAgentToolShellUsesSingleUseGuardOverride(t *testing.T) {
 		t.Fatalf("replayed shell command was not hard-denied: %s failed=%v", out, failed)
 	}
 }
+
+func requireEventKind(t *testing.T, events []brain.OrderedEvent, kind string) {
+	t.Helper()
+	for _, ev := range events {
+		if ev.Kind == kind {
+			return
+		}
+	}
+	t.Fatalf("expected event %q in %+v", kind, events)
+}

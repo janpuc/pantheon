@@ -901,43 +901,6 @@ func (s *Server) handleAGUIStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) handleCompareModels() http.HandlerFunc {
-	return jsonEP(http.StatusOK, func(r *http.Request, req struct {
-		ProjectID string `json:"project_id"`
-		Message   string `json:"message"`
-		ModelA    string `json:"model_a"`
-		ModelB    string `json:"model_b"`
-	}) (any, error) {
-		if strings.TrimSpace(req.Message) == "" || strings.TrimSpace(req.ModelA) == "" || strings.TrimSpace(req.ModelB) == "" {
-			return nil, errStatus(http.StatusBadRequest, "message, model_a, and model_b are required")
-		}
-		type sideRes struct {
-			Model      string             `json:"model"`
-			Text       string             `json:"text"`
-			DurationMs int64              `json:"duration_ms"`
-			Tokens     int                `json:"tokens"`
-			CostUSD    float64            `json:"cost_usd"`
-			ToolTraces []engine.ToolTrace `json:"tool_traces,omitempty"`
-			Error      string             `json:"error,omitempty"`
-		}
-		runOne := func(model string) sideRes {
-			start := time.Now()
-			res, err := s.runMouthTurnWithObserver(r.Context(), chatRequest{SessionID: "compare", ProjectID: req.ProjectID, Message: req.Message, Model: model, Fork: true}, nil)
-			out := sideRes{Model: model, DurationMs: time.Since(start).Milliseconds()}
-			if err != nil {
-				out.Error = err.Error()
-				return out
-			}
-			out.Text, out.Tokens, out.ToolTraces = res.Text, res.InputTokens+res.OutputTokens, res.ToolTraces
-			out.CostUSD = router.EstimateCostUSD(model, res.InputTokens, res.CachedTokens, res.OutputTokens)
-			return out
-		}
-		var resA, resB sideRes
-		runParallel(func() { resA = runOne(req.ModelA) }, func() { resB = runOne(req.ModelB) })
-		return map[string]any{"prompt": req.Message, "a": resA, "b": resB}, nil
-	})
-}
-
 // --- Multimodal image artifact hydration ---
 
 // chatHistoryEvents is how many conversation events of this place the chat model reads,

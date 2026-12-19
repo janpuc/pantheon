@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/usage"
 	"github.com/janpuc/pantheon/internal/workflow"
 )
@@ -42,7 +43,6 @@ type v2Snapshot struct {
 	Blocked      []brain.BlockedItem        `json:"blocked"`
 	Previews     []brain.Preview            `json:"previews"`
 	Usage        map[string]usage.PlanQuota `json:"usage"`
-	LatestReveal *workflow.MorningReveal    `json:"latest_reveal,omitempty"`
 }
 
 func normalizedPreview(p brain.Preview) brain.Preview {
@@ -157,10 +157,6 @@ func (s *Server) handleV2Snapshot() http.HandlerFunc {
 				spaces[i].WhereWeAre = card
 			}
 		}
-		var latestReveal *workflow.MorningReveal
-		if reveal, rerr := s.latestMorningReveal(r.Context(), ""); rerr == nil {
-			latestReveal = reveal
-		}
 		return v2Snapshot{
 			WatermarkSeq: state.WatermarkSeq,
 			Spaces:       spaces,
@@ -168,7 +164,6 @@ func (s *Server) handleV2Snapshot() http.HandlerFunc {
 			Blocked:      state.Blocked,
 			Previews:     previews,
 			Usage:        quota,
-			LatestReveal: latestReveal,
 		}, nil
 	})
 }
@@ -459,4 +454,49 @@ func resolveEventsAfterCursor(r *http.Request) (int64, error) {
 		return 0, fmt.Errorf("after must be a non-negative event seq")
 	}
 	return seq, nil
+}
+
+func (s *Server) handleGrantGuardOverride() http.HandlerFunc {
+	return jsonEP(http.StatusOK, func(r *http.Request, req struct {
+		SpaceID   string `json:"space_id"`
+		AgentID   string `json:"agent_id"`
+		BlockedID string `json:"blocked_id"`
+		Command   string `json:"command"`
+		Rule      string `json:"rule"`
+		Reason    string `json:"reason"`
+	}) (any, error) {
+		spaceID, agentID := strings.TrimSpace(req.SpaceID), strings.TrimSpace(req.AgentID)
+		blockedID, cmd, rule, reason := strings.TrimSpace(req.BlockedID), strings.TrimSpace(req.Command), strings.TrimSpace(req.Rule), strings.TrimSpace(req.Reason)
+		if blockedID != "" && (cmd == "" || agentID == "" || spaceID == "") {
+			if item, err := s.Brain.Store.GetBlockedItem(r.Context(), blockedID); err == nil && item != nil {
+				spaceID = firstNonEmptyStr(spaceID, item.SpaceID)
+				agentID = firstNonEmptyStr(agentID, item.AgentID)
+				cmd = firstNonEmptyStr(cmd, item.Command)
+				rule = firstNonEmptyStr(rule, item.Rule)
+			} else if err != nil {
+				return nil, wrapNotFound(err, "blocked item", blockedID, http.StatusInternalServerError)
+			}
+		}
+		if reason == "" {
+			return nil, errStatus(http.StatusBadRequest, "reason is required")
+		}
+		if err := s.Brain.Store.GrantGuardOverride(r.Context(), spaceID, agentID, blockedID, cmd, rule, reason); err != nil {
+			if errors.Is(err, brain.ErrBlockedAlreadyClosed) {
+				return nil, errStatus(http.StatusConflict, "blocked item %s is already closed", blockedID)
+			}
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, errStatus(http.StatusNotFound, "blocked item %q not found", blockedID)
+			}
+			return nil, wrapErr(http.StatusBadRequest, err)
+		}
+		hash := router.CommandHash(cmd)
+		override := brain.GuardOverride{
+			AgentID: agentID, CommandHash: hash, SpaceID: spaceID, BlockedID: blockedID,
+			Command: cmd, Rule: rule, Reason: reason,
+		}
+		return map[string]any{
+			"granted": true, "override": override, "command_hash": hash,
+			"agent_id": agentID, "space_id": spaceID, "blocked_id": blockedID, "reason": reason,
+		}, nil
+	})
 }

@@ -29,7 +29,7 @@ import (
 const (
 	genAttemptTimeout       = 420 * time.Second
 	maxAgentTurns           = 60
-	fullAgentToolOutputs    = 4
+	fullAgentToolOutputs    = 24
 	agentNoEditTurns        = 12
 	agentFinishReserveTurns = 3
 	// agentVerifiedIdleTurns is how long an agent may keep going after the official
@@ -132,7 +132,6 @@ When a failing test depends on live behavior, use query_metrics or query_logs if
 	if inputs != "" {
 		out.Brief += "\n\nMaterialized input files (write downloadable output files to /workspace/.pantheon/outputs/):\n" + inputs
 	}
-	out.System = m.applyLessonsToSystem(ctx, in, out.System)
 	return out, nil
 }
 
@@ -182,10 +181,10 @@ func (a *agentConversation) request(in RunInput) engine.TurnRequest {
 
 func shortenAgentOutput(s string) string {
 	runes := []rune(s)
-	if len(runes) <= 1500 {
+	if len(runes) <= 4000 {
 		return s
 	}
-	return string(runes[:750]) + "\n[older tool output truncated]\n" + string(runes[len(runes)-750:])
+	return string(runes[:2000]) + "\n[older tool output truncated]\n" + string(runes[len(runes)-2000:])
 }
 
 type journalAgentTurn struct {
@@ -655,7 +654,7 @@ func isAgentVerificationCall(name, rawArgs string) bool {
 var (
 	agentVerifyCdPrefix   = regexp.MustCompile(`^cd\s+[\w./-]+\s*&&\s*`)
 	agentVerifyEnvPrefix  = regexp.MustCompile(`^(?:[A-Z_][A-Z0-9_]*=\S*\s+)+`)
-	agentVerifyCommand    = regexp.MustCompile(`^(?:go\s+(?:test|vet)|gofmt|npm\s+(?:run\s+build|test)|helm\s+lint|mise\s+x\s+\S+\s+--\s+helm\s+lint|go\s+run\s+\./tools/rsi)\b`)
+	agentVerifyCommand    = regexp.MustCompile(`^(?:go\s+(?:test|vet)|gofmt|npm\s+(?:run\s+build|test)|helm\s+lint|mise\s+x\s+\S+\s+--\s+helm\s+lint)\b`)
 	agentVerifyMutating   = regexp.MustCompile(`(?:^|\s)-{1,2}(?:w|c|fix|update|write|o|outputdir|coverprofile|cpuprofile|memprofile|blockprofile|mutexprofile|trace|test\.\w*profile|test\.trace|test\.outputdir)(?:[\s=]|$)`)
 	agentVerifyPipeFilter = regexp.MustCompile(`^(?:head|tail|grep|sort|uniq|wc|cat)\b`)
 )
@@ -971,13 +970,43 @@ func (a *agentConversation) recordToolOutcome(name string, failed bool) {
 	}
 }
 
+var codeCallRe = regexp.MustCompile(`\b(?:repo|pantheon|mcp|web|llm|artifacts)\.[a-zA-Z0-9_.]+`)
+
+func summarizeCodeScript(script string) string {
+	seen := map[string]bool{}
+	var calls []string
+	for _, m := range codeCallRe.FindAllString(script, 8) {
+		if !seen[m] {
+			seen[m] = true
+			calls = append(calls, m)
+			if len(calls) == 4 {
+				break
+			}
+		}
+	}
+	if len(calls) > 0 {
+		return strings.Join(calls, ", ")
+	}
+	for line := range strings.SplitSeq(script, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "//") || strings.HasPrefix(line, "/*") {
+			continue
+		}
+		return line
+	}
+	return ""
+}
+
 func (m *Manager) beginAgentTool(ctx context.Context, in RunInput, seq, attempt int, name, tool, args string) (*brain.RunStep, func(string, bool, bool)) {
-	var input struct{ Path, Command string }
+	var input struct{ Path, Command, Script, Pattern, Query string }
 	_ = json.Unmarshal([]byte(args), &input)
-	detail := strings.Join(strings.Fields(firstNonEmpty(input.Path, input.Command)), " ")
+	detail := strings.Join(strings.Fields(firstNonEmpty(input.Path, input.Command, input.Pattern, input.Query)), " ")
+	if detail == "" && tool == "code" && strings.TrimSpace(input.Script) != "" {
+		detail = summarizeCodeScript(input.Script)
+	}
 	detail = redact.RedactText(detail)
-	if runes := []rune(detail); len(runes) > 160 {
-		detail = string(runes[:160])
+	if runes := []rune(detail); len(runes) > 120 {
+		detail = string(runes[:120])
 	}
 	label := strings.TrimSpace(redact.RedactText(tool) + " " + detail)
 	st := newVisibleStep(in.RunID, in.ProjectID, seq, name, "tool", in.Role, in.Model, in.RouteReason, label)

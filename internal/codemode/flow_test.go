@@ -5,19 +5,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/janpuc/pantheon/internal/brain"
 )
 
 type fakeFlowController struct {
-	cook CookInput
 	live MakeLiveInput
-}
-
-func (f *fakeFlowController) StartOvernightCook(_ context.Context, in CookInput) (any, error) {
-	f.cook = in
-	return map[string]any{"space_id": in.SpaceID, "goal": in.Goal, "summary": "Morning Reveal ready"}, nil
 }
 
 func (f *fakeFlowController) MakeSpaceLive(_ context.Context, in MakeLiveInput) (any, error) {
@@ -47,7 +40,6 @@ func TestCodeModeFlowBindings(t *testing.T) {
 		t.Fatalf("DiscoverAPIs: %v", err)
 	}
 	for _, want := range []string{
-		"startCook(spaceId: string, goal: string",
 		"makeSpaceLive(spaceId: string",
 		"addCheckedRule(spaceId: string, title: string, kind:",
 		"listWatchers(spaceId?: string)",
@@ -60,13 +52,12 @@ func TestCodeModeFlowBindings(t *testing.T) {
 	}
 
 	res, err := engine.ExecuteCode(ctx, ExecRequest{ProjectID: "demo", Code: `
-const reveal = pantheon.startCook("demo", "Polish onboarding", { until_at: "2026-12-18T07:30:00Z", max_pool_used_pct: 40, max_runs: 2 });
 const live = pantheon.makeSpaceLive("demo", { slug: "demo-app", dry_run: true });
 const rule = pantheon.addCheckedRule("demo", "No forbidden tokens", "regex_forbid", { pattern: "FORBIDDEN" });
 const watcher = pantheon.addWatcher("demo", "ci", { every_sec: 60, config: { target: "main" } });
 const watchers = pantheon.listWatchers("demo");
 const card = pantheon.whereWeAre("demo");
-return { reveal, live, rule, watcher, watchers, card };
+return { live, rule, watcher, watchers, card };
 `})
 	if err != nil {
 		t.Fatalf("ExecuteCode: %v", err)
@@ -74,9 +65,6 @@ return { reveal, live, rule, watcher, watchers, card };
 	got, ok := res.Result.(map[string]any)
 	if !ok {
 		t.Fatalf("unexpected result: %#v", res.Result)
-	}
-	if flow.cook.SpaceID != "demo" || flow.cook.Goal != "Polish onboarding" || flow.cook.UntilAt.UTC() != time.Date(2026, 12, 18, 7, 30, 0, 0, time.UTC) || flow.cook.MaxPoolUsedPct != 40 || flow.cook.MaxRuns != 2 {
-		t.Fatalf("cook input = %+v", flow.cook)
 	}
 	if flow.live.SpaceID != "demo" || flow.live.Slug != "demo-app" || !flow.live.DryRun {
 		t.Fatalf("make-live input = %+v", flow.live)
@@ -106,7 +94,7 @@ return { reveal, live, rule, watcher, watchers, card };
 func TestCodeModeFlowBindingsRequireControllers(t *testing.T) {
 	engine := NewEngine(nil, nil, nil)
 	defer engine.Close()
-	if _, err := engine.ExecuteCode(context.Background(), ExecRequest{Code: `return pantheon.startCook("demo", "Polish");`}); err == nil || !strings.Contains(err.Error(), "flow controller not configured") {
+	if _, err := engine.ExecuteCode(context.Background(), ExecRequest{Code: `return pantheon.makeSpaceLive("demo");`}); err == nil || !strings.Contains(err.Error(), "flow controller not configured") {
 		t.Fatalf("expected missing flow controller error, got %v", err)
 	}
 	if _, err := engine.ExecuteCode(context.Background(), ExecRequest{Code: `return pantheon.addCheckedRule("demo", "Rule", "regex_forbid", { pattern: "x" });`}); err == nil || !strings.Contains(err.Error(), "brain store not configured") {
