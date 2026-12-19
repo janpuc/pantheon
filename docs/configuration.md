@@ -125,7 +125,7 @@ roles:
   microTask: ""                   # Tier 3: local or tiny model for ghost text and slugs
   microTaskFallback: ""
   deep:
-    primary: ""                   # Tier 0 Frontier: strictly request-only (/deep), never auto-routed
+    primary: ""                   # Tier 0 Frontier: strictly request-only, never auto-routed
     fallbacks: []
 
 brain:
@@ -242,7 +242,7 @@ In agent mode on an existing Space, the automatic Go sensors are scoped to the c
 
 ### 4-Tier Model Routing Summary
 
-- **Tier 0 Frontier (`deep`):** strictly request-only (invoked via explicit `/deep` or user request, never auto-selected by background workflows).
+- **Tier 0 Frontier (`deep`):** strictly request-only (invoked when you ask for a deep consult or second opinion, never auto-selected by background workflows).
 - **Tier 1 Primary (`chat`, `code`, `review`):** `chat` is pinned for interactive Stream turns. `code` drives worker runs with quota-aware failover. `review` performs opt-in cross-family verification.
 - **Tier 2 Utility (`fast`):** handles Sparks, RLM `llm.map`, titles, and asynchronous Brain memory distillation.
 - **Tier 3 Micro-Task (`microTask`):** powers sub-second autocomplete, next-step chips, shell risk glosses, command triage, and terminal tab titles.

@@ -327,3 +327,15 @@ func (r *StatusReporter) ClearKittyImages() {
 		_, _ = io.WriteString(r.w, KittyClearAllSeq)
 	}
 }
+
+// DeleteKittyImage frees one evicted Kitty Graphics image from terminal memory.
+func (r *StatusReporter) DeleteKittyImage(id uint32) {
+	if r == nil || id == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.enabled && r.w != nil {
+		_, _ = io.WriteString(r.w, KittyDeleteImageSeq(id))
+	}
+}

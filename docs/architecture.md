@@ -2,16 +2,16 @@
 
 Pantheon is designed as a lean, single-binary control plane (`pantheond`) paired with optional Kubernetes-native durability and execution components. Every piece plays one clear physical role inside your cluster.
 
-## Brain, Mouth, and Hands
+## Brain, Stream, and Hands
 
 - **The Brain (`pantheond`, Memory, Durable state):** Remembers every project across sessions with RRF hybrid search (in-process BM25, trigram similarity, optional embeddings, and PostgreSQL `tsvector` or `pg_trgm` boosts when available), journals every run step in Postgres, and routes each role to the right model under one declarative policy.
-- **The Mouth (`Stream`, `The Forge`, TUI, Embedded SSH, Mobile PWA):** Gives you two calm surfaces across phone, browser, and terminal. Delivers 0ms offline-first IndexedDB PWA sync, PostgreSQL `LISTEN / NOTIFY` realtime pulses, modern terminal protocols (`DEC 2026`, `OSC 9;4`, `OSC 99`, Kitty Graphics), and WebAuthn `PRF` Passkeys.
+- **The Stream (TUI, Embedded SSH, Mobile PWA):** Gives you one calm surface across phone, browser, and terminal. Delivers 0ms offline-first IndexedDB PWA sync, PostgreSQL `LISTEN / NOTIFY` realtime pulses, modern terminal protocols (`DEC 2026`, `OSC 9;4`, `OSC 99`, Kitty Graphics), and WebAuthn `PRF` Passkeys.
 - **The Hands (`SandboxWarmPool`, `k8s-job` workers, Code Mode, Landlock):** Claims pre-warmed sandboxes in roughly 0.3 to 0.9 seconds with modular Kubernetes `ImageVolume` toolchains and Linux `Landlock` LSM confinement, executes QuickJS-WASM Code Mode, runs sensors automatically, breaks stuck loops, and lands verified changes directly in The Forge.
 
 Live execution loop:
 
 ```text
-Mouth (Stream, The Forge, TUI, SSH) -> Brain (Policy, RRF Memory, Postgres) -> Hands (WarmPool, Landlock, Code Mode) -> The Forge (Land, Undo, Freeze, Fork)
+Stream (TUI, SSH, PWA) -> Brain (Policy, Message Board, Postgres) -> Hands (WarmPool, Landlock, Code Mode) -> Git Origin (Land, Undo, Freeze, Fork)
 ```
 
 ## System Topology

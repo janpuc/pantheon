@@ -304,7 +304,7 @@ The build shows up in the conversation as a run card. It says what happens now i
 - **Details:** press `Tab` and `Enter` on the card in the TUI, or click it in the PWA, to unfold the checks, the diff and the steps inline.
 - **Undo:** a delivered card offers `u` in the TUI and an Undo button in the PWA. Undo pushes a revert, never a force push.
 - **Review Spaces:** in a Space set to review delivery, a ready card offers Deliver instead.
-- **Change history:** `/changes` in the TUI or the History entry of the PWA menu opens the full change graph over the Stream. Fork, freeze, export, restore and abandon live there. `Esc` closes it.
+- **Work cards and agent view:** Work appears as one card per run in the Stream. Press `Tab` to focus a card, `Enter` to watch the read-only agent transcript, or `u` to undo a landed change. `Esc` returns to the Stream.
 
 If you also attached an external `repo_url` and forge token, Pantheon mirrors `main` automatically on delivery.
 

@@ -376,7 +376,7 @@ func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRen
 	failover := it.RouteReason != "" && !strings.HasPrefix(it.RouteReason, "pinned") && it.RouteReason != "explicit" && it.RouteReason != "project pinned" && it.RouteReason != "policy primary"
 	switch {
 	case frontier || wRole == "deep":
-		tag := "Frontier  " + modelName(it.Model) + pick(wRole == "deep", "  asked with /deep", "")
+		tag := "Frontier  " + modelName(it.Model) + pick(wRole == "deep", "  deep consult", "")
 		add("   "+theme.BadgeNote.Render(clipText(tag, contentW)), "", "")
 	case it.Model != "" && (failover || (opts.DefaultModel != "" && it.Model != opts.DefaultModel && wRole == "chat")):
 		tag := modelName(it.Model) + pick(failover, "  "+sanitizeForgeDisplayText(it.RouteReason), "")

@@ -16,8 +16,8 @@ func agentViewModel(t *testing.T, w, h int, extraSteps int) Model {
 	m := testModel(t, w, h)
 	m.project = "clock"
 	started := testClock.Add(-72 * time.Second)
-	parent := V2Agent{Agent: brain.Agent{ID: "run-1", SpaceID: "clock", Name: "fix-preview", Intent: "A one-page web app showing the current time in Kraków, New York and Tokyo", Status: "running", Model: "deepseek-v4.1-flash", StartedAt: started}}
-	helper := V2Agent{Agent: brain.Agent{ID: "run-1-h", ParentID: "run-1", SpaceID: "clock", Name: "preview-review", Status: "running", Model: "claude-opus-5.5", StartedAt: testClock.Add(-9 * time.Second)}, LatestStepSummary: "capture localhost:8080"}
+	parent := V2Agent{Agent: brain.Agent{ID: "run-1", SpaceID: "clock", Name: "fix-preview", Intent: "A one-page web app showing the current time in Kraków, New York and Tokyo", Status: "running", Model: "test/worker-model", StartedAt: started}}
+	helper := V2Agent{Agent: brain.Agent{ID: "run-1-h", ParentID: "run-1", SpaceID: "clock", Name: "preview-review", Status: "running", Model: "test/helper-model", StartedAt: testClock.Add(-9 * time.Second)}, LatestStepSummary: "capture localhost:8080"}
 	m.agents = []V2Agent{parent, helper}
 	m.forgeChanges = []brain.ForgeChange{{ID: "ch-1", RunID: "run-1", SpaceID: "clock", Number: 1, Title: "Go world clock web app", Status: brain.ForgeStatusForging}}
 	steps := []brain.RunStep{
@@ -43,9 +43,9 @@ func agentViewModel(t *testing.T, w, h int, extraSteps int) Model {
 func TestAgentViewIsAReadOnlyTranscript(t *testing.T) {
 	m := agentViewModel(t, 90, 30, 0)
 	plain := stripOSCAndCSI(m.View())
-	for _, want := range []string{"‹ clock #1 · Go world clock web app", "working 1:12", "fix-preview", "deepseek-v4.1-flash",
+	for _, want := range []string{"‹ clock #1 · Go world clock web app", "working 1:12", "fix-preview", "worker-model",
 		"The app works on its own server", "✓ write  main.go", "✓ run    go test ./...", "× check  preview shows template text",
-		"3 of 4 passed", "https://pantheon.example.com/preview/chg-1/", "↳ preview-review · claude-opus-5.5", "Enter watch helper", "Esc back"} {
+		"3 of 4 passed", "https://pantheon.example.com/preview/chg-1/", "↳ preview-review · helper-model", "Enter watch helper", "Esc back"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("expected %q in:\n%s", want, plain)
 		}
@@ -128,5 +128,28 @@ func TestAgentViewTakesNoTypingAndFitsNarrow(t *testing.T) {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("expected %q at 60 columns:\n%s", want, plain)
 		}
+	}
+}
+
+// Long preview URLs wrap without clipping so terminals without OSC 8 keep every character,
+// and open questions plus local access marks stay visible in the agent view.
+func TestAgentViewWrapsLongURLAndShowsQuestionsAndLocalMark(t *testing.T) {
+	m := agentViewModel(t, 60, 26, 0)
+	longURL := "https://pantheon.example.com/preview/chg-01MA6W2B9999999999999/index.html"
+	m.focusedAgentDetail.Previews = []brain.Preview{{ID: "p", AgentID: "run-1", URL: longURL, Status: "ready"}}
+	m.blocked = []brain.BlockedItem{{ID: "q1", SpaceID: "clock", AgentID: "run-1", Kind: brain.KindQuestion, Title: "Keep 24h clock?", Options: []string{"Yes", "No"}, Default: "Yes", OpenedAt: testClock}}
+	m.localOn = true
+	m.herePath = "/tmp/clock"
+	m.refreshViewportContent()
+	plain := stripOSCAndCSI(m.View())
+	joined := strings.ReplaceAll(strings.ReplaceAll(plain, "\n", ""), " ", "")
+	if !strings.Contains(joined, longURL) {
+		t.Fatalf("preview URL was clipped instead of wrapped at 60 cols:\n%s", plain)
+	}
+	if !strings.Contains(plain, "Keep 24h clock?") {
+		t.Fatalf("agent view must show its open question:\n%s", plain)
+	}
+	if !strings.Contains(plain, "⇄ local read/write") {
+		t.Fatalf("local access mark must stay visible in agent view:\n%s", plain)
 	}
 }

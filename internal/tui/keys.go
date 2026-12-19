@@ -270,7 +270,7 @@ func (m Model) slashMatches() []SlashCommand {
 	return m.matchingSlashCommands(m.composer.Value())
 }
 
-// localShellAllowed is Law 1: the ! shell touches this machine only after /local.
+// localShellAllowed allows ! shell commands when not over SSH and turns local access on.
 func (m Model) localShellAllowed() bool { return !m.isSSH && strings.TrimSpace(m.herePath) != "" }
 
 func (m Model) localShellNotice() string {

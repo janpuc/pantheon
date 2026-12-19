@@ -32,11 +32,11 @@ func TestDumpScreens(t *testing.T) {
 	}
 	args := func(v map[string]any) json.RawMessage { b, _ := json.Marshal(v); return b }
 	conversation := func(m Model) Model {
-		m.status = &StatusPayload{Version: "v2.4.1", ForegroundModel: "alibaba/deepseek-v4.1-flash"}
+		m.status = &StatusPayload{Version: "v2.6.2", ForegroundModel: "test/chat-model"}
 		m.items = []ChatItem{
 			{Role: "user", Text: "Why does the todo test fail on PATCH?", CreatedAt: testClock},
 			{
-				Role: "assistant", Model: "alibaba/deepseek-v4.1-flash", WorkRole: "chat", CreatedAt: testClock,
+				Role: "assistant", Model: "test/chat-model", WorkRole: "chat", CreatedAt: testClock,
 				InputTokens: 12840, CachedTokens: 11020, OutputTokens: 412, DurationMs: 6200,
 				Text: "The handler returns 400 for an unknown id because it parses the body before it looks the todo up.\n\nSwap the two steps in `server.go` so a missing todo answers 404 first.",
 				ToolTraces: []engine.ToolTrace{
@@ -46,7 +46,7 @@ func TestDumpScreens(t *testing.T) {
 				},
 			},
 			{Role: "user", Text: "Fix it", CreatedAt: testClock},
-			{Role: "assistant", Model: "alibaba/deepseek-v4.1-flash", WorkRole: "chat", Streaming: true, StartedAt: testClock.Add(-4 * time.Second), Text: "Moving the lookup above the body parse"},
+			{Role: "assistant", Model: "test/chat-model", WorkRole: "chat", Streaming: true, StartedAt: testClock.Add(-4 * time.Second), Text: "Moving the lookup above the body parse"},
 		}
 		m.streaming = true
 		m.refreshViewportContent()
@@ -82,12 +82,25 @@ func TestDumpScreens(t *testing.T) {
 	}
 	dump("mock-empty-90x30", testModel(t, 90, 30))
 	dump("mock-working-90x30", clock(90, 30, "working"))
+	dump("mock-landed-180x60", clock(180, 60, "landed"))
 	dump("mock-landed-90x60", clock(90, 60, "landed"))
 	dump("mock-landed-60x24", clock(60, 24, "landed"))
 	dump("mock-working-60x24", clock(60, 24, "working"))
 	focused := clock(90, 30, "landed")
 	focused.setTranscriptFocus(true)
 	dump("mock-focused-90x30", focused)
+	dump("mock-agent-90x30", agentViewModel(t, 90, 30, 0))
+	dump("mock-agent-60x24", agentViewModel(t, 60, 24, 0))
+	dump("mock-agent-180x60", agentViewModel(t, 180, 60, 0))
+	loc := clock(90, 30, "landed")
+	loc.localOn, loc.herePath = true, "/home/user/dev/clock"
+	loc.resizeLayout()
+	loc.refreshViewportContent()
+	dump("mock-local-90x30", loc)
+	qm := clock(60, 24, "working")
+	qm.blocked = []brain.BlockedItem{{ID: "q1", SpaceID: "clock", AgentID: "run-1", Kind: brain.KindQuestion, Title: "Follow the system theme until one is chosen?", Options: []string{"Yes", "No"}, Default: "Yes", OpenedAt: testClock}}
+	qm.focusQuestion(0)
+	dump("mock-question-60x24", qm)
 
 	for _, size := range [][2]int{{120, 36}, {80, 24}} {
 		w, h := size[0], size[1]

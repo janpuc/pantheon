@@ -63,7 +63,7 @@ The mobile layout is built around thumb-reachable controls and progressive discl
 
 ### One Pane
 
-- **Stream** is the only surface: your conversation with live streaming, the Action Rail, file and camera attachments, the `?` Side-Peek button and the composer. Switch Spaces with the picker in the header.
+- **Stream** is the only surface: your conversation with live streaming, the Action Rail, file and camera attachments, the `?` side question button and the composer. Switch Spaces with the picker in the header.
 - **Run cards**: work you ask for shows up in the conversation as a card. It says what happens now in plain words, lists every agent that joined, and ends with `Delivered #13, +117 -18, verified` or one sentence on why it could not finish. Tap a card to unfold the checks, the diff and the steps. A delivered card has an **Undo** button for as long as the change can be undone. In a Space set to review delivery a ready card has **Deliver** instead.
 - **History** opens the change history over the Stream. A counter shows how many changes wait. Fork, freeze, export, restore and abandon live there. Close it with the `×` button or `Esc`.
 

@@ -580,7 +580,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			delete(m.kittyFetching, fmt.Sprintf("%s:%d", msg.artifactID, msg.maxCols))
 		}
 		if msg.err == nil && msg.entry.seq != "" && m.kittyCache != nil {
-			m.kittyCache.Put(kittyImgCacheKey{artifactID: msg.artifactID, maxCols: msg.maxCols}, msg.entry)
+			for _, id := range m.kittyCache.Put(kittyImgCacheKey{artifactID: msg.artifactID, maxCols: msg.maxCols}, msg.entry) {
+				m.statusReporter.DeleteKittyImage(id)
+			}
 			m.refreshViewportContent()
 		}
 	case tickMsg:
@@ -2226,20 +2228,23 @@ func (m *Model) cmdFetchInlineImage(art brain.Artifact, maxCols int) tea.Cmd {
 		return nil
 	}
 	m.kittyFetching[fetchKey] = true
+	w, _ := m.dims()
+	maxRows := inlineImageMaxRows(w)
+	imgID := kittyImageIDForArtifact(art.ID)
 	client, artID, fname := m.client, art.ID, art.Filename
 	return withTimeoutCmd(20*time.Second, func(ctx context.Context) tea.Msg {
 		data, err := client.FetchArtifactBytes(ctx, artID)
 		if err != nil {
 			return inlineImageLoadedMsg{artifactID: artID, maxCols: cols, err: err}
 		}
-		seq, c, r, origW, origH, err := RenderKittyThumbnail(data, kittyImageIDForArtifact(artID), cols, kittyMaxRows)
+		seq, c, r, origW, origH, err := RenderKittyThumbnail(data, imgID, cols, maxRows)
 		if err != nil {
 			return inlineImageLoadedMsg{artifactID: artID, maxCols: cols, err: err}
 		}
 		return inlineImageLoadedMsg{
 			artifactID: artID,
 			maxCols:    cols,
-			entry:      kittyImgEntry{seq: seq, cols: c, rows: r, origW: origW, origH: origH, filename: fname},
+			entry:      kittyImgEntry{imgID: imgID, seq: seq, cols: c, rows: r, origW: origW, origH: origH, decodedBytes: kittyDecodedBytes(origW, origH, c, r), filename: fname},
 		}
 	})
 }

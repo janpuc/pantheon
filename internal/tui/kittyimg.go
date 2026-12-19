@@ -27,13 +27,23 @@ const (
 	// KittyClearAllSeq deletes all placed Kitty Graphics images cleanly.
 	KittyClearAllSeq = "\x1b_Ga=d,d=A,q=2\x1b\\"
 
-	kittyImgCacheMax = 24
-	kittyMaxCols     = 48
-	kittyMaxRows     = 14
-	kittyChunkSize   = 4096
-	kittyCellPxW     = 12
-	kittyCellPxH     = 24
+	kittyImgCacheMax     = 24
+	kittyMaxDecodedBytes = 8_000_000 // Stay under Rex's 10 MB per-block silent eviction.
+	kittyMaxCols         = 48
+	kittyMaxRows         = 14
+	kittyNarrowMaxRows   = 7 // 5 to 7 row thumbnails at 60 columns.
+	kittyChunkSize       = 4096
+	kittyCellPxW         = 12
+	kittyCellPxH         = 24
 )
+
+// KittyDeleteImageSeq deletes one placed Kitty Graphics image and frees its terminal memory.
+func KittyDeleteImageSeq(id uint32) string {
+	if id == 0 {
+		return ""
+	}
+	return fmt.Sprintf("\x1b_Ga=d,d=i,i=%d,q=2\x1b\\", id)
+}
 
 // SupportsKittyGraphics reports whether inline Kitty Graphics Protocol rendering is enabled and supported.
 func SupportsKittyGraphics(isTTY, inlineEnabled, isSSH bool, getenv func(string) string) bool {
@@ -47,11 +57,11 @@ func SupportsKittyGraphics(isTTY, inlineEnabled, isSSH bool, getenv func(string)
 	if term == "dumb" {
 		return false
 	}
-	if getenv("KITTY_WINDOW_ID") != "" || getenv("GHOSTTY_RESOURCES_DIR") != "" || getenv("WEZTERM_EXECUTABLE") != "" || getenv("WEZTERM_PANE") != "" {
+	if getenv("KITTY_WINDOW_ID") != "" || getenv("GHOSTTY_RESOURCES_DIR") != "" || getenv("WEZTERM_EXECUTABLE") != "" || getenv("WEZTERM_PANE") != "" || getenv("REX_SESSION") != "" {
 		return true
 	}
 	tp := strings.ToLower(strings.TrimSpace(getenv("TERM_PROGRAM")))
-	for _, known := range []string{"ghostty", "kitty", "wezterm"} {
+	for _, known := range []string{"ghostty", "kitty", "wezterm", "rex"} {
 		if strings.Contains(tp, known) || strings.Contains(term, known) {
 			return true
 		}
@@ -94,12 +104,14 @@ type kittyImgCacheKey struct {
 }
 
 type kittyImgEntry struct {
-	seq      string
-	cols     int
-	rows     int
-	origW    int
-	origH    int
-	filename string
+	imgID        uint32
+	seq          string
+	cols         int
+	rows         int
+	origW        int
+	origH        int
+	decodedBytes int
+	filename     string
 }
 
 type kittyCacheNode struct {
@@ -107,22 +119,33 @@ type kittyCacheNode struct {
 	val kittyImgEntry
 }
 
-// kittyImgCache is a bounded LRU cache of pre-encoded Kitty Graphics thumbnails.
+// kittyImgCache is a bounded LRU cache of pre-encoded Kitty Graphics thumbnails,
+// enforcing both an entry cap and a decoded RGBA byte budget (4 bytes per pixel).
 type kittyImgCache struct {
-	mu      sync.Mutex
-	cap     int
-	order   *list.List
-	entries map[kittyImgCacheKey]*list.Element
+	mu        sync.Mutex
+	cap       int
+	maxBytes  int
+	usedBytes int
+	order     *list.List
+	entries   map[kittyImgCacheKey]*list.Element
 }
 
 func newKittyImgCache(capacity int) *kittyImgCache {
+	return newKittyImgCacheWithBudget(capacity, kittyMaxDecodedBytes)
+}
+
+func newKittyImgCacheWithBudget(capacity, maxBytes int) *kittyImgCache {
 	if capacity <= 0 {
 		capacity = kittyImgCacheMax
 	}
+	if maxBytes <= 0 {
+		maxBytes = kittyMaxDecodedBytes
+	}
 	return &kittyImgCache{
-		cap:     capacity,
-		order:   list.New(),
-		entries: make(map[kittyImgCacheKey]*list.Element, capacity),
+		cap:      capacity,
+		maxBytes: maxBytes,
+		order:    list.New(),
+		entries:  make(map[kittyImgCacheKey]*list.Element, capacity),
 	}
 }
 
@@ -140,9 +163,11 @@ func (c *kittyImgCache) Get(key kittyImgCacheKey) (kittyImgEntry, bool) {
 	return el.Value.(kittyCacheNode).val, true
 }
 
-func (c *kittyImgCache) Put(key kittyImgCacheKey, val kittyImgEntry) {
+// Put inserts or replaces an entry and returns any evicted image IDs so the caller can
+// free their terminal placements.
+func (c *kittyImgCache) Put(key kittyImgCacheKey, val kittyImgEntry) []uint32 {
 	if c == nil {
-		return
+		return nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -152,14 +177,22 @@ func (c *kittyImgCache) Put(key kittyImgCacheKey, val kittyImgEntry) {
 	if c.entries == nil {
 		c.entries = make(map[kittyImgCacheKey]*list.Element, c.cap)
 	}
-	if el, ok := c.entries[key]; ok {
-		el.Value = kittyCacheNode{key: key, val: val}
-		c.order.MoveToFront(el)
-		return
+	if c.maxBytes <= 0 {
+		c.maxBytes = kittyMaxDecodedBytes
 	}
-	el := c.order.PushFront(kittyCacheNode{key: key, val: val})
-	c.entries[key] = el
-	for c.order.Len() > c.cap {
+	if el, ok := c.entries[key]; ok {
+		old := el.Value.(kittyCacheNode).val
+		c.usedBytes = max(0, c.usedBytes-max(0, old.decodedBytes))
+		el.Value = kittyCacheNode{key: key, val: val}
+		c.usedBytes += max(0, val.decodedBytes)
+		c.order.MoveToFront(el)
+	} else {
+		el := c.order.PushFront(kittyCacheNode{key: key, val: val})
+		c.entries[key] = el
+		c.usedBytes += max(0, val.decodedBytes)
+	}
+	var evicted []uint32
+	for c.order.Len() > 1 && (c.order.Len() > c.cap || c.usedBytes > c.maxBytes) {
 		tail := c.order.Back()
 		if tail == nil {
 			break
@@ -167,7 +200,12 @@ func (c *kittyImgCache) Put(key kittyImgCacheKey, val kittyImgEntry) {
 		node := tail.Value.(kittyCacheNode)
 		delete(c.entries, node.key)
 		c.order.Remove(tail)
+		c.usedBytes = max(0, c.usedBytes-max(0, node.val.decodedBytes))
+		if node.val.imgID != 0 {
+			evicted = append(evicted, node.val.imgID)
+		}
 	}
+	return evicted
 }
 
 func (c *kittyImgCache) Len() int {
@@ -179,6 +217,15 @@ func (c *kittyImgCache) Len() int {
 	return len(c.entries)
 }
 
+func (c *kittyImgCache) UsedBytes() int {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.usedBytes
+}
+
 func (c *kittyImgCache) Clear() {
 	if c == nil {
 		return
@@ -186,6 +233,7 @@ func (c *kittyImgCache) Clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	clear(c.entries)
+	c.usedBytes = 0
 	if c.order != nil {
 		c.order.Init()
 	}
@@ -227,10 +275,7 @@ func RenderKittyThumbnail(imgData []byte, imgID uint32, maxCols, maxRows int) (s
 	}
 
 	// Downscale proportionally via CatmullRom to fit within (cols*cellPxW, rows*cellPxH).
-	targetMaxW, targetMaxH := cols*kittyCellPxW, rows*kittyCellPxH
-	scale := min(1.0, min(float64(targetMaxW)/float64(origW), float64(targetMaxH)/float64(origH)))
-	dstW := max(1, int(math.Round(float64(origW)*scale)))
-	dstH := max(1, int(math.Round(float64(origH)*scale)))
+	dstW, dstH := kittyThumbDimensions(origW, origH, cols, rows)
 
 	var outImg image.Image = src
 	if dstW != origW || dstH != origH {
@@ -280,8 +325,27 @@ func RenderInlineImageBlock(theme Theme, entry kittyImgEntry) string {
 	return entry.seq + "\n" + caption
 }
 
+func kittyThumbDimensions(origW, origH, cols, rows int) (int, int) {
+	if origW <= 0 || origH <= 0 || cols <= 0 || rows <= 0 {
+		return 0, 0
+	}
+	targetMaxW, targetMaxH := cols*kittyCellPxW, rows*kittyCellPxH
+	scale := min(1.0, min(float64(targetMaxW)/float64(origW), float64(targetMaxH)/float64(origH)))
+	return max(1, int(math.Round(float64(origW)*scale))), max(1, int(math.Round(float64(origH)*scale)))
+}
+
+// kittyDecodedBytes returns the RGBA decoded byte size of a thumbnail (4 bytes per pixel).
+func kittyDecodedBytes(origW, origH, cols, rows int) int {
+	dstW, dstH := kittyThumbDimensions(origW, origH, cols, rows)
+	return dstW * dstH * 4
+}
+
 func inlineImageMaxCols(availWidth int) int {
 	return max(12, min(kittyMaxCols, availWidth-6))
+}
+
+func inlineImageMaxRows(availWidth int) int {
+	return pick(availWidth <= 70, kittyNarrowMaxRows, kittyMaxRows)
 }
 
 func renderAttachmentImages(theme Theme, arts []brain.Artifact, availWidth int, enabled bool, cache *kittyImgCache) string {

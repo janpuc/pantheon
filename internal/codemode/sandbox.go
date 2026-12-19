@@ -554,6 +554,8 @@ declare const pantheon: {
   retain(statementOrClaim: string | { scope?: string; layer?: string; statement: string; confidence?: number; about?: string[] }, scope?: string, layer?: string, confidence?: number): { id: string };
   // Leave a note on the message board for the next run. about names other Spaces that should read it too.
   post(note: string, about?: string[]): { id: string };
+  // List or audit notes on the message board, filtered by scope, author or exact model.
+  listNotes(opts?: { scope?: string; author?: string; model?: string; limit?: number; all?: boolean }): Array<{ id: string; scope: string; layer: string; statement: string; author?: string; model?: string; about?: string[] }>;
   recallAcrossProjects(query: string, limit?: number): Array<{ id: string; scope: string; layer: string; statement: string; score: number }>;
   // Start a worker only when the user asks to change files in a Space. Answer questions, planning, reviews and research in the conversation.
   startRun(projectId: string, prompt: string, repoUrl?: string, budget?: { max_steps?: number; max_wall_sec?: number; max_tokens?: number; max_input_tokens?: number; max_cost_usd?: number }): { id: string; project_id: string; status: string; model?: string; budget: any };
@@ -876,16 +878,36 @@ func (e *Engine) ExecuteCode(ctx context.Context, req ExecRequest) (*ExecResult,
 
 // --- Table-driven Host-Bridge Registry ---
 
-type hostArgs []*qjs.Value
+// hostArgs holds JSON-encoded arguments serialized inside QuickJS before crossing the
+// WASM bridge, avoiding fastschema/qjs QJS_JSONStringify buffer corruption on objects.
+type hostArgs []json.RawMessage
 
 func (a hostArgs) has(i int) bool {
-	return i < len(a) && a[i] != nil && !a[i].IsUndefined() && !a[i].IsNull()
+	if i < 0 || i >= len(a) {
+		return false
+	}
+	raw := bytes.TrimSpace(a[i])
+	return len(raw) > 0 && !bytes.Equal(raw, []byte("null"))
+}
+func (a hostArgs) isObject(i int) bool {
+	if !a.has(i) {
+		return false
+	}
+	raw := bytes.TrimSpace(a[i])
+	return raw[0] == '{' || raw[0] == '['
 }
 func (a hostArgs) str(i int, def string) string {
 	if !a.has(i) {
 		return def
 	}
-	return a[i].String()
+	raw := bytes.TrimSpace(a[i])
+	if raw[0] == '"' {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			return s
+		}
+	}
+	return string(raw)
 }
 func (a hostArgs) trimStr(i int, def string) string {
 	if s := strings.TrimSpace(a.str(i, "")); s != "" {
@@ -897,17 +919,39 @@ func (a hostArgs) int32(i, def int) int {
 	if !a.has(i) {
 		return def
 	}
-	return int(a[i].Int32())
+	var f float64
+	if json.Unmarshal(a[i], &f) != nil {
+		return def
+	}
+	return int(f)
+}
+func (a hostArgs) float64(i int) float64 {
+	if !a.has(i) {
+		return 0
+	}
+	var f float64
+	_ = json.Unmarshal(a[i], &f)
+	return f
+}
+func (a hostArgs) bool(i int) bool {
+	if !a.has(i) {
+		return false
+	}
+	var b bool
+	_ = json.Unmarshal(a[i], &b)
+	return b
+}
+func (a hostArgs) rawJSON(i int) json.RawMessage {
+	if !a.has(i) {
+		return nil
+	}
+	return bytes.TrimSpace(a[i])
 }
 func (a hostArgs) jsonInto(i int, dst any) error {
 	if !a.has(i) {
 		return nil
 	}
-	raw, err := a[i].JSONStringify()
-	if err != nil || raw == "" || raw == "null" {
-		return err
-	}
-	return json.Unmarshal([]byte(raw), dst)
+	return json.Unmarshal(a[i], dst)
 }
 func (a hostArgs) slice(i int) []any {
 	var out []any
@@ -958,7 +1002,12 @@ func registerNamespace(jsCtx *qjs.Context, ns string, hasBrain bool, methods map
 		if !ok {
 			return nil, fmt.Errorf("unknown %s method %q", ns, name)
 		}
-		args := hostArgs(rawArgs[1:])
+		var args hostArgs
+		if len(rawArgs) >= 2 && rawArgs[1] != nil && !rawArgs[1].IsUndefined() && !rawArgs[1].IsNull() {
+			if err := json.Unmarshal([]byte(rawArgs[1].String()), &args); err != nil {
+				return nil, fmt.Errorf("decode %s.%s arguments: %w", ns, name, err)
+			}
+		}
 		if len(args) < spec.minArgs {
 			return nil, fmt.Errorf("%s.%s requires at least %d argument(s)", ns, name, spec.minArgs)
 		}
@@ -1009,7 +1058,7 @@ func registerNamespace(jsCtx *qjs.Context, ns string, hasBrain bool, methods map
 	}
 	sort.Strings(names)
 	namesJSON, _ := json.Marshal(names)
-	return fmt.Sprintf("globalThis[%q]=Object.fromEntries(%s.map(m=>[m,(...a)=>%s(m,...a)]));\n", ns, namesJSON, bridgeName)
+	return fmt.Sprintf("globalThis[%q]=Object.fromEntries(%s.map(m=>[m,(...a)=>%s(m,JSON.stringify(a.map(v=>v===undefined?null:v)))]));\n", ns, namesJSON, bridgeName)
 }
 
 func artifactMetaMap(a *brain.Artifact) map[string]any {
@@ -1119,19 +1168,19 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 				// About addresses the note to other Spaces. Their next run reads it.
 				About []string `json:"about"`
 			}
-			if a[0].IsObject() {
+			if a.isObject(0) {
 				if err := a.jsonInto(0, &in); err != nil {
 					return nil, err
 				}
 			} else if post {
 				in.Statement, in.Layer = a.str(0, ""), "experience"
-				if a.has(1) && a[1].IsObject() {
+				if a.isObject(1) {
 					_ = a.jsonInto(1, &in.About)
 				}
 			} else {
 				in.Statement, in.Scope, in.Layer = a.str(0, ""), a.str(1, ""), a.str(2, "")
 				if a.has(3) {
-					in.Confidence = a[3].Float64()
+					in.Confidence = a.float64(3)
 				}
 			}
 			if in.Scope == "" {
@@ -1230,6 +1279,28 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 		"proposeClaim": retainFn,
 		"retain":       retainFn,
 		"post":         postFn,
+		"listNotes": {softBrain: true, emptyList: true, fn: func(a hostArgs) (any, error) {
+			var in struct {
+				Scope  string `json:"scope"`
+				Author string `json:"author"`
+				Model  string `json:"model"`
+				Limit  int    `json:"limit"`
+				All    bool   `json:"all"`
+			}
+			if a.isObject(0) {
+				if err := a.jsonInto(0, &in); err != nil {
+					return nil, err
+				}
+			} else if a.has(0) {
+				in.Scope = a.str(0, "")
+			}
+			if in.Limit <= 0 {
+				in.Limit = 50
+			}
+			return e.Brain.Store.ListClaimsFiltered(ctx, brain.ClaimFilter{
+				Scope: in.Scope, Author: in.Author, Model: in.Model, ActiveOnly: !in.All, Limit: in.Limit,
+			})
+		}},
 		"emitCard": bindHostMethod(1, true, func(a hostArgs) (any, error) {
 			type cardIn struct {
 				ProjectID string             `json:"project_id"`
@@ -1277,20 +1348,18 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 		"saveArtifact": bindHostMethod(2, true, func(a hostArgs) (any, error) {
 			filename := a.trimStr(0, "")
 			var data []byte
-			if a[1].IsObject() {
-				raw, err := a[1].JSONStringify()
-				if err != nil {
-					return nil, err
-				}
+			if a.isObject(1) {
+				raw := a.rawJSON(1)
 				var obj struct {
 					Base64 string `json:"base64"`
 				}
-				if json.Unmarshal([]byte(raw), &obj) == nil && obj.Base64 != "" {
+				if json.Unmarshal(raw, &obj) == nil && obj.Base64 != "" {
+					var err error
 					if data, err = base64.StdEncoding.DecodeString(obj.Base64); err != nil {
 						return nil, fmt.Errorf("decode base64 content: %w", err)
 					}
 				} else {
-					data = []byte(router.RedactSecrets(raw))
+					data = []byte(router.RedactSecrets(string(raw)))
 				}
 			} else {
 				data = []byte(router.RedactSecrets(a.str(1, "")))
@@ -1362,7 +1431,7 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 		"recall": {minArgs: 1, softBrain: true, emptyList: true, fn: func(a hostArgs) (any, error) {
 			scope := ""
 			if a.has(1) {
-				scope = strings.TrimSpace(a[1].String())
+				scope = a.trimStr(1, "")
 			} else if req.ProjectID != "" {
 				scope = "project:" + req.ProjectID
 			}
@@ -1381,7 +1450,7 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			}
 			var budget brain.RunBudget
 			if a.has(3) {
-				if err := json.Unmarshal([]byte(a.str(3, "")), &budget); err != nil {
+				if err := a.jsonInto(3, &budget); err != nil {
 					return nil, fmt.Errorf("invalid run budget: %w", err)
 				}
 			}
@@ -1449,7 +1518,7 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			if !ok {
 				return nil, fmt.Errorf("steering runs is not configured")
 			}
-			immediate := a.has(2) && a[2].Bool()
+			immediate := a.bool(2)
 			return runs.SteerRunImmediate(ctx, id, note, immediate)
 		}),
 		"getRun": {minArgs: 1, softBrain: true, fn: func(a hostArgs) (any, error) {
@@ -1497,7 +1566,7 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 				Status  string `json:"status"`
 				Limit   int    `json:"limit"`
 			}
-			if a.has(0) && a[0].IsObject() {
+			if a.isObject(0) {
 				_ = a.jsonInto(0, &opts)
 			} else if a.has(0) {
 				opts.SpaceID = a.trimStr(0, "")
@@ -1665,11 +1734,7 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			}
 			spec := json.RawMessage(`{}`)
 			if a.has(3) {
-				raw, err := a[3].JSONStringify()
-				if err != nil {
-					return nil, fmt.Errorf("decode addCheckedRule spec: %w", err)
-				}
-				spec = json.RawMessage(raw)
+				spec = a.rawJSON(3)
 			}
 			rule := &brain.CheckedRule{SpaceID: spaceID, Title: router.RedactSecrets(title), Kind: kind, Spec: spec}
 			if err := e.Brain.Store.CreateCheckedRule(ctx, rule); err != nil {
@@ -1698,11 +1763,7 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			if id == "" || !ok {
 				return nil, fmt.Errorf("pantheon.answerBlocked needs the ID of an open Blocked item")
 			}
-			raw, err := a[1].JSONStringify()
-			if err != nil {
-				return nil, fmt.Errorf("decode answer: %w", err)
-			}
-			return asker.AnswerBlocked(ctx, id, json.RawMessage(raw))
+			return asker.AnswerBlocked(ctx, id, a.rawJSON(1))
 		}),
 		"listRules": {softBrain: true, emptyList: true, fn: func(a hostArgs) (any, error) {
 			return e.Brain.Store.ListCheckedRules(ctx, firstStr(a.trimStr(0, ""), req.ProjectID))
@@ -1712,7 +1773,7 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			if id == "" {
 				return nil, fmt.Errorf("pantheon.setRule requires a rule ID")
 			}
-			return e.Brain.Store.SetCheckedRuleEnabled(ctx, id, a[1].Bool())
+			return e.Brain.Store.SetCheckedRuleEnabled(ctx, id, a.bool(1))
 		}),
 		"listWatchers": {softBrain: true, emptyList: true, fn: func(a hostArgs) (any, error) {
 			return e.Brain.Store.ListWatchers(ctx, a.trimStr(0, ""))
@@ -1855,9 +1916,8 @@ globalThis.console = {
   warn: (...a) => __pantheon_log("[warn]", ...a), error: (...a) => __pantheon_log("[error]", ...a)
 };
 %s
-pantheon.startRun = (projectId, prompt, repoUrl, budget) => __bridge_pantheon("startRun", projectId, prompt, repoUrl, JSON.stringify(budget));
-const __makeMCP = s => new Proxy({}, { get: (_, t) => typeof t === "string" ? (a => __bridge_mcp_host("call", s, t, a || {})) : undefined });
-const __mcpTarget = { call: (s, t, a) => __bridge_mcp_host("call", s, t, a || {}) };
+const __makeMCP = s => new Proxy({}, { get: (_, t) => typeof t === "string" ? (a => __bridge_mcp_host("call", JSON.stringify([s, t, a || {}]))) : undefined });
+const __mcpTarget = { call: (s, t, a) => __bridge_mcp_host("call", JSON.stringify([s, t, a || {}])) };
 for (const s of %s) { if (s && !(s in __mcpTarget)) __mcpTarget[s] = __makeMCP(s); }
 globalThis.mcp = new Proxy(__mcpTarget, { get: (t, p) => p in t ? t[p] : (typeof p === "string" ? __makeMCP(p) : undefined) });
 globalThis.recipes = {};

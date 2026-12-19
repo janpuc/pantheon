@@ -25,7 +25,7 @@ type agentFrame struct {
 // it has no word here.
 var agentStepWords = map[string]string{
 	"write_file": "write", "edit_file": "edit", "read_file": "read", "search": "search", "list_files": "list",
-	"shell": "run", "run": "run", "bash": "run", "exec": "run", "run_sensors": "check", "publish_preview": "page",
+	"shell": "run", "run": "run", "bash": "run", "exec": "run", "run_sensors": "check", "publish_preview": "page", "preview": "page",
 	"ask_advisor": "advise", "ask_user": "ask", "fork_agent": "helper", "code": "code", "finish": "finish",
 }
 
@@ -234,6 +234,31 @@ func lastLine(s string) string {
 	return strings.TrimSpace(lines[len(lines)-1])
 }
 
+// wrapHard splits a long unbroken token such as a URL into chunks of at most maxW cells so
+// terminals without OSC 8 still show every character without clipping.
+func wrapHard(s string, maxW int) []string {
+	if maxW <= 0 || ansi.StringWidth(s) <= maxW {
+		return []string{s}
+	}
+	var out []string
+	var cur strings.Builder
+	curW := 0
+	for _, r := range s {
+		rw := ansi.StringWidth(string(r))
+		if curW > 0 && curW+rw > maxW {
+			out = append(out, cur.String())
+			cur.Reset()
+			curW = 0
+		}
+		cur.WriteRune(r)
+		curW += rw
+	}
+	if cur.Len() > 0 {
+		out = append(out, cur.String())
+	}
+	return out
+}
+
 // helperLines are the one line of a helper agent, with its latest step under it.
 func (m Model) agentHelperLines(ag V2Agent, selected bool, width int) []string {
 	theme := m.theme
@@ -311,6 +336,13 @@ func (m Model) focusedAgentDocument(width int) string {
 			entries = append(entries, agentEntry{time.Now(), ev})
 		}
 	}
+	for _, q := range m.questionsOf(m.focusedAgentID) {
+		qLines := []string{"", "   " + theme.AmberPill.Render("◆ "+clipText(q.Title, max(12, width-8)))}
+		if q.Default != "" {
+			qLines = append(qLines, "     "+theme.MetaText.Render(clipText("continuing with "+q.Default+" · return to Stream to answer", max(12, width-8))))
+		}
+		entries = append(entries, agentEntry{q.OpenedAt, qLines})
+	}
 	helpers := m.agentHelpers()
 	for i, h := range helpers {
 		entries = append(entries, agentEntry{h.StartedAt, append([]string{""}, m.agentHelperLines(h, i == m.agentHelperIdx, width)...)})
@@ -343,7 +375,9 @@ func (m Model) agentEvidenceLines(width int) []string {
 			continue
 		}
 		resolved := resolvePreviewURL(m.baseURL(), display)
-		lines = append(lines, "     "+FormatOSC8Link(resolved, clampPaneLine(resolved, max(20, width-7))))
+		for _, part := range wrapHard(resolved, max(20, width-7)) {
+			lines = append(lines, "     "+FormatOSC8Link(resolved, part))
+		}
 		if artID := strings.TrimSpace(firstNonEmptyString(p.ArtifactID, m.focusedScreenshotArtifactID())); artID != "" {
 			art := brain.Artifact{ID: strings.TrimPrefix(artID, "artifact://"), Filename: "preview.png", MimeType: "image/png"}
 			if img := renderAttachmentImages(m.theme, []brain.Artifact{art}, max(30, width-6), m.inlineImagesEnabled, m.kittyCache); img != "" {

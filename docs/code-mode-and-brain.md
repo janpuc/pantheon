@@ -206,5 +206,5 @@ Internal model turns connect to `/mcp` (alias `/mcp/codemode`), which stays stri
 - `pantheon_recall` and `pantheon_retain`: hybrid Brain search and durable claim retention.
 - `pantheon_spark`: capture a Spark or pass `build: true` to start a durable worker run.
 - `pantheon_inbox` and `pantheon_steer`: list or inspect the pending decision cards of the legacy card API and steer active worker runs mid-flight.
-- `pantheon_ask`: run an ephemeral side-question against Pantheon's Mouth without writing to main Stream history.
+- `pantheon_ask`: run an ephemeral side question against Pantheon chat without writing to main Stream history.
 

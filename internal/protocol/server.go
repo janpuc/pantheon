@@ -486,9 +486,17 @@ func (s *Server) Handler() http.Handler {
 		}), nil, nil},
 		{"models.evaluate", "POST /api/v1/evaluations", "Record a model evaluation", s.handleCreateEvaluation(), nil, nil},
 
-		{"brain.claims", "GET /api/v1/brain/claims", "List stored memory claims", listEP("claims", func(r *http.Request) ([]brain.Claim, error) {
-			return s.Brain.Store.ListClaims(r.Context(), r.URL.Query().Get("scope"), r.URL.Query().Get("all") != "true")
-		}), ps("scope|Optional scope filter (global or project:<id>)", "limit|integer|Maximum claims to return"), nil},
+		{"brain.claims", "GET /api/v1/brain/claims", "List stored message board notes", listEP("claims", func(r *http.Request) ([]brain.Claim, error) {
+			q := r.URL.Query()
+			limit, _ := strconv.Atoi(q.Get("limit"))
+			return s.Brain.Store.ListClaimsFiltered(r.Context(), brain.ClaimFilter{
+				Scope:      q.Get("scope"),
+				Author:     q.Get("author"),
+				Model:      q.Get("model"),
+				ActiveOnly: q.Get("all") != "true",
+				Limit:      limit,
+			})
+		}), ps("scope|Optional scope filter (global or project:<id>)", "author|Filter by note author", "model|Filter by exact model that wrote the note", "limit|integer|Maximum notes to return"), nil},
 		{"brain.retain", "POST /api/v1/brain/retain", "Store a new durable memory claim", s.handleRetainClaim(), nil, ps("statement*|Claim statement to retain", "scope|Scope (global or project:<id>)", "layer|Memory layer (fact, decision, constraint, preference)", "confidence|number|Confidence score from 0 to 1")},
 		{"brain.recall", "POST /api/v1/brain/recall", "Hybrid lexical and semantic memory recall", s.handleRecallClaims(), nil, ps("query*|Search query", "scope|Optional scope filter", "limit|integer|Maximum results")},
 		{"brain.claim-status", "POST /api/v1/brain/claims/{id}/status", "Update or supersede a memory claim", s.handleUpdateClaimStatus(), nil, ps("status*|New claim status (active, superseded, archived)")},

@@ -31,8 +31,6 @@ func (m Model) composerChip() (string, lipgloss.Color) {
 		return "? side question", m.theme.Note
 	case m.composerMode == modeCommand:
 		return "! shell", m.theme.Command
-	case strings.HasPrefix(strings.TrimSpace(m.composer.Value()), "/deep"):
-		return "Frontier", m.theme.Note
 	case m.localOn:
 		return "⇄", m.theme.Accent
 	default:
@@ -89,7 +87,7 @@ func (m Model) renderComposerBand(width int) string {
 	}
 	if m.localOn && !m.peek.Open {
 		// The third mark: what is open and where, once, at the right of the first row.
-		path := ShortenLocalPath(m.pinnedDir)
+		path := ShortenLocalPath(m.hereDir())
 		mark := m.theme.CyanPill.Render("local read/write " + path)
 		if ansi.StringWidth(lines[0])+2+ansi.StringWidth(mark) > width {
 			mark = m.theme.CyanPill.Render("local " + clipText(path, max(6, width/4)))

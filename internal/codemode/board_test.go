@@ -39,6 +39,10 @@ func TestPostThroughMCPKeepsSpaceAndModelFromTheTurnOrigin(t *testing.T) {
 	if other, _ := store.ListBoard(ctx, "project:garden", 5); len(other) != 1 {
 		t.Fatalf("the note addressed to garden must show on its board: %+v", other)
 	}
+	res, err := engine.ExecuteCode(turn, ExecRequest{Code: `return pantheon.listNotes({model: "vendor/test-model-a", author: "chat"}).length;`})
+	if err != nil || res == nil || res.Result != float64(1) {
+		t.Fatalf("listNotes audit = %+v, %v, want 1", res, err)
+	}
 }
 
 // Models write await out of habit. Host calls answer at once, so the script must still run

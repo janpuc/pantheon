@@ -42,7 +42,7 @@ pantheon api forge get '#12' --space-id pantheon
 pantheon api forge get 12 --space-id pantheon
 ```
 
-In the TUI, `/steer #12 <note>` and `/cancel 12` use the mounted Space. Use `/steer pantheon#12 <note>` or `/cancel pantheon#12` from the global Stream.
+In the TUI, tell Pantheon in plain words to steer or cancel a running change, for example "steer #12 to use port 8080" or "cancel #12".
 
 ## Interactive Browser Docs (`/api/docs`)
 

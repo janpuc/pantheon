@@ -1074,6 +1074,12 @@ func (m Model) whereWeAreLines(width int) []string {
 	if n := len(card.ActiveAgents); n > 0 {
 		head += theme.MetaText.Render(" · ") + theme.CyanPill.Render(fmt.Sprintf("%d working", n))
 	}
+	if card.OpenQuestions > 0 {
+		head += theme.MetaText.Render(" · ") + theme.AmberPill.Render(pluralize(card.OpenQuestions, "question", "questions"))
+	}
+	if card.OpenBlocked > 0 {
+		head += theme.MetaText.Render(" · ") + theme.AmberPill.Render(fmt.Sprintf("%d blocked", card.OpenBlocked))
+	}
 	lines := []string{clampPaneLine(head, width)}
 	if said := strings.TrimSpace(card.LastSaid); said != "" && h >= 20 {
 		ago := ""
@@ -1252,7 +1258,7 @@ func (m Model) renderArenaCard(width int) string {
 	for _, remix := range arena.Remixes {
 		renderVariant(remix)
 	}
-	lines = append(lines, clampPaneLine("   "+m.theme.MetaText.Render("Pick with /pick <agent-name> or remix with /remix <instruction>"), width))
+	lines = append(lines, clampPaneLine("   "+m.theme.MetaText.Render("Say which variant to pick or how to remix it"), width))
 	return strings.Join(lines, "\n")
 }
 
