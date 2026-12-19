@@ -84,7 +84,7 @@ export function SignInScreen({ auth, tokenInput, authError, onTokenChange, onSub
         </div>
 
         {auth.mode === "oidc" && (
-          <a href={auth.login_url} className="w-full mb-3 flex items-center justify-center gap-2 bg-[#9cc3e0] text-[#07080b] cr-chamfer text-sm font-semibold py-2.5 px-4 hover:opacity-90 transition">
+          <a href={auth.login_url} className="w-full mb-3 flex items-center justify-center gap-2 bg-[#22d3ee] text-[#061318] cr-chamfer text-sm font-semibold py-2.5 px-4 hover:opacity-90 transition">
             <ShieldCheck className="w-4 h-4" /> Continue with SSO
           </a>
         )}
@@ -97,8 +97,8 @@ export function SignInScreen({ auth, tokenInput, authError, onTokenChange, onSub
               onClick={() => void handlePasskeySignIn()}
               className={
                 auth.mode === "oidc"
-                  ? "w-full flex items-center justify-center gap-2 border border-white/14 bg-[#07080b]/80 py-2.5 px-4 text-sm font-medium text-[#f2f4f8] hover:border-[#9cc3e0]/60 hover:bg-white/6 transition cursor-pointer disabled:opacity-50"
-                  : "w-full flex items-center justify-center gap-2 bg-[#9cc3e0] text-[#07080b] cr-chamfer text-sm font-semibold py-2.5 px-4 hover:opacity-90 transition cursor-pointer disabled:opacity-50"
+                  ? "w-full flex items-center justify-center gap-2 border border-white/14 bg-[#07080b]/80 py-2.5 px-4 text-sm font-medium text-[#f2f4f8] hover:border-[#22d3ee]/60 hover:bg-white/6 transition cursor-pointer disabled:opacity-50"
+                  : "w-full flex items-center justify-center gap-2 bg-[#22d3ee] text-[#061318] cr-chamfer text-sm font-semibold py-2.5 px-4 hover:opacity-90 transition cursor-pointer disabled:opacity-50"
               }
             >
               <KeyRound className="w-4 h-4" />
@@ -117,7 +117,7 @@ export function SignInScreen({ auth, tokenInput, authError, onTokenChange, onSub
             value={tokenInput}
             onChange={(e) => onTokenChange(e.target.value)}
             placeholder="Paste token"
-            className="w-full border border-white/14 bg-[#07080b]/90 px-3 py-2 text-sm text-[#f2f4f8] placeholder:text-[#636b7c] focus:outline-none focus:border-[#9cc3e0]"
+            className="w-full border border-white/14 bg-[#07080b]/90 px-3 py-2 text-sm text-[#f2f4f8] placeholder:text-[#636b7c] focus:outline-none focus:border-[#22d3ee]"
           />
           {authError && <p className="text-xs text-[#ef4444]">{authError}</p>}
           <button
@@ -125,7 +125,7 @@ export function SignInScreen({ auth, tokenInput, authError, onTokenChange, onSub
             className={
               auth.mode === "oidc" || passkeySupported
                 ? "w-full border border-white/14 py-2 text-sm font-medium text-[#f2f4f8] hover:bg-white/6 transition cursor-pointer"
-                : "w-full bg-[#9cc3e0] text-[#07080b] cr-chamfer text-sm font-semibold py-2.5 px-4 hover:opacity-90 transition cursor-pointer"
+                : "w-full bg-[#22d3ee] text-[#061318] cr-chamfer text-sm font-semibold py-2.5 px-4 hover:opacity-90 transition cursor-pointer"
             }
           >
             Sign in with token

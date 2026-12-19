@@ -29,7 +29,7 @@
   button, a, select, input, textarea { touch-action: manipulation; }
 }
 
-.cr-chamfer { }
+.cr-chamfer { clip-path: polygon(0 5px, 5px 0, 100% 0, 100% calc(100% - 5px), calc(100% - 5px) 100%, 0 100%); }
 .cr-safe-top { padding-top: env(safe-area-inset-top); }
 .cr-safe-bottom { padding-bottom: max(0.5rem, env(safe-area-inset-bottom)); }
 .cr-press { transition: transform 90ms cubic-bezier(0.16, 1, 0.3, 1), opacity 110ms ease, background-color 120ms ease, border-color 120ms ease; }
