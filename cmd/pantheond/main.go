@@ -105,6 +105,19 @@ func (r *roleLLMCaller) Query(ctx context.Context, role, prompt, text string) (s
 	return "", lastErr
 }
 
+// Ask answers with one exact model and does not fall back, so a comparison is honest.
+func (r *roleLLMCaller) Ask(ctx context.Context, model, prompt, text string) (string, error) {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return "", fmt.Errorf("llm.ask needs a model")
+	}
+	userMsg := prompt
+	if strings.TrimSpace(text) != "" {
+		userMsg = prompt + "\n\nInput:\n" + text
+	}
+	return r.complete(ctx, router.RoleChat, model, userMsg)
+}
+
 func (r *roleLLMCaller) complete(ctx context.Context, rt router.Role, model, userMsg string) (string, error) {
 	if strings.HasPrefix(strings.ToLower(model), "sub/") {
 		if r.engines == nil {
