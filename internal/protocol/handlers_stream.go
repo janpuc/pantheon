@@ -43,6 +43,7 @@ type localContext struct {
 	ShellBin        string             `json:"shell_bin,omitempty"`
 	GitBranch       string             `json:"git_branch,omitempty"`
 	BridgeConnected bool               `json:"bridge_connected,omitempty"`
+	LocalOn         bool               `json:"local_on,omitempty"`
 	Files           []localContextFile `json:"files,omitempty"`
 }
 

@@ -501,6 +501,7 @@ type LocalContext struct {
 	ShellBin        string             `json:"shell_bin,omitempty"`
 	GitBranch       string             `json:"git_branch,omitempty"`
 	BridgeConnected bool               `json:"bridge_connected,omitempty"`
+	LocalOn         bool               `json:"local_on,omitempty"`
 	Files           []LocalContextFile `json:"files,omitempty"`
 }
 
@@ -847,7 +848,7 @@ func DetectLocalGitBranch(dir string) string {
 	}
 }
 
-func BuildLocalContextWithBridge(sessionID string, bridgeConnected bool, pinnedDir string, files []LocalContextFile, shellOverrideOpt ...string) *LocalContext {
+func BuildLocalContextWithBridge(sessionID string, bridgeConnected, localOn bool, pinnedDir string, files []LocalContextFile, shellOverrideOpt ...string) *LocalContext {
 	if strings.TrimSpace(pinnedDir) == "" && len(files) == 0 && !bridgeConnected {
 		return nil
 	}
@@ -859,6 +860,6 @@ func BuildLocalContextWithBridge(sessionID string, bridgeConnected bool, pinnedD
 	return &LocalContext{
 		SessionID: strings.TrimSpace(sessionID), PinnedDir: pinnedDir, OS: runtime.GOOS, Arch: runtime.GOARCH,
 		Shell: shellShort, ShellBin: shellBin, GitBranch: DetectLocalGitBranch(pinnedDir),
-		BridgeConnected: bridgeConnected, Files: files,
+		BridgeConnected: bridgeConnected, LocalOn: localOn, Files: files,
 	}
 }

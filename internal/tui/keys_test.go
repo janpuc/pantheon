@@ -223,7 +223,7 @@ func TestEscapeNeverStopsTheTurn(t *testing.T) {
 	}
 }
 
-// TestBangWithoutLocalDoesNotEnterCommandMode is Law 1: the shell needs /local first.
+// TestBangWithoutLocalDoesNotEnterCommandMode: the shell needs a folder to run in.
 func TestBangWithoutLocalDoesNotEnterCommandMode(t *testing.T) {
 	m := testModel(t, 120, 36)
 	next, _ := m.handleKeyMsgCore(runeKey('!'))
@@ -231,19 +231,19 @@ func TestBangWithoutLocalDoesNotEnterCommandMode(t *testing.T) {
 	if m.composerMode == modeCommand {
 		t.Fatal("expected the ! shell to stay closed without /local")
 	}
-	if !strings.Contains(m.notice, "/local") {
-		t.Fatalf("expected a notice that names /local, got %q", m.notice)
+	if !strings.Contains(m.notice, "folder") {
+		t.Fatalf("expected a notice that names the folder, got %q", m.notice)
 	}
 }
 
-// TestBangAfterLocalEntersCommandMode is the other side of Law 1.
-func TestBangAfterLocalEntersCommandMode(t *testing.T) {
+// TestBangInAFolderEntersCommandMode is the other side: with a folder, ! opens the shell.
+func TestBangInAFolderEntersCommandMode(t *testing.T) {
 	m := testModel(t, 120, 36)
-	m.pinnedDir = t.TempDir()
+	m.herePath = t.TempDir()
 	next, _ := m.handleKeyMsgCore(runeKey('!'))
 	m = next.(Model)
 	if m.composerMode != modeCommand {
-		t.Fatalf("expected the ! shell to open after /local, got mode %d", m.composerMode)
+		t.Fatalf("expected the ! shell to open in a folder, got mode %d", m.composerMode)
 	}
 	if m.notice != "" {
 		t.Fatalf("expected no notice, got %q", m.notice)

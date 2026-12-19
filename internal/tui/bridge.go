@@ -45,6 +45,7 @@ type (
 		PrevContent          []byte
 		PrevPerm             os.FileMode
 		Timestamp            time.Time
+		file                 string
 	}
 	LocalApprovalRequest struct {
 		CallID, Kind, Command, Path, Cwd, Summary string
@@ -55,6 +56,7 @@ type (
 		WriteNotice, BlockedNotice string
 		WrittenFiles               []LocalWriteSummary
 		Connected                  *bool
+		Enabled                    *bool
 	}
 	wsBridgeWire struct {
 		Type   string         `json:"type"`
@@ -91,6 +93,7 @@ type LocalBridgeClient struct {
 	allowedRefs                         map[string]bool
 	knownHashes                         map[string]string
 	reverts                             []LocalRevertEntry
+	enabled                             bool
 	cancels                             map[string]context.CancelFunc
 	connected, stopped, started         bool
 	conn                                *websocket.Conn
@@ -105,10 +108,19 @@ func NewLocalBridgeClient(baseURL, token, pinnedDir string, autoAllow []string) 
 	return &LocalBridgeClient{
 		SessionID: brain.NewID(), Events: make(chan LocalBridgeEvent, 32),
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"), token: strings.TrimSpace(token),
-		pinnedDir: strings.TrimSpace(pinnedDir), guardMode: "intent", autoAllow: slices.Clone(autoAllow),
+		pinnedDir: strings.TrimSpace(pinnedDir), enabled: true, guardMode: "intent", autoAllow: slices.Clone(autoAllow),
 		allowedRefs: make(map[string]bool), knownHashes: make(map[string]string),
 		cancels: make(map[string]context.CancelFunc), stopCh: make(chan struct{}),
 	}
+}
+
+// loadJournal restores the revert journal from disk, so undo works after a restart.
+func (c *LocalBridgeClient) loadJournal() {
+	entries, files := journalLoad()
+	for i := range entries {
+		entries[i].file = files[i]
+	}
+	c.withLock(func() { c.reverts = entries })
 }
 
 func (c *LocalBridgeClient) SetGuardConfig(cfg config.LocalConfig) {
@@ -143,6 +155,10 @@ func (c *LocalBridgeClient) SetCommandClassifier(fn CommandClassifierFunc) {
 func (c *LocalBridgeClient) SetPinnedDir(dir string) {
 	c.withLock(func() { c.pinnedDir = strings.TrimSpace(dir) })
 }
+
+// SetEnabled turns local access on or off. While it is off every call is refused.
+func (c *LocalBridgeClient) SetEnabled(on bool)     { c.withLock(func() { c.enabled = on }) }
+func (c *LocalBridgeClient) Enabled() (on bool)     { c.withLock(func() { on = c.enabled }); return }
 func (c *LocalBridgeClient) PinnedDir() (d string)  { c.withLock(func() { d = c.pinnedDir }); return }
 func (c *LocalBridgeClient) IsConnected() (ok bool) { c.withLock(func() { ok = c.connected }); return }
 func (c *LocalBridgeClient) guardSnap() (s bridgeGuardSnap) {
@@ -359,6 +375,23 @@ func (c *LocalBridgeClient) HandleCall(ctx context.Context, req codemode.LocalTo
 		res map[string]any
 		err error
 	)
+	switch req.Method {
+	case "on", "off":
+		on := req.Method == "on"
+		c.SetEnabled(on)
+		_ = c.emitEventCtx(nil, LocalBridgeEvent{Enabled: ptr(on)})
+		res = map[string]any{"enabled": on, "folder": c.PinnedDir()}
+		return codemode.LocalToolResponse{CallID: req.CallID, OK: true, Result: res}
+	case "revert":
+		msg, rerr := c.RevertFile(argStr(req.Args, "path"))
+		if rerr != nil {
+			return codemode.LocalToolResponse{CallID: req.CallID, Error: rerr.Error()}
+		}
+		return codemode.LocalToolResponse{CallID: req.CallID, OK: true, Result: map[string]any{"message": msg}}
+	}
+	if !c.Enabled() {
+		return codemode.LocalToolResponse{CallID: req.CallID, Error: "local access is off. Call local.on() when the user says here, names a file with @ or asks to use their files"}
+	}
 	switch req.Method {
 	case "readFile":
 		res, err = c.readOneFile(ctx, req.CallID, argStr(req.Args, "path"))
@@ -659,7 +692,9 @@ func (c *LocalBridgeClient) executeWrites(ctx context.Context, callID string, sp
 		newHash := sha256Hex([]byte(pw.content))
 		c.mu.Lock()
 		c.knownHashes[pw.abs] = newHash
-		c.reverts = append(c.reverts, LocalRevertEntry{pw.disp, pw.abs, pw.existed, pw.prev, pw.prevPerm, now})
+		entry := LocalRevertEntry{pw.disp, pw.abs, pw.existed, pw.prev, pw.prevPerm, now, ""}
+		entry.file = journalAppend(entry)
+		c.reverts = append(c.reverts, entry)
 		if len(c.reverts) > localMaxRevertLen {
 			c.reverts = c.reverts[len(c.reverts)-localMaxRevertLen:]
 		}
@@ -725,6 +760,9 @@ func (c *LocalBridgeClient) RevertFile(targetPath string) (string, error) {
 		}
 	} else if err := atomicWriteFile(entry.AbsPath, entry.PrevContent, entry.PrevPerm); err != nil {
 		return "", err
+	}
+	if entry.file != "" {
+		_ = os.Remove(entry.file)
 	}
 	c.mu.Lock()
 	if !entry.Existed {

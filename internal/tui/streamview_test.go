@@ -419,7 +419,7 @@ func TestBangHistoryPasteAndEnterRoutingNeverCallsLLM(t *testing.T) {
 	m.width = 100
 	m.height = 30
 	m.ready = true
-	m.pinnedDir = t.TempDir()
+	m.herePath = t.TempDir()
 	m.history = []string{"normal prompt", "!echo FROM_HISTORY"}
 
 	// 1. Pressing Up onto a "!..." history entry enters modeCommand with stripped command text.

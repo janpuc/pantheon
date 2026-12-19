@@ -606,6 +606,10 @@ declare const web: {
 `
 
 const localAPIDecls = `declare const local: {
+  // Turn access to the user's files on or off, and undo the last local edit from the journal.
+  on(): { enabled: boolean; folder: string };
+  off(): { enabled: boolean };
+  revert(path?: string): { message: string };
   readFile(path: string): { path: string; content: string; sha256?: string; size_bytes: number };
   batchRead(paths: string[]): { files: Array<{ path: string; content?: string; sha256?: string; size_bytes?: number; truncated?: boolean; error?: string }>; read_count: number; error_count: number };
   listDir(path?: string): { path: string; entries: Array<{ name: string; is_dir: boolean; size_bytes?: number }> };
@@ -1754,6 +1758,9 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			})
 		}
 		reg("local", map[string]hostMethod{
+			"on":         localFn("on", func(hostArgs) map[string]any { return map[string]any{} }),
+			"off":        localFn("off", func(hostArgs) map[string]any { return map[string]any{} }),
+			"revert":     localFn("revert", func(a hostArgs) map[string]any { return map[string]any{"path": a.str(0, "")} }),
 			"readFile":   localFn("readFile", func(a hostArgs) map[string]any { return map[string]any{"path": a.str(0, "")} }),
 			"listDir":    localFn("listDir", func(a hostArgs) map[string]any { return map[string]any{"path": a.str(0, "")} }),
 			"writeFile":  localFn("writeFile", func(a hostArgs) map[string]any { return map[string]any{"path": a.str(0, ""), "content": a.str(1, "")} }),

@@ -271,13 +271,13 @@ func (m Model) slashMatches() []SlashCommand {
 }
 
 // localShellAllowed is Law 1: the ! shell touches this machine only after /local.
-func (m Model) localShellAllowed() bool { return !m.isSSH && strings.TrimSpace(m.pinnedDir) != "" }
+func (m Model) localShellAllowed() bool { return !m.isSSH && strings.TrimSpace(m.herePath) != "" }
 
 func (m Model) localShellNotice() string {
 	if m.isSSH {
 		return "The ! shell is off in SSH sessions"
 	}
-	return "The ! shell runs on this machine, turn it on with /local first"
+	return "The ! shell needs a folder, start pantheon inside it"
 }
 
 // composerKill runs a readline kill through the composer and remembers the killed text for Ctrl+Y.

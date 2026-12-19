@@ -284,7 +284,7 @@ func buildCodeModeBatchPrompt(hasLocalBridge bool) string {
 	b.WriteString("- Blocked: pantheon.listDecisions() shows what waits for the user. When the user answers in words, pantheon.answerBlocked(id, answer) passes it on. Approving an irreversible item takes {approve: true, reason} and the reason is the user's own words.\n")
 	b.WriteString("- Irreversible actions only: pantheon.emitCard({project_id?, title, summary, body?, options?})\n")
 	if hasLocalBridge {
-		b.WriteString("- This machine, on only because the user asked for it here: local.listDir(path?), local.readFile(path), local.batchRead([path, ...]), local.writeFile(path, content), local.batchWrite([{path, content, expected_sha256?}]), local.exec(cmd, {cwd?, timeout_ms?}?)\n")
+		b.WriteString("- This machine: local.on(), local.off(), local.revert(path?), local.listDir(path?), local.readFile(path), local.batchRead([path, ...]), local.writeFile(path, content), local.batchWrite([{path, content, expected_sha256?}]), local.exec(cmd, {cwd?, timeout_ms?}?). They work only while access is on.\n")
 	}
 	b.WriteString("Batch related calls into one or two execute_code scripts. Never shell out to the pantheon CLI. Call pantheon.* directly.")
 	return b.String()
@@ -299,11 +299,17 @@ func buildRemoteVsLocalSystemPrompt(lc *localContext) string {
 	if bin := strings.TrimSpace(lc.ShellBin); bin != "" && bin != shellShort {
 		shellDesc = fmt.Sprintf("%s (%s)", shellShort, bin)
 	}
-	return fmt.Sprintf(`This pane turned local access on (platform: %s, shell: %s, folder: %s, git branch: %s).
-- local.* acts on the user's machine, for what they asked in this pane. Agents and Spaces live on the server and never see this folder unless you attach files to the request.
+	state := "This pane turned local access on"
+	access := "- Access is on. When the user says \"stop using my files\" or the like, call local.off() and confirm in one short sentence.\n- \"undo that\" about a local edit is local.revert(path?), it restores the file from the revert journal.\n"
+	if !lc.LocalOn {
+		state = "This pane can reach the user's machine but local access is OFF"
+		access = "- Access is off. \"Here\" means the folder below. When the user says here, names a file with @ or asks to use their files, call local.on() first and then do it. Say nothing about the switch beyond one short line.\n- Never touch their machine while access is off.\n"
+	}
+	return fmt.Sprintf(`%s (platform: %s, shell: %s, folder: %s, git branch: %s).
+%s- local.* acts on the user's machine, for what they asked in this pane. Agents and Spaces live on the server and never see this folder unless you attach files to the request.
 - local.exec runs under POSIX /bin/sh -c with the user's login PATH. Write plain POSIX syntax (&&, ||, $?) and avoid fish-only constructs. Commands the user types with ! run in %s.
 - To give an agent a local file, read it here and pass it with the request. To put an agent's file on this machine, wait for the agent to finish and write it here.
 - Do not mention bridges, transports or daemons. Do not volunteer the folder or branch unless asked.
 
-%s`, platform, shellDesc, firstNonEmptyStr(lc.PinnedDir, "(none)"), firstNonEmptyStr(lc.GitBranch, "none"), shellShort, buildCodeModeBatchPrompt(true))
+%s`, state, platform, shellDesc, firstNonEmptyStr(lc.PinnedDir, "(none)"), firstNonEmptyStr(lc.GitBranch, "none"), access, shellShort, buildCodeModeBatchPrompt(true))
 }

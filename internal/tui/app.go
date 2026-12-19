@@ -143,6 +143,8 @@ type Model struct {
 	trail                                             *ChatTrail
 	lastLocalCmdSummary, streamStatusPhase            string
 	streamStatusMessage, pinnedDir, localFilesRoot    string
+	herePath                                          string
+	localOn                                           bool
 	atDismissedToken, cmdRiskCmd, semanticTitle       string
 	attachmentOCR, configPath, hoveredTarget          string
 	exitHint, notice, lastOutcomeMsg                  string
@@ -246,7 +248,10 @@ type Model struct {
 
 // RunOptions configures interactive Pantheon TUI launch.
 type RunOptions struct {
+	// PinnedDir is the folder the pane runs in, which "here" means. LocalOn starts with local
+	// access on, for --local and --dir. Without it access stays off until the user asks.
 	BaseURL, Token, InitialProject, PinnedDir, Theme string
+	LocalOn                                          bool
 	Local                                            config.LocalConfig
 	LocalAutoAllow                                   []string
 	UI                                               config.UIConfig
@@ -360,8 +365,12 @@ func RunWithConfig(opts RunOptions) (retErr error) {
 			m.localCfg.AutoAllowCommands = slices.Clone(opts.LocalAutoAllow)
 		}
 	}
-	if strings.TrimSpace(opts.PinnedDir) != "" {
-		m.setPinnedDir(opts.PinnedDir)
+	if here := strings.TrimSpace(opts.PinnedDir); here != "" {
+		m.herePath = here
+		m.localFiles, m.localFilesRoot = ScanWorkspaceFiles(here, 4000), here
+		if opts.LocalOn {
+			m.setLocalOn(true)
+		}
 		if m.ensureBridgeStarted() != nil {
 			defer m.stopBridge()
 		}
@@ -958,6 +967,10 @@ func (m Model) handleBridgeEvent(ev LocalBridgeEvent) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 	if ev.Connected != nil {
 		m.bridgeConnected = *ev.Connected
+	}
+	if ev.Enabled != nil && *ev.Enabled != m.localOn {
+		m.setLocalOn(*ev.Enabled)
+		m.appendSystem(pick(m.localOn, "Local read/write is on. Say \"stop using my files\" to turn it off.", "Local access is off."))
 	}
 	if ev.WriteNotice != "" {
 		cmds = append(cmds, m.setNotice(ev.WriteNotice, 4*time.Second))
@@ -1690,10 +1703,11 @@ func (m Model) bridgeLocalContext(ctxFiles []LocalContextFile) *LocalContext {
 	if m.bridge != nil {
 		sid, connected = m.bridge.SessionID, m.bridgeConnected || m.bridge.IsConnected()
 	}
-	return BuildLocalContextWithBridge(sid, connected, m.pinnedDir, ctxFiles, m.localCfg.Shell)
+	return BuildLocalContextWithBridge(sid, connected, m.localOn, m.hereDir(), ctxFiles, m.localCfg.Shell)
 }
 
 func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
+	m.turnLocalOnFor(text)
 	if trimmed := strings.TrimSpace(text); strings.HasPrefix(trimmed, "!") && len(strings.TrimSpace(trimmed[1:])) > 0 {
 		if m.localCmdRunning {
 			return m, nil
@@ -1735,7 +1749,7 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 	modelName := m.foregroundModel()
 	var ctxFiles []LocalContextFile
 	var toUpload []ResolvedLocalFile
-	for _, rf := range ExtractReferencedLocalFiles(text, m.pinnedDir) {
+	for _, rf := range ExtractReferencedLocalFiles(text, m.hereDir()) {
 		if m.bridge != nil {
 			m.bridge.RecordReferencedFile(rf.AbsPath, rf.SHA256)
 		}
@@ -1823,7 +1837,7 @@ func (m Model) startLocalCommand(cmdStr string) (tea.Model, tea.Cmd) {
 	if m.isSSH {
 		return m.usageErr("Local shell commands are disabled in SSH sessions.")
 	}
-	cwd := m.pinnedDir
+	cwd := m.hereDir()
 	if strings.TrimSpace(cwd) == "" {
 		cwd, _ = os.Getwd()
 	}
@@ -1848,17 +1862,49 @@ func (m *Model) stopBridge() {
 	m.bridgeConnected, m.pendingApproval = false, nil
 }
 
+// hereDir is the folder "here" means: the active folder, else the folder the pane runs in.
+func (m Model) hereDir() string { return defaultIfEmpty(m.pinnedDir, m.herePath) }
+
+// setLocalOn turns local access for this pane on or off. Off keeps nothing, on needs a folder.
+func (m *Model) setLocalOn(on bool) {
+	if on && (m.herePath == "" || m.isSSH) {
+		return
+	}
+	m.localOn = on
+	m.setPinnedDir(pick(on, m.herePath, ""))
+	if m.bridge != nil {
+		m.bridge.SetEnabled(on)
+	}
+	if !on && m.herePath != "" {
+		m.localFiles, m.localFilesRoot = ScanWorkspaceFiles(m.herePath, 4000), m.herePath
+	}
+}
+
+// turnLocalOnFor turns access on when this message asks for the user's files, with @ or a leading !.
+func (m *Model) turnLocalOnFor(text string) {
+	if m.localOn || m.herePath == "" || m.isSSH {
+		return
+	}
+	trimmed := strings.TrimSpace(text)
+	if strings.HasPrefix(trimmed, "!") || len(ExtractReferencedLocalFiles(text, m.herePath)) > 0 {
+		m.setLocalOn(true)
+		m.appendSystem("Local read/write is on. Say \"stop using my files\" to turn it off.")
+	}
+}
+
 func (m *Model) ensureBridgeStarted() tea.Cmd {
-	if m.pinnedDir == "" || m.client == nil || strings.TrimSpace(m.client.BaseURL) == "" {
+	if m.herePath == "" || m.isSSH || m.client == nil || strings.TrimSpace(m.client.BaseURL) == "" {
 		return nil
 	}
 	if m.bridge != nil {
-		m.bridge.SetPinnedDir(m.pinnedDir)
+		m.bridge.SetPinnedDir(m.herePath)
 		return nil
 	}
-	br := NewLocalBridgeClient(m.client.BaseURL, m.client.Token, m.pinnedDir, m.localAutoAllow)
+	br := NewLocalBridgeClient(m.client.BaseURL, m.client.Token, m.herePath, m.localAutoAllow)
+	br.SetEnabled(m.localOn)
 	br.SetGuardConfig(m.localCfg)
 	bindBridgeClassifier(br, m.activeLocalAI())
+	br.loadJournal()
 	br.Start()
 	m.bridge = br
 	return waitBridgeEvent(br.Events)
@@ -1878,7 +1924,7 @@ func (m *Model) appendSystem(text string) { m.pushItem(ChatItem{Role: "system", 
 func (m *Model) setPinnedDir(absDir string) {
 	cleaned := strings.TrimSpace(absDir)
 	m.pinnedDir = cleaned
-	if m.bridge != nil {
+	if m.bridge != nil && cleaned != "" {
 		m.bridge.SetPinnedDir(cleaned)
 	}
 	if cleaned == "" {

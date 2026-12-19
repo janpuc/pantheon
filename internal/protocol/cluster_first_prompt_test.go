@@ -77,7 +77,14 @@ func TestClusterFirstLawInWorkspaceSystemPrompt(t *testing.T) {
 		ShellBin:  "/opt/homebrew/bin/fish",
 		PinnedDir: "/Users/dev/todo-go",
 		GitBranch: "main",
+		LocalOn:   true,
 	})
+	offPrompt := buildRemoteVsLocalSystemPrompt(&localContext{OS: "darwin", PinnedDir: "/Users/dev/todo-go"})
+	for _, want := range []string{"local access is OFF", "call local.on() first", "Never touch their machine while access is off"} {
+		if !strings.Contains(offPrompt, want) {
+			t.Fatalf("access off prompt missing %q:\n%s", want, offPrompt)
+		}
+	}
 	for _, want := range []string{
 		"turned local access on",
 		"local.readFile",

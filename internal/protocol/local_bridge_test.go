@@ -153,6 +153,7 @@ func TestLocalBridgeWSRoundtripIsolationAndLocalCmdEndpoint(t *testing.T) {
 			"shell":            "zsh",
 			"git_branch":       "main",
 			"bridge_connected": true,
+			"local_on":         true,
 		},
 	})
 	resp2, err := http.Post(ts.URL+"/api/v1/stream/chat", "application/json", bytes.NewReader(withBridgeBody))

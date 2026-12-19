@@ -365,14 +365,14 @@ func (m Model) activeAtMatches() (start, end int, query string, matches []string
 		return 0, 0, "", nil
 	}
 	if IsBeyondPinnedQuery(query) {
-		return start, end, query, ListBeyondPinnedDir(query, m.pinnedDir, 6)
+		return start, end, query, ListBeyondPinnedDir(query, m.hereDir(), 6)
 	}
-	if m.pinnedDir == "" {
+	if m.hereDir() == "" || m.isSSH {
 		return 0, 0, "", nil
 	}
 	entries := m.localFiles
-	if m.localFilesRoot != m.pinnedDir {
-		entries = ScanWorkspaceFiles(m.pinnedDir, 4000)
+	if m.localFilesRoot != m.hereDir() {
+		entries = ScanWorkspaceFiles(m.hereDir(), 4000)
 	}
 	return start, end, query, RankWorkspaceMatches(entries, query, 6)
 }

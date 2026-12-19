@@ -35,6 +35,8 @@ func (m Model) composerChip() (string, lipgloss.Color) {
 		return "! shell", m.theme.Command
 	case strings.HasPrefix(strings.TrimSpace(m.composer.Value()), "/deep"):
 		return "Frontier", m.theme.Note
+	case m.localOn:
+		return "⇄", m.theme.Accent
 	default:
 		return "", m.theme.Accent
 	}
@@ -86,6 +88,15 @@ func (m Model) renderComposerBand(width int) string {
 	}
 	for i := range lines {
 		lines[i] = clampPaneLine(pick(i == 0, prefix, pad)+lines[i], width)
+	}
+	if m.localOn && !m.peek.Open {
+		// The third mark: what is open and where, once, at the right of the first row.
+		path := ShortenLocalPath(m.pinnedDir)
+		mark := m.theme.CyanPill.Render("local read/write " + path)
+		if ansi.StringWidth(lines[0])+2+ansi.StringWidth(mark) > width {
+			mark = m.theme.CyanPill.Render("local " + clipText(path, max(6, width/4)))
+		}
+		lines[0] = rowWithRight(lines[0], mark+" ", width)
 	}
 	return strings.Join(lines, "\n")
 }

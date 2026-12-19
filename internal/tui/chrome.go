@@ -366,6 +366,10 @@ func (m Model) renderRail(width int) string {
 		if rs.accent != m.theme.Accent && !rs.busy {
 			return m.theme.RuleColored(n, rs.accent)[:0] + m.theme.fgStyleForColor(rs.accent).Render(strings.Repeat("─", n))
 		}
+		if m.localOn && !rs.busy {
+			// The first mark of local access: a double rule, in cyan.
+			return m.theme.CyanPill.Render(strings.Repeat("═", n))
+		}
 		return m.theme.Divider.Render(strings.Repeat("─", n))
 	}
 	if width < 16 {

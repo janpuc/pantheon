@@ -129,9 +129,9 @@ type statusResp struct {
 	} `json:"subscription_runner"`
 }
 
-func buildTUIOptions(cfg config.Config, initialProject, pinnedDir string) tui.RunOptions {
+func buildTUIOptions(cfg config.Config, initialProject, pinnedDir string, localOn bool) tui.RunOptions {
 	return tui.RunOptions{
-		BaseURL: cfg.ServerURL, Token: cfg.Token, InitialProject: initialProject, PinnedDir: pinnedDir,
+		BaseURL: cfg.ServerURL, Token: cfg.Token, InitialProject: initialProject, PinnedDir: pinnedDir, LocalOn: localOn,
 		Local: cfg.Local, LocalAutoAllow: cfg.Local.EffectiveAutoAllow(), UI: cfg.UI, KeyBindings: cfg.KeyBindings,
 		Theme: cfg.Theme, Autocomplete: cfg.AutocompleteEnabled(), Intelligence: cfg.Intelligence, Haptics: cfg.Haptics,
 	}
@@ -167,11 +167,11 @@ func main() {
 		if !cfg.ConfigExists && strings.TrimSpace(os.Getenv("PANTHEON_URL")) == "" && isTTY(os.Stdin) {
 			cfg = runFirstTimeOnboarding(cfg)
 		}
-		pinnedDir, err := resolveLaunchDir(localFlag, dirFlag)
+		pinnedDir, localOn, err := resolveLaunchDir(localFlag, dirFlag)
 		if err != nil {
 			fatal(err)
 		}
-		if err := tui.RunWithConfig(buildTUIOptions(cfg, "", pinnedDir)); err != nil {
+		if err := tui.RunWithConfig(buildTUIOptions(cfg, "", pinnedDir, localOn)); err != nil {
 			fatal(err)
 		}
 		return
@@ -213,22 +213,22 @@ func main() {
 	}
 }
 
-func resolveLaunchDir(localFlag bool, dirFlag string) (string, error) {
+// resolveLaunchDir returns the folder "here" means for this pane: the one named by --dir, else
+// the folder pantheon runs in. on is true when the flags asked for local access from the start.
+func resolveLaunchDir(localFlag bool, dirFlag string) (dir string, on bool, err error) {
 	if raw := strings.TrimSpace(dirFlag); raw != "" {
 		abs, err := expandDirPath(raw)
 		if err != nil {
-			return "", fmt.Errorf("--dir %q: %w", raw, err)
+			return "", false, fmt.Errorf("--dir %q: %w", raw, err)
 		}
-		return abs, nil
+		return abs, true, nil
 	}
-	if localFlag {
-		wd, err := os.Getwd()
-		if err != nil {
-			return "", fmt.Errorf("--local: %w", err)
-		}
-		return expandDirPath(wd)
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", false, nil
 	}
-	return "", nil
+	abs, err := expandDirPath(wd)
+	return abs, localFlag && err == nil, nil
 }
 
 func expandDirPath(raw string) (string, error) {
@@ -262,8 +262,8 @@ func runIn(cfg config.Config, client *apiClient, args []string, localFlag bool, 
 	fs := flag.NewFlagSet("in", flag.ExitOnError)
 	prompt := fs.String("p", "", "Run one prompt non-interactively in this project")
 	model := fs.String("model", "", "Optional explicit model override")
-	localOpt := fs.Bool("local", localFlag, "Opt-in: grant ephemeral local access to the current directory for this session")
-	localDir := fs.String("dir", dirFlag, "Opt-in: grant ephemeral local access to a directory for this session")
+	localOpt := fs.Bool("local", localFlag, "Start with local access on for the current directory")
+	localDir := fs.String("dir", dirFlag, "Start with local access on for this directory")
 	_ = fs.Parse(args[1:])
 	if *prompt != "" {
 		var res struct {
@@ -277,11 +277,11 @@ func runIn(cfg config.Config, client *apiClient, args []string, localFlag bool, 
 		fmt.Printf("[%s | %s | steps=%d]\n%s\n", project, res.Model, res.Steps, res.Text)
 		return
 	}
-	pinnedDir, err := resolveLaunchDir(*localOpt, *localDir)
+	pinnedDir, localOn, err := resolveLaunchDir(*localOpt, *localDir)
 	if err != nil {
 		fatal(err)
 	}
-	if err := tui.RunWithConfig(buildTUIOptions(cfg, project, pinnedDir)); err != nil {
+	if err := tui.RunWithConfig(buildTUIOptions(cfg, project, pinnedDir, localOn)); err != nil {
 		fatal(err)
 	}
 }
@@ -367,7 +367,7 @@ func printHelp() {
 Global Flags:
   --profile <name>                  Select a named server profile from config.toml
   --local                           Opt-in: grant ephemeral local access to current dir (remote-first by default)
-  --dir <path>                      Opt-in: grant ephemeral local access to a directory for this session
+  --dir <path>                      Start with local access on for this directory
 
 Config & Environment:
   ~/.config/pantheon/config.toml    XDG config (server_url, token, theme, profiles, [ui], [local], [keybindings])
