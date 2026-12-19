@@ -30,7 +30,7 @@ var roleDescriptions = map[Role]string{
 	RoleCode:   "Builds and fixes code. Moves to the next model when a pool is 90% used or down.",
 	RoleFast:   "Small background work: titles, summaries, side questions and memory upkeep.",
 	RoleDeep:   "Hard problems you send with /deep.",
-	RoleReview: "Optional second opinion from another model family. Off by default. A change can land without it.",
+	RoleReview: "Optional second opinion from another model family. Off by default and not required to land a change.",
 }
 
 // ValidWorkRole returns true if r is one of the 5 canonical work roles.
@@ -78,9 +78,9 @@ type CostHint struct {
 func deepDescription(mode string) string {
 	switch mode {
 	case "auto":
-		return "Hard problems you send with /deep. A build moves here only when the same model fails the same way twice on a project of 40 or more files."
+		return "Hard problems you send with /deep. A build escalates here only after the same work failure twice in a row on a project of 40 or more files."
 	default:
-		return "Hard problems you send with /deep. Builds never move here on their own."
+		return "Hard problems you send with /deep. Forge never escalates here on its own."
 	}
 }
 

@@ -232,7 +232,7 @@ func init() {
 			})
 		}},
 
-		{cmd: "/quotas", group: "App", aliases: []string{"/usage"}, hint: "open the Quotas cockpit", keyAction: "usage", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { m.openOverlay("usage"); return m, nil }},
+		{cmd: "/quotas", group: "App", aliases: []string{"/usage"}, hint: "show quotas", keyAction: "usage", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { m.openOverlay("usage"); return m, nil }},
 		{cmd: "/keys", group: "App", aliases: []string{"/help", "/shortcuts", "/settings"}, hint: "keyboard shortcuts and settings", keyAction: "help", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { m.openOverlay("keys"); return m, nil }},
 		{cmd: "/quit", group: "App", aliases: []string{"/exit"}, hint: "leave Pantheon", keyAction: "quit", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m, tea.Quit }},
 	}

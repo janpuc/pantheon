@@ -559,9 +559,11 @@ func (m Model) streamHints() []keyHint {
 		return []keyHint{{id: "hint:interrupt", key: "^C", label: "stop command"}}
 	case m.ghostSuffix != "":
 		return []keyHint{{id: "hint:complete", key: "Tab", label: "word"}, {id: "hint:complete_all", key: "→", label: "all"}, {id: "hint:close", key: "Esc", label: "dismiss"}}
+	case m.emptyCanvasVisible():
+		// The line under the basilica already teaches the keys, so the row stays quiet.
+		return nil
 	default:
-		hints := []keyHint{{id: "hint:changes", key: "/changes", label: "history"}, m.hintFor("palette", "")}
-		help := m.hintFor("help", "")
+		hints, help := []keyHint{m.hintFor("palette", "picker")}, m.hintFor("help", "")
 		if w, _ := m.dims(); w >= 80 && m.composer.Value() == "" {
 			withQuit := append(slices.Clone(hints), m.hintFor("quit", ""), help)
 			if _, _, zones := m.renderHints(withQuit, w-lipgloss.Width(m.statusIdentity(10))-4, 0, 0); len(zones) == len(withQuit) {

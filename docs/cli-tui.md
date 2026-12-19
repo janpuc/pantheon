@@ -165,10 +165,10 @@ One key table drives the handlers, the hint rows and the Shortcuts overlay, so h
 | Keys | Action | What it does |
 | --- | --- | --- |
 | `Ctrl+P` | `palette` | Open the Picker |
-| `Ctrl+L` | `models` | Pick the model for the Mouth |
-| `Alt+U` or `Ctrl+G` | `usage` | Open the Quotas cockpit |
+| `Ctrl+L` | `models` | Pick the chat model |
+| `Alt+U` or `Ctrl+G` | `usage` | Show quotas |
 | `F1` or `Ctrl+/` | `help` | Show these keyboard shortcuts |
-| `Alt+/` | `side_peek` | Ask a quick Side-Peek |
+| `Alt+/` | `side_peek` | Ask a side question |
 | `Ctrl+O` | `toggle_tools` | Fold or unfold the blocks |
 | `Esc` | `close` | Close the layer, then stop |
 | `Ctrl+C` | `interrupt` | Stop the turn, then the app |
@@ -305,7 +305,7 @@ The slash menu is grouped. It lists 19 commands in five groups: Space, Model, St
 | Changes | `/build <brief>` | Start work in the mounted Space |
 | Changes | `/steer <note>` | Steer the running change at its next step |
 | Changes | `/cancel [id]` | Cancel the running change |
-| App | `/quotas` | Open the Quotas cockpit. Also `/usage` |
+| App | `/quotas` | Show quotas. Also `/usage` |
 | App | `/keys` | Keyboard shortcuts and settings. Also `/help`, `/shortcuts`, `/settings` |
 | App | `/quit` | Leave Pantheon. Also `/exit` |
 

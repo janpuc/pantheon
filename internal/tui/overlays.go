@@ -187,7 +187,7 @@ func (m Model) buildPaletteItems() []PaletteItem {
 		PaletteItem{Section: "Actions", Label: pick(m.activeTab == TabStream, "Change history", "Back to the Stream"), Detail: pick(m.activeTab == TabStream, "/changes", "Esc"), Kind: "change_history"},
 		act("Quotas", "usage", "usage"),
 		act("Keys and settings", "help", "shortcuts"),
-		act("Side-Peek, a quick question", "side_peek", "fork"),
+		act("Side question", "side_peek", "fork"),
 		act("Fold or unfold tool blocks", "toggle_tools", "toggle_tools"),
 		act("Clear the transcript", "", "clear_canvas"),
 		act("Refresh quotas", "", "refresh_quotas"),

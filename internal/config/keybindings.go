@@ -56,10 +56,10 @@ type keyFieldDesc struct {
 // and therefore sit on a capital letter with an undo offer instead of a confirm prompt.
 var keyDescriptors = []keyFieldDesc{
 	{SurfaceGlobal, "Overlays", "palette", "picker", "Picker", "Open the Picker", "ctrl+p", false, false},
-	{SurfaceGlobal, "Overlays", "models", "", "models", "Pick the model for the Mouth", "ctrl+l", false, false},
-	{SurfaceGlobal, "Overlays", "usage", "quotas", "Quotas", "Open the Quotas cockpit", "alt+u,ctrl+g", false, false},
+	{SurfaceGlobal, "Overlays", "models", "", "models", "Pick the chat model", "ctrl+l", false, false},
+	{SurfaceGlobal, "Overlays", "usage", "quotas", "Quotas", "Show quotas", "alt+u,ctrl+g", false, false},
 	{SurfaceGlobal, "Overlays", "help", "shortcuts", "keys", "Show these keyboard shortcuts", "f1,ctrl+/", false, false},
-	{SurfaceGlobal, "Overlays", "side_peek", "fork_mode", "peek", "Ask a quick Side-Peek", "alt+/", false, false},
+	{SurfaceGlobal, "Overlays", "side_peek", "fork_mode", "peek", "Ask a side question", "alt+/", false, false},
 	{SurfaceGlobal, "Session", "toggle_tools", "", "fold", "Fold or unfold the blocks", "ctrl+o", false, false},
 	{SurfaceGlobal, "Session", "close", "", "close", "Close the layer, then stop", "esc", true, false},
 	{SurfaceGlobal, "Session", "interrupt", "", "interrupt", "Stop the turn, then the app", "ctrl+c", true, false},
