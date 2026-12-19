@@ -316,7 +316,8 @@ func (m Model) pickerGeometry(regionH int) (boxW, listW, previewW, maxRows int, 
 	full = m.overlaysFullScreen()
 	boxW = pick(full, w, min(max(32, w-4), 112))
 	inner := pick(full, max(20, w-2), boxW-6)
-	if w >= 100 && (m.palette.Scope == pickerScopeAll || m.palette.Scope == pickerScopeSpaces) {
+	// The preview column appears only when there is a Space to show in it.
+	if w >= 100 && len(m.spaces) > 0 && (m.palette.Scope == pickerScopeAll || m.palette.Scope == pickerScopeSpaces) {
 		previewW = min(44, inner*2/5)
 	}
 	listW = inner - pick(previewW > 0, previewW+3, 0)
@@ -435,7 +436,8 @@ func (m Model) renderSpacePreview(filtered []PaletteItem, cursor, width, height 
 		p := m.spaces[i]
 		meta := strings.Join(appendNonEmpty(nil, defaultIfEmpty(p.StageLabel, string(p.Stage)), pick(p.DefaultBranch != "", "⎇ "+p.DefaultBranch, ""), formatAgo(p.UpdatedAt, m.now())), "   ")
 		lines = append(lines, m.theme.MetaText.Render(clipText(meta, width)))
-		if next := strings.TrimSpace(p.Resume.NextSuggestedAction); next != "" {
+		if next := ""; p.Resume != nil && strings.TrimSpace(p.Resume.NextSuggestedAction) != "" {
+			next = strings.TrimSpace(p.Resume.NextSuggestedAction)
 			for _, wl := range wrapPlainLines(sanitizeForgeDisplayText(next), width)[:min(2, len(wrapPlainLines(sanitizeForgeDisplayText(next), width)))] {
 				lines = append(lines, m.theme.TextStyle.Render(wl))
 			}
@@ -857,10 +859,20 @@ func (m Model) shortcutRows() []shortcutRow {
 		return q == "" || strings.Contains(strings.ToLower(s.Label+" "+s.Key+" "+s.Category+" "+s.Action+" "+displayKey(s.Key)), q)
 	}
 	var rows []shortcutRow
+	// Each key and meaning shows once: a row listed under This screen is not repeated below.
+	shown := map[string]bool{}
+	seen := func(spec config.KeyBindingSpec) bool {
+		k := spec.Key + "|" + spec.Label
+		if shown[k] {
+			return true
+		}
+		shown[k] = true
+		return false
+	}
 	if q == "" {
 		rows = append(rows, shortcutRow{header: "This screen"})
 		for _, action := range m.screenActions() {
-			if spec, ok := m.keys.Spec(action); ok {
+			if spec, ok := m.keys.Spec(action); ok && !seen(spec) {
 				rows = append(rows, shortcutRow{spec: spec})
 			}
 		}
@@ -873,7 +885,7 @@ func (m Model) shortcutRows() []shortcutRow {
 	for _, surface := range order {
 		header := false
 		for _, spec := range all {
-			if spec.Surface != surface || !match(spec) {
+			if spec.Surface != surface || !match(spec) || seen(spec) {
 				continue
 			}
 			if !header {

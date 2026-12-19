@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"github.com/janpuc/pantheon/internal/brain"
 	"strings"
 	"testing"
 )
@@ -9,6 +10,7 @@ import (
 // and that the note of the active model only shows when the row has room for it.
 func TestPickerNeverCutsThePoolTextOfAModel(t *testing.T) {
 	m := testModel(t, 110, 32)
+	m.spaces = []brain.Project{{ID: "todo"}}
 	m.status = &StatusPayload{
 		ForegroundModel: "sub/agy/gemini-4-neon",
 		Tanks: []EnrichedTank{{
