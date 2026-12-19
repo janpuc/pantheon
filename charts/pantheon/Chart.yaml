@@ -36,8 +36,8 @@ annotations:
       url: https://github.com/janpuc/pantheon/blob/main/docs/api.md
   artifacthub.io/images: |
     - name: pantheon
-      image: ghcr.io/janpuc/pantheon:v2.4.1
+      image: ghcr.io/janpuc/pantheon:v2.5.0
     - name: pantheon-worker
-      image: ghcr.io/janpuc/pantheon-worker:v2.4.1
+      image: ghcr.io/janpuc/pantheon-worker:v2.5.0
     - name: pantheon-sub-runner
-      image: ghcr.io/janpuc/pantheon-sub-runner:v2.4.1
+      image: ghcr.io/janpuc/pantheon-sub-runner:v2.5.0
