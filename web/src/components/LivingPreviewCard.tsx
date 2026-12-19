@@ -26,14 +26,14 @@ export function LivingPreviewCard({ title, url, agentID, artifactID, status, mod
   const displayURL = previewDisplayUrl(href);
   return (
     <div className="border border-[var(--hairline)] bg-[var(--stone-1)] overflow-hidden min-w-0" data-living-preview>
-      <div className="flex items-center justify-between gap-2 px-3 py-2 text-[11px] min-w-0">
+      <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs min-w-0">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="shrink-0 font-mono uppercase tracking-wider text-[10px] text-[var(--oculus)]">Preview</span>
+          <span className="shrink-0 tabular-nums text-xs text-[var(--oculus)]">Preview</span>
           <span className="font-medium truncate">{title}</span>
-          {model && <span className="hidden sm:inline font-mono text-[10px] text-[var(--ink-secondary)] truncate">{model}</span>}
+          {model && <span className="hidden sm:inline font-mono text-xs text-[var(--ink-secondary)] truncate">{model}</span>}
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          <span className={`font-mono text-[10px] ${previewStatusTone(statusLabel)}`}>{statusLabel}</span>
+          <span className={`tabular-nums text-xs ${previewStatusTone(statusLabel)}`}>{statusLabel}</span>
           {href && (
             <a
               href={href}

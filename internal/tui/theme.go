@@ -35,11 +35,10 @@ type Theme struct {
 	TextStyle, WarnStyle, LuminousStyle, LuminousBold, HoverStyle, HoverBold, HoverUnderline   lipgloss.Style
 	ActiveTabStyle, EscBold, DimBackdrop                                                       lipgloss.Style
 	UserBandText, UserBandMeta, UserBandFork, UserBandChip                                     lipgloss.Style
-	ToolBgTextBold, ToolBgMuted, ToolBgCode, ToolBgErr, ToolBgAccent, ToolBgOK, ToolBgCard     lipgloss.Style
+	ToolBgCode                                                                                 lipgloss.Style
 	PeekText, PeekPrefix, PeekCard, PeakBold, ShoulderCyan, ShoulderDanger, ShoulderWarn       lipgloss.Style
 	CodeBlockLine, CodeBlockLang, SubtlePill, FaintItalic, ModalDimText                        lipgloss.Style
 	HoverRail, UserEdgeAccent, UserEdgeWarn, CodeRail, DividerDash2                            string
-	RailPeak, RailMid, RailDoneOK, RailDoneErr, RailDim                                        string
 	MicroDim, MicroBeamCyan, MicroBeamWarn, MicroPeakCyanStr, MicroPeakWarnStr                 string
 	ForgeEdgeForgingA, ForgeEdgeForgingB, ForgeEdgeWarn, ForgeEdgeOK, ForgeEdgeFrozen          string
 	ForgeEdgeErr                                                                               string
@@ -85,7 +84,7 @@ func buildTheme(p paletteSpec, r *lipgloss.Renderer) Theme {
 	bgFg := func(bg, c lipgloss.Color) lipgloss.Style { return newStyle().Background(bg).Foreground(c) }
 
 	div, acc, warn, errSt, okSt, hov := fg(p.faint), fg(p.accent), fg(p.warning), fg(p.danger), fg(p.success), fg(p.hoverCol)
-	mountedFg, railMid := pick(p.light, p.luminous, p.accent), pick(p.light, p.accent, p.luminous)
+	mountedFg := pick(p.light, p.luminous, p.accent)
 	return Theme{
 		Light: p.light, Accent: p.accent, AccentSoft: p.accentSoft, Muted: p.muted, Faint: p.faint,
 		Text: p.text, Success: p.success, Warning: p.warning, Command: p.danger, Danger: p.danger,
@@ -129,10 +128,7 @@ func buildTheme(p paletteSpec, r *lipgloss.Renderer) Theme {
 		ActiveTabStyle: fgB(p.activeTabFg).Underline(true).Reverse(reducedColor()), EscBold: fgB(p.escFg), DimBackdrop: fg(p.dimBackdrop),
 		UserBandText: bgFg(p.userBandBg, p.text), UserBandMeta: bgFg(p.userBandBg, p.muted),
 		UserBandFork: bgFg(p.userBandBg, p.warning).Bold(true), UserBandChip: bgFg(p.userBandBg, p.accent),
-		ToolBgTextBold: bgFg(p.toolBg, p.text).Bold(true), ToolBgMuted: bgFg(p.toolBg, p.muted),
-		ToolBgCode: bgFg(p.toolBg, p.codeFg), ToolBgErr: bgFg(p.toolBg, p.danger).Bold(true),
-		ToolBgAccent: bgFg(p.toolBg, p.accent).Bold(true), ToolBgOK: bgFg(p.toolBg, p.success).Bold(true),
-		ToolBgCard: newStyle().Background(p.toolBg).Padding(0, 1),
+		ToolBgCode: bgFg(p.toolBg, p.codeFg),
 		PeekText:   bgFg(p.peekBg, p.text), PeekPrefix: bgFg(p.peekBg, p.warning).Bold(true),
 		PeekCard: bgFg(p.peekBg, p.text).Padding(0, 2), PeakBold: fgB(p.peakFg),
 		ShoulderCyan: hov, ShoulderDanger: fg(p.shoulderRed), ShoulderWarn: fg(p.shoulderWarn),
@@ -140,8 +136,6 @@ func buildTheme(p paletteSpec, r *lipgloss.Renderer) Theme {
 		SubtlePill: bgFg(p.accentSoft, p.text).Padding(0, 1), FaintItalic: fg(p.muted).Faint(true).Italic(true), ModalDimText: fg(p.muted).Faint(true),
 		HoverRail: hov.Render("▏"), UserEdgeAccent: acc.Render("▌"), UserEdgeWarn: warn.Render("▌"),
 		CodeRail: acc.Render("▎"), DividerDash2: div.Render("──"),
-		RailPeak: fgB(p.railPeak).Render("▎"), RailMid: fg(railMid).Render("▎"),
-		RailDoneOK: okSt.Render("▎"), RailDoneErr: errSt.Render("▎"), RailDim: div.Render("▎"),
 		MicroDim: div.Render("┄"), MicroBeamCyan: acc.Render("┄"), MicroBeamWarn: warn.Render("┄"),
 		MicroPeakCyanStr: fgB(p.microPeakCyan).Render("━"), MicroPeakWarnStr: fgB(p.microPeakWarn).Render("━"),
 		ForgeEdgeForgingA: acc.Render("▌"), ForgeEdgeForgingB: fgB(p.luminous).Render("▌"),
@@ -626,21 +620,6 @@ func (t Theme) RenderMicroBeam(frame int, col lipgloss.Color, animated bool) str
 	return b.String()
 }
 
-func (t Theme) RenderVerticalRailGlyph(lineIdx, totalLines, frame int, running, isErr bool) string {
-	if !running {
-		return pick(isErr, t.RailDoneErr, t.RailDoneOK)
-	}
-	d := lineIdx - (frame % (max(1, totalLines) + 2))
-	switch max(d, -d) {
-	case 0:
-		return t.RailPeak
-	case 1:
-		return t.RailMid
-	default:
-		return t.RailDim
-	}
-}
-
 func (t Theme) ShimmerRule(width, frame int, pulseColor lipgloss.Color) string {
 	return t.renderShimmerSpan(max(4, width), frame, pulseColor)
 }
@@ -852,31 +831,35 @@ func appendBasilicaHero(content []string, light bool, width, height, fullMinH, c
 	return append(content, "")
 }
 
-// RenderEmptyCanvasEmblemWithForge renders the empty Stream canvas as a quiet block at the
-// top left, the way pi opens: the brand line and the key hints. The block is not
-// padded, so Stream extras above it stay in view. height is kept for callers.
-// Live Forge state takes one line when something runs or waits.
+// RenderEmptyCanvasEmblemWithForge renders the basilica of the empty Stream with its key line.
+// The key line teaches the first character modes and the Picker, once, on an empty screen.
 func RenderEmptyCanvasEmblemWithForge(theme Theme, width, height, frame int, project string, boost bool, kb config.KeyMap, forgingTitle string, forgeReadyCount int) string {
+	return renderEmptyCanvasEmblem(theme, width, height, frame, boost, kb, forgingTitle, forgeReadyCount, true)
+}
+
+// renderEmptyCanvasEmblem renders the basilica. The key line is left out while an overlay
+// is open, because the overlay names its own keys.
+func renderEmptyCanvasEmblem(theme Theme, width, height, frame int, boost bool, kb config.KeyMap, forgingTitle string, forgeReadyCount int, showKeys bool) string {
 	width = max(20, width)
 	forging := strings.TrimSpace(forgingTitle)
-	t, amber, pal := float64(frame)*0.1, forging == "" && forgeReadyCount > 0, emblemPaletteFor(theme.Light)
-	glyph := ansiFG(pal.beamColor(0.78+0.22*math.Sin(t*pick(boost || forging != "", 3.0, 1.4)), amber)) + BrandGlyph + ansiReset
-	inner := max(10, width-2)
-	// The header row already names the scope, so the canvas keeps only the brand.
-	brand := glyph + " " + theme.LuminousBold.Render("pantheon")
-	hints := []string{"/ commands", "? peek", "! shell", "@ file", compactKeyCap(kb.First("palette")) + " picker", compactKeyCap(kb.First("help")) + " keys"}
-	hintText := strings.Join(hints, " · ")
-	for n := len(hints) - 1; lipgloss.Width(hintText) > inner && n > 2; n-- {
-		hintText = strings.Join(append(append([]string{}, hints[:n-1]...), hints[len(hints)-1]), " · ")
+	forgingActive := forging != ""
+	isBoost := boost || forgingActive
+	t, amber, pal := float64(frame)*0.1, !forgingActive && forgeReadyCount > 0, emblemPaletteFor(theme.Light)
+	wordmark := basilicaWordmark(pal, 0.78+0.22*math.Sin(t*pick(isBoost, 3.0, 1.4)), amber)
+	hintText := fmt.Sprintf("/ commands   ? side question   ! shell   @ file   %s picker   %s keys", compactKeyCap(kb.First("palette")), compactKeyCap(kb.First("help")))
+	if lipgloss.Width(hintText) > width {
+		hintText = fmt.Sprintf("/ commands   ? side question   %s keys", compactKeyCap(kb.First("help")))
 	}
-	content := []string{"", " " + brand, " " + theme.MetaText.Render(clipText(hintText, inner))}
+	content := appendBasilicaHero(nil, theme.Light, width, height, 20, 14, t, isBoost, amber, 0)
+	content = append(content, centerLineSpaces(wordmark, width))
 	switch {
-	case forging != "":
-		content = append(content, "", " "+theme.BadgeInfo.Render("» Running: "+clipText(forging, max(14, inner-12))))
+	case forgingActive:
+		content = append(content, "", centerLineSpaces(theme.BadgeInfo.Render("» Running: "+clipText(forging, max(14, width-16))), width))
 	case forgeReadyCount > 0:
-		content = append(content, "", " "+theme.BadgeWarn.Render(pluralize(forgeReadyCount, "change waits", "changes wait")+" in Forge"))
+		content = append(content, "", centerLineSpaces(theme.BadgeWarn.Render(pluralize(forgeReadyCount, "change waits", "changes wait")+" for you"), width))
 	}
-	return strings.Join(content, "\n")
+	content = append(content, "", pick(showKeys, centerLineSpaces(theme.MetaText.Render(clipText(hintText, width)), width), ""))
+	return padCenteredContent(content, height)
 }
 
 // RenderBootSplashScreen renders the Sovereign Basilica boot arrival with a rising Oculus sky shaft.
@@ -905,7 +888,7 @@ func RenderSanctuaryScreenWithForge(theme Theme, width, height, frame int, statu
 	if status != "" {
 		content = append(content, "", centerLineSpaces(pick(busy, theme.BadgeInfo, theme.BadgeWarn).Render(clipText(status, max(20, width-6))), width))
 	} else if forgeReadyCount > 0 {
-		content = append(content, "", centerLineSpaces(theme.BadgeWarn.Render(pluralize(forgeReadyCount, "change waits", "changes wait")+" in Forge"), width))
+		content = append(content, "", centerLineSpaces(theme.BadgeWarn.Render(pluralize(forgeReadyCount, "change waits", "changes wait")+" for you"), width))
 	}
 	topPad := max(0, (max(len(content), height-2)-len(content))/2)
 	out := padLinesTo(append(make([]string, topPad, max(height, topPad+len(content)+2)), content...), height-2, "")

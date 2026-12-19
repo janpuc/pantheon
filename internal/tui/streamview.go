@@ -29,7 +29,7 @@ type streamDockHitMap struct {
 func (m Model) composerChip() (string, lipgloss.Color) {
 	switch {
 	case m.peek.Open:
-		return "? peek", m.theme.Warning
+		return "? side question", m.theme.Warning
 	case m.focusedAgentID != "":
 		name := m.focusedAgentName
 		if name == "" {
@@ -39,7 +39,7 @@ func (m Model) composerChip() (string, lipgloss.Color) {
 	case m.forgeComposerFocused():
 		return m.forgeComposerChip(), m.theme.Accent
 	case m.composerMode == modeQuestion:
-		return "? peek", m.theme.Warning
+		return "? side question", m.theme.Warning
 	case m.composerMode == modeCommand:
 		return "! shell", m.theme.Command
 	case strings.HasPrefix(strings.TrimSpace(m.composer.Value()), "/deep"):
@@ -109,8 +109,14 @@ func (m Model) renderSlashMenu(matches []SlashCommand, width int) (lines []strin
 	sel := clampSlashIdx(m.slashIdx, len(matches))
 	start, end := listWindowBounds(len(matches), sel, maxRows)
 	grouped := width >= 60 && strings.TrimSpace(m.composer.Value()) == "/"
-	argW := pick(width >= 60, 14, 0)
-	counter := fmt.Sprintf(" %d of %d   Esc ", sel+1, len(matches))
+	argW := 0
+	if width >= 60 {
+		argW = 12
+		for _, sc := range matches {
+			argW = max(argW, min(20, lipgloss.Width(sc.Arg)+2))
+		}
+	}
+	counter := fmt.Sprintf(" %d of %d   Esc close ", sel+1, len(matches))
 	title := " Commands "
 	lines = append(lines, m.theme.Divider.Render("─")+m.theme.MetaText.Render(title)+m.theme.Divider.Render(strings.Repeat("─", max(1, width-2-len(title)-len(counter))))+m.theme.MetaText.Render(counter)+m.theme.Divider.Render("─"))
 	lastGroup := ""

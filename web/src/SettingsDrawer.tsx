@@ -165,23 +165,11 @@ export default function SettingsDrawer({
       <NoticeBanner message={notice} />
 
       <section className="space-y-2.5">
-        <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">Views</h4>
-        <div className="grid grid-cols-2 gap-2">
-          {views.map((v) => (
-            <Button key={v.label} variant="secondary" size="sm" onClick={v.run} className="min-h-[40px]">
-              {v.icon} {v.label}
-              {v.badge ? <span className="font-mono text-[10px] tabular-nums px-1 border border-[var(--oculus)]/35 bg-[var(--oculus-dim)] text-[var(--oculus)]">{v.badge}</span> : null}
-            </Button>
-          ))}
-        </div>
-      </section>
-
-      <section className="space-y-2.5">
         <h4 className="text-xs font-semibold text-[var(--ink-secondary)] flex items-center gap-1.5"><Sparkles className="w-3.5 h-3.5" /> Composer</h4>
         <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-4 flex items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="text-xs font-medium text-[var(--ink-primary)]">Inline autocomplete</div>
-            <p className="text-[11px] text-[var(--ink-secondary)]">Show muted ghost-text completions powered by your configured micro-task model.</p>
+            <p className="text-xs text-[var(--ink-secondary)]">Suggests the rest of a message in grey as you type. Tab takes the next word, Shift+Tab all of it.</p>
           </div>
           <Switch checked={autocompleteEnabled} onChange={onSetAutocomplete} size="md" ariaLabel="Inline autocomplete" />
         </div>
@@ -192,77 +180,77 @@ export default function SettingsDrawer({
         <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-4 flex items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="text-xs font-medium text-[var(--ink-primary)]">Color theme</div>
-            <p className="text-[11px] text-[var(--ink-secondary)]">Basalt dark obsidian or architectural stone light surface.</p>
+            <p className="text-xs text-[var(--ink-secondary)]">Saved on this device.</p>
           </div>
           <SegmentedTabs value={dark ? "dark" : "light"} onChange={(v) => onSetDark(v === "dark")} options={[{ value: "dark", label: "Dark", icon: <Moon className="w-3 h-3" /> }, { value: "light", label: "Light", icon: <Sun className="w-3 h-3" /> }]} ariaLabel="Color theme" />
         </div>
       </section>
 
       <section className="space-y-2.5">
-        <h4 className="text-xs font-semibold text-[var(--ink-secondary)] flex items-center gap-1.5"><Bell className="w-3.5 h-3.5" /> Web Push notifications</h4>
+        <h4 className="text-xs font-semibold text-[var(--ink-secondary)] flex items-center gap-1.5"><Bell className="w-3.5 h-3.5" /> Notifications</h4>
         <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-4 space-y-3 text-xs">
           <div className="flex items-center justify-between gap-2">
-            <span className="font-medium text-[var(--ink-primary)]">{pushSubscribed ? "Subscribed on this device" : "Human Gate alerts"}</span>
-            {vapid && vapid.subscriptions > 0 && <span className="font-mono text-[10px] px-1.5 py-0.5 border border-[var(--hairline)] bg-[var(--stone-1)] text-[var(--ink-secondary)]">{vapid.subscriptions} device{vapid.subscriptions === 1 ? "" : "s"}</span>}
+            <span className="font-medium text-[var(--ink-primary)]">{pushSubscribed ? "Subscribed on this device" : "Off on this device"}</span>
+            {vapid && vapid.subscriptions > 0 && <span className="tabular-nums text-xs px-1.5 py-0.5 border border-[var(--hairline)] bg-[var(--stone-1)] text-[var(--ink-secondary)]">{vapid.subscriptions} device{vapid.subscriptions === 1 ? "" : "s"}</span>}
           </div>
-          <p className="text-[11px] text-[var(--ink-secondary)] leading-relaxed">Receive native alerts only when a verified build or a decision is waiting for you.</p>
+          <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">Pantheon notifies you only when a build passed its checks or a decision waits for you.</p>
           <div className="flex items-center gap-2">
-            <Button variant={pushSubscribed ? "secondary" : "primary"} size="sm" loading={pushBusy} onClick={handleTogglePush}>{pushSubscribed ? "Disable Push" : "Enable Push"}</Button>
-            {vapid && vapid.subscriptions > 0 && <Button variant="secondary" size="sm" disabled={pushBusy} onClick={handleTestPush}>Test Push</Button>}
+            <Button variant={pushSubscribed ? "secondary" : "primary"} size="sm" loading={pushBusy} onClick={handleTogglePush}>{pushSubscribed ? "Turn off" : "Turn on"}</Button>
+            {vapid && vapid.subscriptions > 0 && <Button variant="secondary" size="sm" disabled={pushBusy} onClick={handleTestPush}>Send a test</Button>}
           </div>
         </div>
       </section>
 
       <section className="space-y-2.5">
-        <h4 className="text-xs font-semibold text-[var(--ink-secondary)] flex items-center gap-1.5"><KeyRound className="w-3.5 h-3.5" /> Passkeys and E2EE</h4>
+        <h4 className="text-xs font-semibold text-[var(--ink-secondary)] flex items-center gap-1.5"><KeyRound className="w-3.5 h-3.5" /> Passkeys and encryption</h4>
         <div className="border border-[var(--hairline)] bg-[var(--stone-0)] divide-y divide-[var(--hairline)] text-xs">
           <div className="p-4 flex items-center justify-between gap-4">
             <div className="space-y-1">
               <div className="flex items-center gap-2">
                 <Lock className="w-3.5 h-3.5 text-[var(--oculus)] shrink-0" />
-                <span className="font-medium text-[var(--ink-primary)]">Artifact E2EE (WebAuthn PRF)</span>
+                <span className="font-medium text-[var(--ink-primary)]">Encrypt uploaded files</span>
                 {e2eeKeyActive && (
-                  <span className="font-mono text-[10px] px-1.5 py-0.5 border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-[var(--oculus)] uppercase">
+                  <span className="tabular-nums text-xs px-1.5 py-0.5 border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-[var(--oculus)] ">
                     Key active
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-[var(--ink-secondary)] leading-relaxed">
-                Derive an in-memory AES-256-GCM key from your passkey PRF output. Key material never touches disk or localStorage.
+              <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
+                Files you attach are encrypted in this browser with a key from your passkey. The key is never stored.
               </p>
             </div>
-            <Switch checked={artifactE2EE} onChange={handleToggleArtifactE2EE} size="md" ariaLabel="Artifact E2EE (WebAuthn PRF)" />
+            <Switch checked={artifactE2EE} onChange={handleToggleArtifactE2EE} size="md" ariaLabel="Encrypt uploaded files" />
           </div>
 
           <div className="p-4 space-y-2.5">
-            <div className="text-[11px] font-medium text-[var(--ink-secondary)]">Register Passkey</div>
+            <div className="text-xs font-medium text-[var(--ink-secondary)]">Add a passkey</div>
             {passkeySupported ? (
               <form onSubmit={(e) => void handleRegisterPasskey(e)} className="flex gap-2">
                 <input
                   type="text"
                   value={passkeyLabel}
                   onChange={(e) => setPasskeyLabel(e.target.value)}
-                  placeholder="Device label (MacBook, YubiKey)"
+                  placeholder="Device name, for example MacBook"
                   className="flex-1 border border-[var(--hairline-strong)] bg-[var(--stone-1)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:outline-none focus:border-[var(--oculus)]"
                 />
                 <Button type="submit" variant="primary" size="sm" loading={passkeyBusy}>
-                  Register Passkey
+                  Add passkey
                 </Button>
               </form>
             ) : (
-              <p className="text-[11px] text-[var(--ink-muted)]">
-                WebAuthn passkeys are not supported in this browser.
+              <p className="text-xs text-[var(--ink-muted)]">
+                This browser does not support passkeys.
               </p>
             )}
           </div>
 
           <div className="p-4 space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-medium text-[var(--ink-secondary)]">Registered passkeys</span>
-              <span className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">{passkeys.length}</span>
+              <span className="text-xs font-medium text-[var(--ink-secondary)]">Registered passkeys</span>
+              <span className="tabular-nums text-xs text-[var(--ink-muted)]">{passkeys.length}</span>
             </div>
             {passkeys.length === 0 ? (
-              <p className="text-[11px] text-[var(--ink-muted)]">No passkeys registered yet.</p>
+              <p className="text-xs text-[var(--ink-muted)]">No passkeys registered yet.</p>
             ) : (
               <div className="divide-y divide-[var(--hairline)] border border-[var(--hairline)] bg-[var(--stone-1)]">
                 {passkeys.map((cred) => (
@@ -273,12 +261,12 @@ export default function SettingsDrawer({
                           {cred.name || "Passkey"}
                         </span>
                         {cred.prf_supported && (
-                          <span className="font-mono text-[10px] px-1.5 py-0.5 border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-[var(--oculus)] uppercase shrink-0">
+                          <span className="tabular-nums text-xs px-1.5 py-0.5 border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-[var(--oculus)] shrink-0">
                             PRF
                           </span>
                         )}
                       </div>
-                      <div className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
+                      <div className="tabular-nums text-xs text-[var(--ink-muted)]">
                         {cred.last_used_at
                           ? `Used ${formatRelativeTime(cred.last_used_at)}`
                           : `Added ${formatRelativeTime(cred.created_at)}`}
@@ -324,24 +312,24 @@ export default function SettingsDrawer({
           {infoRows.map(([k, v, title]) => (
             <div key={k} className="px-4 py-2.5 flex items-center justify-between gap-2">
               <span className="text-[var(--ink-secondary)]">{k}</span>
-              <span className="font-mono text-[var(--ink-primary)] truncate" title={title}>{v}</span>
+              <span className="tabular-nums text-[var(--ink-primary)] truncate" title={title}>{v}</span>
             </div>
           ))}
           {auth?.mode === "oidc" && !hasSavedToken ? (
             <div className="p-4 space-y-2.5">
-              <button type="button" onClick={() => setTokenOverrideOpen((v) => !v)} className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer">
+              <button type="button" onClick={() => setTokenOverrideOpen((v) => !v)} className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer">
                 {tokenOverrideOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}<span>API token override</span>
               </button>
               {tokenOverrideOpen && <div className="pt-1">{tokenForm}</div>}
             </div>
           ) : (
             <div className="p-4 space-y-2.5">
-              <div className="text-[11px] font-medium text-[var(--ink-secondary)]">{hasSavedToken ? "Replace saved API token" : "Save API token in browser"}</div>
+              <div className="text-xs font-medium text-[var(--ink-secondary)]">{hasSavedToken ? "Replace saved API token" : "Save API token in browser"}</div>
               {tokenForm}
             </div>
           )}
           <div className="p-4 flex items-center justify-between gap-2">
-            <span className="text-[11px] text-[var(--ink-secondary)]">Clear stored API token and sign out of this browser.</span>
+            <span className="text-xs text-[var(--ink-secondary)]">Clear stored API token and sign out of this browser.</span>
             <Button variant="danger" size="sm" onClick={onSignOut}><LogOut className="w-3.5 h-3.5" /> Sign out</Button>
           </div>
         </div>

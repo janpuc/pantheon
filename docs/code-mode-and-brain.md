@@ -75,14 +75,9 @@ Pantheon keeps harness rules invisible and up to date without manual copy-pastin
 1. Whenever a project repository is attached or cloned by a worker, Pantheon checks for `AGENTS.md`, `CLAUDE.md`, and skill bundles under `.agents/skills/*/SKILL.md` (as well as global skills under `/data/skills/*/SKILL.md`).
 2. File contents are SHA-256 hashed and stored in project metadata. When Git commits modify `AGENTS.md` or any skill, the next run automatically detects the hash change and refreshes the stored copy.
 3. Instead of injecting every skill's full Markdown into every prompt, Pantheon includes only a compact 1-line index of available skill names and descriptions. When a turn needs a specific procedure, the model calls `pantheon.readSkill("name")` inside Code Mode.
-4. Forge agent builds get a short skill guide instead: each skill's name, its front matter description and the path of its `SKILL.md`. The agent reads a skill with `run` (`cat <path>`) only when the brief fits it. A repository skill shadows a baked skill of the same name.
+4. Forge agent builds get a short skill guide instead: each skill's name, its front matter description and the path of its `SKILL.md`. The agent reads a skill with `run` (`cat <path>`) only when the brief fits it. A repository skill shadows a global skill of the same name.
 
-### Baked skills in the worker image
-
-The worker image ships two skills under `/opt/pantheon/skills`, pinned by release checksum in `deploy/docker/Dockerfile.worker`:
-
-- `design-taste-frontend` from [Leonxlnx/taste-skill](https://github.com/Leonxlnx/taste-skill) v2.6.0 (MIT). Art direction, layout and a local browser check for websites, landing pages and dashboards. Its scripts use Node and the image's Chromium through `CHROME_PATH`.
-- `taste-copywriting` from the same release. Plain language for page and interface copy.
+The worker image bakes no skills. A Space that wants design or copy guidance adds it under `.agents/skills/` in its own repository.
 
 ## Checked Rules in the Build Loop
 

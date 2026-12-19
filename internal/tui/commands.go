@@ -56,8 +56,8 @@ func init() {
 			}
 			return m.mountProject("")
 		}},
-		{cmd: "/local", group: "Space", arg: "[path|off]", aliases: []string{"/pin"}, hint: "let the Mouth and ! shell touch files on this machine", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) { return m.handleLocalCommand(rest) }},
-		{cmd: "/revert", group: "Space", arg: "[path]", hint: "restore a local file from before the Mouth edited it", zeroArg: true, when: func(m Model) bool { return m.bridge != nil }, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+		{cmd: "/local", group: "Space", arg: "[path|off]", aliases: []string{"/pin"}, hint: "let chat and ! shell use files on this machine", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) { return m.handleLocalCommand(rest) }},
+		{cmd: "/revert", group: "Space", arg: "[path]", hint: "restore a local file from before chat edited it", zeroArg: true, when: func(m Model) bool { return m.bridge != nil }, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
 			if m.bridge == nil {
 				return m.usageErr("No local edits to revert.")
 			}
@@ -70,7 +70,7 @@ func init() {
 			return m, nil
 		}},
 
-		{cmd: "/model", group: "Model", arg: "<model>", hint: "change the model of the Mouth", keyAction: "models", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+		{cmd: "/model", group: "Model", arg: "<model>", hint: "change the chat model", keyAction: "models", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
 			if rest == "" {
 				return m.openPickerScoped(pickerScopeModels), nil
 			}
@@ -232,7 +232,7 @@ func init() {
 			})
 		}},
 
-		{cmd: "/quotas", group: "App", aliases: []string{"/usage"}, hint: "open the Quotas cockpit", keyAction: "usage", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { m.openOverlay("usage"); return m, nil }},
+		{cmd: "/quotas", group: "App", aliases: []string{"/usage"}, hint: "show quotas", keyAction: "usage", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { m.openOverlay("usage"); return m, nil }},
 		{cmd: "/keys", group: "App", aliases: []string{"/help", "/shortcuts", "/settings"}, hint: "keyboard shortcuts and settings", keyAction: "help", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { m.openOverlay("keys"); return m, nil }},
 		{cmd: "/quit", group: "App", aliases: []string{"/exit"}, hint: "leave Pantheon", keyAction: "quit", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m, tea.Quit }},
 	}

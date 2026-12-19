@@ -162,7 +162,7 @@ export default function CompareDrawer({
           raceOutcome ? (
             <div className="border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] p-4 space-y-2 text-xs">
               <div className="font-semibold text-[var(--oculus)]">Winner: {raceOutcome.winner_model || "completed"}</div>
-              <div className="font-mono text-[var(--ink-secondary)] space-y-1">
+              <div className="tabular-nums text-[var(--ink-secondary)] space-y-1">
                 <div>Timings: {formatHumanDuration(raceOutcome.duration_ms_a || 0)} vs {formatHumanDuration(raceOutcome.duration_ms_b || 0)}</div>
                 {raceOutcome.card_id && <div>Result promoted to the change history.</div>}
               </div>
@@ -175,7 +175,7 @@ export default function CompareDrawer({
             <div className="grid grid-cols-1 gap-3">
               {([["A", result.a], ["B", result.b]] as const).map(([label, side]) => (
                 <div key={label} className="border border-[var(--hairline-strong)] bg-[var(--stone-0)] p-4 space-y-2">
-                  <div className="flex items-center justify-between text-xs font-mono">
+                  <div className="flex items-center justify-between text-xs tabular-nums">
                     <span className="font-semibold" title={side.model}>[{label}] {shortModelName(side.model)}</span>
                     <span className="text-[var(--ink-secondary)]">{formatHumanDuration(side.duration_ms)}  {side.tokens} tok</span>
                   </div>
@@ -189,7 +189,7 @@ export default function CompareDrawer({
               {([["champion", "A Wins"], ["tie", "Tie"], ["challenger", "B Wins"]] as const).map(([val, label]) => (
                 <Button key={val} variant="secondary" size="sm" onClick={() => handleVote(val)}>{label}</Button>
               ))}
-              {voted && <span className="text-xs font-mono text-[var(--oculus)] ml-2">Saved ({voted})</span>}
+              {voted && <span className="text-xs tabular-nums text-[var(--oculus)] ml-2">Saved ({voted})</span>}
             </div>
           </div>
         ) : (

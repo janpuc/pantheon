@@ -436,7 +436,7 @@ func TestStackedForgeReservesCounterAndDescribesFoldState(t *testing.T) {
 	m := forgeModel(t, changes)
 	m.width, m.height, m.forgeSel = 80, 24, changes[0].ID
 	view := ansi.Strip(strings.Join(m.renderForgeGraph(m.forgeRows(), 80, 1, 1, &forgeViewMeta{}, 0), "\n"))
-	if !regexp.MustCompile(`→ {2,}2 more, Tab $`).MatchString(view) {
+	if !regexp.MustCompile(`→ {2,}\+2 more, Tab shows all $`).MatchString(view) {
 		t.Errorf("counter is not separated from the clipped title: %q", view)
 	}
 	m.forgeSel = "fold"
@@ -542,7 +542,7 @@ func TestForgeChangeGraphShowsEveryChangeAndTheInspectorTabs(t *testing.T) {
 	m.forgeLoadedOnce = true
 
 	empty := ansi.Strip(m.View())
-	if !strings.Contains(empty, "Nothing in the Forge yet") {
+	if !strings.Contains(empty, "No changes yet") {
 		t.Fatalf("expected the empty Forge to say so, got:\n%s", empty)
 	}
 
@@ -613,7 +613,7 @@ func TestSanctuaryReflectsLiveForgeState(t *testing.T) {
 	}})
 	m = updated.(Model)
 	ready := ansi.Strip(m.View())
-	if !strings.Contains(ready, "1 change waits in Forge") {
+	if !strings.Contains(ready, "1 change waits for you") {
 		t.Fatalf("expected one ready change to be reported, got:\n%s", ready)
 	}
 
@@ -623,7 +623,7 @@ func TestSanctuaryReflectsLiveForgeState(t *testing.T) {
 	}})
 	m = updated.(Model)
 	two := ansi.Strip(m.View())
-	if !strings.Contains(two, "2 changes wait in Forge") {
+	if !strings.Contains(two, "2 changes wait for you") {
 		t.Fatalf("expected two changes to be reported, got:\n%s", two)
 	}
 }

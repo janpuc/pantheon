@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"github.com/janpuc/pantheon/internal/brain"
 	"strings"
 	"testing"
 )
@@ -9,6 +10,7 @@ import (
 // and that the note of the active model only shows when the row has room for it.
 func TestPickerNeverCutsThePoolTextOfAModel(t *testing.T) {
 	m := testModel(t, 110, 32)
+	m.spaces = []brain.Project{{ID: "todo"}}
 	m.status = &StatusPayload{
 		ForegroundModel: "sub/agy/gemini-4-neon",
 		Tanks: []EnrichedTank{{
@@ -21,7 +23,7 @@ func TestPickerNeverCutsThePoolTextOfAModel(t *testing.T) {
 	if !strings.Contains(rendered, "Claude Subscription") || !strings.Contains(rendered, "88% left") {
 		t.Fatalf("expected the pool of the model in full, got:\n%s", rendered)
 	}
-	if strings.Contains(rendered, "the Mouth now") {
+	if strings.Contains(rendered, "in use") {
 		t.Fatalf("expected no note of the active model in a narrow row, got:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "●") {
@@ -42,7 +44,7 @@ func TestPickerShowsTheNoteOfTheActiveModelWhenTheRowHasRoom(t *testing.T) {
 	}
 	m.openOverlay("picker")
 	rendered := stripOSCAndCSI(m.renderPicker(160, 30))
-	if !strings.Contains(rendered, "the Mouth now") {
+	if !strings.Contains(rendered, "in use") {
 		t.Fatalf("expected the note of the active model, got:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "●") {

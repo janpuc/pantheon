@@ -26,11 +26,11 @@ const (
 var WorkRoles = []Role{RoleChat, RoleCode, RoleFast, RoleDeep, RoleReview}
 
 var roleDescriptions = map[Role]string{
-	RoleChat:   "Strictly pinned foreground voice. Never silently swapped on quota.",
-	RoleCode:   "Quota-aware builder. Fails over across configured models when a pool reaches 90% used.",
-	RoleFast:   "Background Sparks, parallel sub-queries, titles, and memory compaction.",
-	RoleDeep:   "Explicit /deep reasoning.",
-	RoleReview: "Optional review by another model family. Off by default and not required to land a change.",
+	RoleChat:   "Answers you in the Stream. Never switched to another model behind your back.",
+	RoleCode:   "Builds and fixes code. Moves to the next model when a pool is 90% used or down.",
+	RoleFast:   "Small background work: titles, summaries, side questions and memory upkeep.",
+	RoleDeep:   "Hard problems you send with /deep.",
+	RoleReview: "Optional second opinion from another model family. Off by default and not required to land a change.",
 }
 
 // ValidWorkRole returns true if r is one of the 5 canonical work roles.
@@ -78,9 +78,9 @@ type CostHint struct {
 func deepDescription(mode string) string {
 	switch mode {
 	case "auto":
-		return "Explicit /deep reasoning. Forge retries with deep only after the same model hits the same work failure twice in a row on a checkout with at least 40 tracked product files."
+		return "Hard problems you send with /deep. A build escalates here only after the same work failure twice in a row on a project of 40 or more files."
 	default:
-		return "Explicit /deep reasoning. Forge never escalates to Frontier automatically."
+		return "Hard problems you send with /deep. A build never escalates here on its own."
 	}
 }
 

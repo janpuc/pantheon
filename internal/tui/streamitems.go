@@ -351,27 +351,6 @@ func renderActivityRow(theme Theme, glyph, verb, object, right string, width int
 
 func activityDur(tr engine.ToolTrace) string { return formatDurationMs(tr.DurationMs) }
 
-// actionsSummary tells the story of a finished turn in one clause.
-func actionsSummary(it ChatItem, visible []engine.ToolTrace) string {
-	var parts []string
-	if n := len(it.RecalledClaims); n > 0 {
-		parts = append(parts, "recalled "+pluralize(n, "memory", "memories"))
-	}
-	counts, order := map[string]int{}, []string{}
-	for _, tr := range visible {
-		verb, _ := toolVerbObject(humanizeToolLabel(tr, true))
-		verb = strings.ToLower(verb)
-		if counts[verb] == 0 {
-			order = append(order, verb)
-		}
-		counts[verb]++
-	}
-	for _, verb := range order {
-		parts = append(parts, pick(counts[verb] > 1, fmt.Sprintf("%s %d times", verb, counts[verb]), verb))
-	}
-	return strings.Join(parts, ", ")
-}
-
 func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRenderOptions, itemExp, memExp, thinkExp, focusedItem bool, hoverMask uint8) (string, []LineRange) {
 	contentW := max(20, docW-4)
 	modelName := func(model string) string {
@@ -536,8 +515,14 @@ func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRen
 	if !it.Streaming && opts.showReplyMeta() && (it.Model != "" || it.DurationMs > 0 || len(visible) > 0 || hasThought) {
 		metaParts := appendNonEmpty(nil, modelName(it.Model), formatDurationMs(it.DurationMs), pick(it.OutputTokens > 0, fmt.Sprintf("%d tok", it.OutputTokens), ""))
 		foldable := len(visible) > 0 || hasThoughtText
+		failed := 0
+		for _, tr := range visible {
+			if tr.IsError {
+				failed++
+			}
+		}
 		if len(visible) > 0 {
-			metaParts = append(metaParts, pluralize(len(visible), "tool", "tools")+pick(itemExp, " ▾", " ▸"))
+			metaParts = append(metaParts, pluralize(len(visible), "tool", "tools")+pick(failed > 0, fmt.Sprintf(", %d failed", failed), "")+pick(itemExp, " ▾", " ▸"))
 		} else if hasThoughtText {
 			metaParts = append(metaParts, "thought"+pick(itemExp, " ▾", " ▸"))
 		}
@@ -545,17 +530,27 @@ func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRen
 			hov := hoverMask&(1<<2) != 0 && foldable
 			add("   "+pick(hov, theme.HoverBold, theme.MetaText.Faint(true)).Render(clipText(strings.Join(metaParts, "  "), contentW)), pick(foldable, "tools", ""), "")
 		}
-		if !opts.Compact && itemExp && foldable {
-			if clause := actionsSummary(it, visible); clause != "" {
-				add("   "+theme.MetaText.Render(clipText(clause, contentW)), "", "")
+		// A failed call is drawn even while its turn is folded, with the reason on its line.
+		if !itemExp && failed > 0 && !opts.Compact {
+			shown := 0
+			for _, tr := range visible {
+				if tr.IsError && shown < 3 {
+					add(indentBlock(strings.Join(renderToolCallLines(theme, tr, contentW), "\n"), "  "), "", "")
+					shown++
+				}
 			}
+			if failed > shown {
+				add("     "+theme.MetaText.Render(fmt.Sprintf("+%d more failed, %s shows them", failed-shown, displayKey(opts.Keys.First("toggle_tools")))), "", "")
+			}
+		}
+		if !opts.Compact && itemExp && foldable {
 			if hasThoughtText {
 				for _, wl := range wrapPlainLines(strings.TrimSpace(it.Thinking), max(18, contentW-2)) {
 					add("     "+theme.ThinkingText.Render(wl), "", "")
 				}
 			}
 			if len(visible) > 0 {
-				add(indentBlock(renderToolTraceCards(theme, visible, contentW), " "), "", "")
+				add(indentBlock(renderToolTraceCards(theme, visible, contentW), "  "), "", "")
 			}
 		}
 	}
@@ -601,8 +596,9 @@ func dispatchDisplayID(d DispatchRef, project string) string {
 
 // dispatchSurvived also renders stored turn errors that predate change numbers.
 func dispatchSurvived(it ChatItem, opts StreamRenderOptions) string {
-	const sent = "Your build was sent before that and is running in the Forge"
-	if !strings.HasPrefix(it.Survived, sent+" as ") || len(it.Dispatches) == 0 {
+	// Turns stored before the plain wording used the old prefix, so both are recognised.
+	const sent, oldSent = "Your build was sent before that and is still running", "Your build was sent before that and is running in the Forge"
+	if !(strings.HasPrefix(it.Survived, sent+" as ") || strings.HasPrefix(it.Survived, oldSent+" as ")) || len(it.Dispatches) == 0 {
 		return it.Survived
 	}
 	d := it.Dispatches[0]

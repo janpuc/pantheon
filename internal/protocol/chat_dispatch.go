@@ -161,7 +161,7 @@ func mouthTurnError(ee *engine.EngineError, res *engine.TurnResult) mouthTurnErr
 		if first.DisplayID != "" {
 			ref = first.SpaceID + " " + first.DisplayID
 		}
-		payload.Survived = "Your build was sent before that and is running in the Forge as " + ref + "."
+		payload.Survived = "Your build was sent before that and is still running as " + ref + "."
 	}
 	return payload
 }

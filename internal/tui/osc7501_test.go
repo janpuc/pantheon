@@ -168,7 +168,7 @@ func TestStatusReporterTransitionsAndExitReset(t *testing.T) {
 		State:   ProgramStateBlocked,
 		App:     defaultProgramStatusApp,
 		Kind:    BlockedKindQuestion,
-		Message: "todo-demo ready to land in Forge",
+		Message: "todo-demo is ready to land",
 	})
 	if !strings.Contains(buf.String(), wantBlocked) {
 		t.Fatalf("expected blocked kind=question on ready Forge change (%q), got %q", wantBlocked, buf.String())
@@ -219,8 +219,8 @@ func TestStatusReporterTransitionsAndExitReset(t *testing.T) {
 	m.project = ""
 	m.activeTab = TabChanges
 	m.syncProgramStatus()
-	if !strings.Contains(buf.String(), "\x1b]0;Φ (1) Pantheon › Forge\x1b\\") {
-		t.Fatalf("expected OSC 0 title for Φ (1) Pantheon › Inbox, got %q", buf.String())
+	if !strings.Contains(buf.String(), "\x1b]0;Φ (1) Pantheon › Changes\x1b\\") {
+		t.Fatalf("expected OSC 0 title for Φ (1) Pantheon › Changes, got %q", buf.String())
 	}
 	buf.Reset()
 	m.activeTab = TabStream
@@ -247,8 +247,8 @@ func TestStatusReporterTransitionsAndExitReset(t *testing.T) {
 	m.project = ""
 	m.activeTab = TabChanges
 	m.syncProgramStatus()
-	if !strings.Contains(buf.String(), "\x1b]0;Φ Pantheon › Forge\x1b\\") {
-		t.Fatalf("expected OSC 0 title for Φ Pantheon › Inbox, got %q", buf.String())
+	if !strings.Contains(buf.String(), "\x1b]0;Φ Pantheon › Changes\x1b\\") {
+		t.Fatalf("expected OSC 0 title for Φ Pantheon › Changes, got %q", buf.String())
 	}
 	buf.Reset()
 	m.activeTab = TabStream

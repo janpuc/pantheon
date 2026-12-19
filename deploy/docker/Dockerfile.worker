@@ -86,21 +86,6 @@ COPY --from=go-cache-warm --chown=1000:1000 /tmp/gocache /opt/gocache
 COPY --from=web-deps-warm --chown=1000:1000 /src/web/node_modules /opt/web/node_modules
 RUN node /opt/web/node_modules/typescript/bin/tsc --version
 
-# Design and copy skills for UI builds, pinned by release checksum (MIT, Leonxlnx/taste-skill).
-ARG TASTE_SKILL_VERSION=2.6.0
-ARG TASTE_DESIGN_SHA256=9b7262eb51a2d6c08e924ccf037743f3dc72870dd9405ddf4d73c56a29e67c02
-ARG TASTE_COPY_SHA256=081505d5e1c5bb857eac67c296eed40bfe8b5030c119eb61905526730e01ba92
-RUN set -e && mkdir -p /opt/pantheon/skills && cd /tmp && \
-    base="https://github.com/Leonxlnx/taste-skill/releases/download/v${TASTE_SKILL_VERSION}" && \
-    curl -fsSL "${base}/design-taste-frontend-${TASTE_SKILL_VERSION}.zip" -o design.zip && \
-    curl -fsSL "${base}/taste-copywriting-${TASTE_SKILL_VERSION}.zip" -o copy.zip && \
-    echo "${TASTE_DESIGN_SHA256}  design.zip" | sha256sum -c - && \
-    echo "${TASTE_COPY_SHA256}  copy.zip" | sha256sum -c - && \
-    unzip -q design.zip -d /opt/pantheon/skills && unzip -q copy.zip -d /opt/pantheon/skills && \
-    test -f /opt/pantheon/skills/design-taste-frontend/SKILL.md && \
-    test -f /opt/pantheon/skills/taste-copywriting/SKILL.md && \
-    rm -f design.zip copy.zip && chmod -R a+rX /opt/pantheon/skills
-
 RUN mkdir -p /workspace && \
     chown -R 1000:1000 /workspace
 

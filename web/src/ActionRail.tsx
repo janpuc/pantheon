@@ -81,20 +81,20 @@ export const ThinkingDisclosure = memo(function ThinkingDisclosure({
       <button
         type="button"
         onClick={() => trimmed && setExpanded((prev) => !prev)}
-        className={`w-full flex items-center justify-between gap-2 text-left text-[11px] font-mono py-1 ${trimmed ? "cursor-pointer hover:text-[var(--oculus)]" : "cursor-default"} text-[var(--ink-secondary)]`}
+        className={`w-full flex items-center justify-between gap-2 text-left text-xs tabular-nums py-1 ${trimmed ? "cursor-pointer hover:text-[var(--oculus)]" : "cursor-default"} text-[var(--ink-secondary)]`}
       >
         <span className="inline-flex items-center gap-1.5 min-w-0">
           {streaming ? <ChevronPulse tone="oculus" /> : expanded ? <ChevronDown className="w-3.5 h-3.5 text-[var(--oculus)] shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0" />}
           {streaming ? <OculusBeamText tone="oculus">Thinking</OculusBeamText> : <span className="text-[var(--ink-secondary)]">Thought</span>}
           {preview && <span className="truncate text-[var(--ink-muted)] font-normal">{preview}</span>}
         </span>
-        <span className="inline-flex items-center gap-1.5 text-[10px] text-[var(--ink-muted)] tabular-nums shrink-0">
+        <span className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)] tabular-nums shrink-0">
           {elapsedSec > 0 && <span>{elapsedSec.toFixed(1)}s</span>}
           {streaming && trimmed && <span>{expanded ? "hide" : "inspect"}</span>}
         </span>
       </button>
       {expanded && trimmed && (
-        <pre className="mt-1.5 text-[11px] leading-relaxed font-mono text-[var(--ink-secondary)] bg-[var(--stone-0)] border border-[var(--hairline)] border-l-2 border-l-[var(--oculus)]/50 p-2.5 whitespace-pre-wrap break-words max-h-56 overflow-y-auto">
+        <pre className="mt-1.5 text-xs leading-relaxed font-mono text-[var(--ink-secondary)] bg-[var(--stone-0)] border border-[var(--hairline)] border-l-2 border-l-[var(--oculus)]/50 p-2.5 whitespace-pre-wrap break-words max-h-56 overflow-y-auto">
           {trimmed}
         </pre>
       )}
@@ -144,7 +144,7 @@ export const LiveActionRail = memo(function LiveActionRail({
     ].filter(Boolean);
     return (
       <div className="mt-2.5 pt-2 border-t border-[var(--hairline)]">
-        <button type="button" onClick={() => setExpanded(true)} className="cr-press inline-flex items-center gap-1.5 text-[11px] font-mono text-[var(--ink-secondary)] hover:text-[var(--oculus)] py-1 cursor-pointer">
+        <button type="button" onClick={() => setExpanded(true)} className="cr-press inline-flex items-center gap-1.5 text-xs tabular-nums text-[var(--ink-secondary)] hover:text-[var(--oculus)] py-1 cursor-pointer">
           <ChevronRight className="w-3.5 h-3.5 shrink-0" />
           <span>{parts.join("  ")}</span>
         </button>
@@ -154,7 +154,7 @@ export const LiveActionRail = memo(function LiveActionRail({
 
   return (
     <div className="mt-2.5 pt-2.5 border-t border-[var(--hairline)] space-y-2">
-      <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
+      <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
         <button type="button" onClick={() => !streaming && setExpanded(false)} className="inline-flex items-center gap-1.5 text-[var(--oculus)] cursor-pointer">
           {streaming ? <ChevronPulse tone="oculus" /> : <ChevronDown className="w-3.5 h-3.5 shrink-0" />}
           {streaming ? (
@@ -165,7 +165,7 @@ export const LiveActionRail = memo(function LiveActionRail({
             <span>{`${traces.length} action${traces.length === 1 ? "" : "s"}`}</span>
           )}
         </button>
-        <div className="flex items-center gap-2 text-[10px] text-[var(--ink-secondary)] tabular-nums">
+        <div className="flex items-center gap-2 text-xs text-[var(--ink-secondary)] tabular-nums">
           {safeTokPerSec ? <span className="text-[var(--oculus)]">{safeTokPerSec.toFixed(1)} tok/s</span> : null}
           {elapsedSec > 0 && <span>{elapsedSec.toFixed(1)}s</span>}
         </div>
@@ -186,21 +186,21 @@ export const LiveActionRail = memo(function LiveActionRail({
                 <button
                   type="button"
                   onClick={() => setOpenStep((prev) => ({ ...prev, [i]: !prev[i] }))}
-                  className="w-full flex items-center justify-between gap-2 text-left text-[11px] font-mono cursor-pointer py-0.5"
+                  className="w-full flex items-center justify-between gap-2 text-left text-xs tabular-nums cursor-pointer py-0.5"
                 >
                   <span className="inline-flex items-center gap-1.5 min-w-0">
                     {isActive ? <ChevronPulse tone="oculus" /> : isWeb ? <Globe className="w-3 h-3 text-[var(--oculus)] shrink-0" /> : isRLM ? <Layers className="w-3 h-3 text-[var(--oculus)] shrink-0" /> : tr.output ? <CheckCircle2 className="w-3 h-3 text-[var(--oculus)] shrink-0" /> : <Code2 className="w-3 h-3 text-[var(--ink-secondary)] shrink-0" />}
                     <span className="truncate text-[var(--ink-primary)]">{humanizeAction(tr, code)}</span>
                   </span>
-                  <span className="text-[10px] text-[var(--ink-secondary)] tabular-nums shrink-0">
+                  <span className="text-xs text-[var(--ink-secondary)] tabular-nums shrink-0">
                     {isActive ? `${activeElapsed.toFixed(1)}s` : tr.duration_ms ? `${(tr.duration_ms / 1000).toFixed(1)}s` : stepOpen ? "hide" : "inspect"}
                   </span>
                 </button>
                 {stepOpen && (
                   <div className="mt-1.5 space-y-1.5">
-                    {code && <pre className="text-[10px] font-mono text-[var(--oculus)] bg-[var(--stone-0)] border border-[var(--hairline)] p-2 whitespace-pre-wrap overflow-x-auto max-h-40">{code}</pre>}
+                    {code && <pre className="text-xs font-mono text-[var(--oculus)] bg-[var(--stone-0)] border border-[var(--hairline)] p-2 whitespace-pre-wrap overflow-x-auto max-h-40">{code}</pre>}
                     {tr.output && (
-                      <pre className="text-[10px] font-mono text-[var(--ink-secondary)] bg-[var(--stone-0)] border border-[var(--hairline)] p-2 whitespace-pre-wrap overflow-x-auto max-h-36">
+                      <pre className="text-xs font-mono text-[var(--ink-secondary)] bg-[var(--stone-0)] border border-[var(--hairline)] p-2 whitespace-pre-wrap overflow-x-auto max-h-36">
                         {tr.output.slice(0, 900)}
                         {tr.output.length > 900 && <span className="block mt-1 text-[var(--ink-muted)]">(truncated)</span>}
                       </pre>

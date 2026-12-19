@@ -530,9 +530,13 @@ func (m Model) needsViewportTickRebuild() bool {
 
 // Update gives every notice a lifetime and then runs the message through update.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	prevNotice, prevSeq := m.notice, m.noticeSeq
+	prevNotice, prevSeq, prevOverlay := m.notice, m.noticeSeq, m.anyOverlayOpen()
 	next, cmd := m.update(msg)
 	if nm, ok := next.(Model); ok {
+		// The empty canvas hides its key line under an overlay, so redraw it when one opens or closes.
+		if nm.anyOverlayOpen() != prevOverlay && len(nm.items) == 0 && nm.focusedAgentID == "" {
+			nm.refreshViewportContent()
+		}
 		return nm.updateNoticeExpiry(prevNotice, prevSeq, cmd)
 	}
 	return next, cmd
@@ -681,7 +685,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.bgFetching = max(0, m.bgFetching-1)
 		if msg.err != nil {
 			if m.activeTab == TabChanges {
-				return m, m.setNotice("The Forge did not load: "+FormatUserErrorSummary(msg.err), 2*noticeTTL)
+				return m, m.setNotice("Changes did not load: "+FormatUserErrorSummary(msg.err), 2*noticeTTL)
 			}
 			return m, nil
 		}
@@ -697,9 +701,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if prevSt, seen := m.knownForgeWaitingIDs[ch.ID]; !seen || prevSt != ch.Status {
 					label, title := ch.QualifiedDisplayID(), forgeDisplayTitle(ch)
 					if ch.Status == brain.ForgeStatusReady {
-						m.statusReporter.Notify("forge-"+ch.ID, "Pantheon Forge", fmt.Sprintf("%s is ready to land: %s", label, title), []NotifyAction{{ID: "inspect", Label: "Review"}})
+						m.statusReporter.Notify("forge-"+ch.ID, "Pantheon", fmt.Sprintf("%s is ready to land: %s", label, title), []NotifyAction{{ID: "inspect", Label: "Review"}})
 					} else {
-						m.statusReporter.Notify("forge-"+ch.ID, "Pantheon Forge", fmt.Sprintf("%s needs you: %s", label, title), []NotifyAction{{ID: "inspect", Label: "Decide"}})
+						m.statusReporter.Notify("forge-"+ch.ID, "Pantheon", fmt.Sprintf("%s needs you: %s", label, title), []NotifyAction{{ID: "inspect", Label: "Decide"}})
 					}
 				}
 			}
@@ -1607,13 +1611,13 @@ func (m Model) computeProgramStatus() ProgramStatus {
 		waiting := m.forgeWaitingChanges()
 		if len(waiting) == 1 {
 			ch := waiting[0]
-			space := defaultIfEmpty(strings.TrimSpace(ch.SpaceID), "Forge")
+			space := defaultIfEmpty(strings.TrimSpace(ch.SpaceID), "Pantheon")
 			if ch.Status == brain.ForgeStatusGate {
-				return mk(ProgramStateBlocked, BlockedKindQuestion, fmt.Sprintf("%s needs decision: %s", space, forgeDisplayTitle(ch)))
+				return mk(ProgramStateBlocked, BlockedKindQuestion, fmt.Sprintf("%s needs a decision: %s", space, forgeDisplayTitle(ch)))
 			}
-			return mk(ProgramStateBlocked, BlockedKindQuestion, fmt.Sprintf("%s ready to land in Forge", space))
+			return mk(ProgramStateBlocked, BlockedKindQuestion, fmt.Sprintf("%s is ready to land", space))
 		}
-		return mk(ProgramStateBlocked, BlockedKindQuestion, pluralize(len(waiting), "change", "changes")+" ready in Forge")
+		return mk(ProgramStateBlocked, BlockedKindQuestion, pluralize(len(waiting), "change", "changes")+" ready to land")
 	case m.lastOutcome == ProgramStateDone:
 		return mk(ProgramStateDone, "", m.lastOutcomeMsg)
 	default:
@@ -1746,7 +1750,7 @@ func (m Model) terminalTitleContext() string {
 	topic := ""
 	switch {
 	case m.activeTab == TabChanges:
-		topic = "Forge"
+		topic = "Changes"
 	case m.activeTab == TabStream:
 		topic = defaultIfEmpty(m.semanticTitle, m.project)
 	case strings.TrimSpace(m.project) != "":

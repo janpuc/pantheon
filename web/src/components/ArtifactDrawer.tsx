@@ -18,7 +18,7 @@ interface ArtifactDrawerProps {
 export default function ArtifactDrawer({ modal, onChangeTab, onClose }: ArtifactDrawerProps) {
   const files = Object.keys(modal?.bundle.files || {}).sort();
   const tabCls = (active: boolean) =>
-    `rounded-[2px] px-2.5 py-1 text-xs font-mono transition-colors cursor-pointer shrink-0 ${
+    `rounded-[2px] px-2.5 py-1 text-xs tabular-nums transition-colors cursor-pointer shrink-0 ${
       active ? "bg-[var(--stone-2)] text-[var(--ink-primary)] font-semibold border border-[var(--oculus)]/50" : "text-[var(--ink-secondary)] hover:bg-[var(--stone-2)]"
     }`;
 
@@ -85,13 +85,13 @@ export default function ArtifactDrawer({ modal, onChangeTab, onClose }: Artifact
               <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">Checks</h4>
               {modal.bundle.sensors.map((s) => (
                 <details key={s.name} open className="rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)] p-3 space-y-1.5">
-                  <summary className="flex items-center justify-between text-xs font-mono cursor-pointer select-none">
+                  <summary className="flex items-center justify-between text-xs tabular-nums cursor-pointer select-none">
                     <span className="font-semibold">{s.name}</span>
                     <span className={s.passed ? "text-[var(--oculus)]" : "text-[var(--crimson)]"}>
                       {s.passed ? "PASS" : "FAIL"} (exit {s.exit_code}, {formatHumanDuration(s.duration_ms)})
                     </span>
                   </summary>
-                  {s.output && <pre className="text-[11px] font-mono whitespace-pre-wrap text-[var(--ink-secondary)] pt-1">{s.output}</pre>}
+                  {s.output && <pre className="text-xs font-mono whitespace-pre-wrap text-[var(--ink-secondary)] pt-1">{s.output}</pre>}
                 </details>
               ))}
             </div>

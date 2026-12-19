@@ -189,7 +189,7 @@ func (m Model) headerLayout(width int) (string, []HitZone) {
 	left += "  " + st.Render(title)
 	zones = append(zones, HitZone{"tab:stream", x + 2, 0, x + 2 + len(title), 1})
 	x += 2 + len(title)
-	if m.activeTab == TabChanges {
+	if m.activeTab == TabChanges && !m.forgeZoomed && !m.forgeInlinePromptActive() {
 		hint := "Esc close"
 		left += "  " + m.hoverable("hint:close", m.theme.MetaText, hint)
 		zones = append(zones, HitZone{"hint:close", x + 2, 0, x + 2 + len(hint), 1})
@@ -208,7 +208,7 @@ func (m Model) headerLayout(width int) (string, []HitZone) {
 				return
 			}
 			txt := fmt.Sprintf("%s %d", glyph, n)
-			if level == 0 || (level == 1 && id == "count:needs") {
+			if level == 0 || (level == 1 && id != "count:ready") {
 				txt += " " + word
 			}
 			out = append(out, chromeChip{id, m.hoverable(id, st, txt), lipgloss.Width(txt)})
@@ -321,7 +321,7 @@ func (m Model) currentRail() railState {
 		case m.transcriptFocus:
 			rs.label = "blocks"
 		case m.composerMode == modeQuestion:
-			rs.label, rs.accent = "? peek", m.theme.Warning
+			rs.label, rs.accent = "? side question", m.theme.Warning
 		case m.composerMode == modeCommand:
 			rs.label, rs.accent = "! shell on this machine", m.theme.Command
 		}
@@ -539,6 +539,10 @@ func (m Model) streamHints() []keyHint {
 	switch {
 	case m.peek.Open:
 		return []keyHint{m.hintFor("peek_promote", ""), m.hintFor("peek_save", ""), m.hintFor("peek_discard", "")}
+	case m.emptyCanvasVisible(), m.anyOverlayOpen():
+		// The line under the basilica already teaches the keys, and an overlay names its own
+		// keys in its header, so the row stays quiet.
+		return nil
 	case m.focusedAgentID != "":
 		return []keyHint{{id: "hint:agent_trace", key: "x", label: pick(m.focusedTraceOpen, "hide trace", "trace")}, {id: "hint:out", key: "Esc", label: "out"}}
 	case m.transcriptFocus && m.focusedRunCard() != nil:
@@ -560,8 +564,7 @@ func (m Model) streamHints() []keyHint {
 	case m.ghostSuffix != "":
 		return []keyHint{{id: "hint:complete", key: "Tab", label: "word"}, {id: "hint:complete_all", key: "→", label: "all"}, {id: "hint:close", key: "Esc", label: "dismiss"}}
 	default:
-		hints := []keyHint{{id: "hint:changes", key: "/changes", label: "history"}, m.hintFor("palette", "")}
-		help := m.hintFor("help", "")
+		hints, help := []keyHint{m.hintFor("palette", "picker")}, m.hintFor("help", "")
 		if w, _ := m.dims(); w >= 80 && m.composer.Value() == "" {
 			withQuit := append(slices.Clone(hints), m.hintFor("quit", ""), help)
 			if _, _, zones := m.renderHints(withQuit, w-lipgloss.Width(m.statusIdentity(10))-4, 0, 0); len(zones) == len(withQuit) {
@@ -578,7 +581,7 @@ func (m Model) statusIdentity(maxW int) string {
 	if m.status == nil {
 		return m.theme.MetaText.Render(pick(m.client != nil && m.client.BaseURL != "", "connecting", "offline"))
 	}
-	model := m.displayModelName(m.status.ForegroundModel)
+	model := defaultIfEmpty(m.displayModelName(m.status.ForegroundModel), "no model set")
 	tank, pool, window := m.activePool()
 	var poolPlain, resetPlain string
 	poolStyle := m.theme.MetaText
@@ -734,7 +737,7 @@ func (m Model) runStripRows(width int) (rows []string, ids []string) {
 		var parts []string
 		for _, ch := range live[:min(len(live), 3)] {
 			if ch.Status == brain.ForgeStatusForging {
-				parts = append(parts, m.theme.CyanPill.Render(m.pulse()+" "+m.forgeChangeLabel(ch))+m.theme.MetaText.Render(" "+formatLiveTimer(m.now().Sub(ch.CreatedAt))))
+				parts = append(parts, m.theme.CyanPill.Render(m.pulse()+" "+m.forgeChangeLabel(ch))+m.theme.MetaText.Render(pick(ch.CreatedAt.IsZero(), "", " "+formatLiveTimer(m.now().Sub(ch.CreatedAt)))))
 			} else {
 				parts = append(parts, m.theme.AmberPill.Render("◆ "+m.forgeChangeLabel(ch))+m.theme.MetaText.Render(" needs you"))
 			}
@@ -751,10 +754,10 @@ func (m Model) runStripRows(width int) (rows []string, ids []string) {
 		if ch.Status == brain.ForgeStatusForging {
 			glyph = m.theme.CyanPill.Render(m.pulse())
 			mid = m.runCardNow(RunCardView{RunID: ch.RunID}, &ch)
-			tail = strings.Join(appendNonEmpty(nil, m.displayModelName(m.forgeChangeModel(ch)), formatLiveTimer(m.now().Sub(ch.CreatedAt))), "  ")
+			tail = strings.Join(appendNonEmpty(nil, m.displayModelName(m.forgeChangeModel(ch)), pick(ch.CreatedAt.IsZero(), "", formatLiveTimer(m.now().Sub(ch.CreatedAt)))), "  ")
 		} else {
 			glyph = m.theme.AmberPill.Render("◆")
-			mid = "needs you  " + m.forgeGateAsk(ch)
+			mid = m.forgeGateAsk(ch)
 			tail = "/changes"
 		}
 		label := m.forgeChangeLabel(ch)

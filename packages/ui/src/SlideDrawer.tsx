@@ -52,7 +52,7 @@ export function SlideDrawer({
                   {title}
                 </div>
                 {subtitle && (
-                  <div className="text-[11px] font-mono text-[var(--ink-secondary)] truncate mt-0.5">{subtitle}</div>
+                  <div className="text-xs tabular-nums text-[var(--ink-secondary)] truncate mt-0.5">{subtitle}</div>
                 )}
               </div>
             )}

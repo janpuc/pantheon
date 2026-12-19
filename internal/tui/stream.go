@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
 )
@@ -251,34 +252,83 @@ func renderLocalCmdBlock(theme Theme, it ChatItem, spinnerView string, width int
 	return headerLine + "\n" + theme.ToolBar.Width(max(20, width)).Render(body), -1
 }
 
-// renderToolTraceCards renders the unfolded tool trace of a finished turn, one card per call.
+// renderToolTraceCards renders the unfolded tool trace of a finished turn. Each call is one
+// line: state glyph, tool name, what it was given and how long it took. The result follows on
+// one ↳ line, the failure reason for a failed call. Code Mode calls keep a short code preview.
 func renderToolTraceCards(theme Theme, traces []engine.ToolTrace, width int) string {
-	var blocks []string
-	innerW := max(20, width-3)
-	cardStyle := theme.ToolBgCard.Width(innerW)
+	var lines []string
 	for _, tr := range traces {
-		running := strings.TrimSpace(tr.Output) == "" && tr.DurationMs == 0
-		glyph := pick(tr.IsError, theme.ToolBgErr.Render("✕"), pick(running, theme.ToolBgAccent.Render("◜"), theme.ToolBgOK.Render("✓")))
-		itemLines := []string{glyph + theme.ToolBgTextBold.Render(" "+cleanToolDisplayName(tr.Name)) + theme.ToolBgMuted.Render(formatDurTag(tr.DurationMs))}
-		if code := extractTraceSnippet(tr); code != "" {
-			codeLines := strings.Split(code, "\n")
-			for _, cl := range codeLines[:min(len(codeLines), 10)] {
-				itemLines = append(itemLines, theme.ToolBgCode.Render("  "+clipText(strings.ReplaceAll(cl, "\t", "  "), max(16, innerW-4))))
-			}
-			if len(codeLines) > 10 {
-				itemLines = append(itemLines, theme.ToolBgMuted.Render(fmt.Sprintf("  +%d more lines", len(codeLines)-10)))
-			}
-		}
-		if out := formatCleanToolOutput(tr.Output); out != "" {
-			itemLines = append(itemLines, theme.ToolBgMuted.Render("  ↳ "+singleLine(out, max(16, innerW-6))))
-		}
-		cardLines := strings.Split(cardStyle.Render(strings.Join(itemLines, "\n")), "\n")
-		for li, cl := range cardLines {
-			cardLines[li] = "  " + theme.RenderVerticalRailGlyph(li, len(cardLines), 0, running, tr.IsError) + cl
-		}
-		blocks = append(blocks, strings.Join(cardLines, "\n"))
+		lines = append(lines, renderToolCallLines(theme, tr, width)...)
 	}
-	return strings.Join(blocks, "\n")
+	return strings.Join(lines, "\n")
+}
+
+// renderToolCallLines renders one call as its head line and result line. On a narrow row the
+// target gives way first, so the outcome and duration survive.
+func renderToolCallLines(theme Theme, tr engine.ToolTrace, width int) []string {
+	innerW := max(20, width-2)
+	running := strings.TrimSpace(tr.Output) == "" && tr.DurationMs == 0
+	glyph := pick(tr.IsError, theme.BadgeErr.Render("✕"), pick(running, theme.BadgeInfo.Render("◜"), theme.BadgeOK.Render("✓")))
+	name := cleanToolDisplayName(tr.Name)
+	snippet := extractTraceSnippet(tr)
+	codeLines := []string(nil)
+	target := ""
+	if strings.Contains(snippet, "\n") || matchesToolName(strings.ToLower(name), "execute_code", "execute code") {
+		codeLines = strings.Split(snippet, "\n")
+	} else {
+		target = toolTargetText(snippet)
+	}
+	dur := pick(tr.DurationMs > 0, formatHumanDuration(tr.DurationMs), "")
+	targetW := max(0, innerW-2-ansi.StringWidth(name)-2-ansi.StringWidth(dur)-2)
+	head := " " + glyph + " " + theme.TextStyle.Render(name)
+	if target != "" && targetW >= 6 {
+		head += "  " + theme.MetaText.Render(clipText(target, targetW))
+	}
+	out := []string{rowWithRight(head, theme.MetaText.Render(dur), innerW)}
+	for i, cl := range codeLines {
+		if i == 6 {
+			out = append(out, "     "+theme.MetaText.Render(fmt.Sprintf("+%d more lines", len(codeLines)-6)))
+			break
+		}
+		out = append(out, "     "+theme.ToolBgCode.Render(clipText(strings.ReplaceAll(cl, "\t", "  "), max(16, innerW-6))))
+	}
+	result := formatCleanToolOutput(tr.Output)
+	if tr.IsError {
+		result = toolFailureReason(result)
+	}
+	if result != "" && result != "done" {
+		st := pick(tr.IsError, theme.BadgeErr, theme.MetaText)
+		out = append(out, "   "+theme.MetaText.Render("↳ ")+st.Render(singleLine(result, max(16, innerW-6))))
+	}
+	return out
+}
+
+// toolTargetText shows what a call was given. A single key=value argument shows as its value.
+func toolTargetText(snippet string) string {
+	s := strings.TrimSpace(snippet)
+	if k, v, ok := strings.Cut(s, "="); ok && !strings.Contains(v, "  ") && !strings.ContainsAny(k, " /") {
+		return v
+	}
+	return singleLine(s, 200)
+}
+
+var failureLineRe = regexp.MustCompile(`(?i)(\.\w+:\d+:|error|panic|denied|not found|no such|exit status|refused|timeout)`)
+
+// toolFailureReason picks the line of a failed call that says why it failed, falling back to the
+// last line with text.
+func toolFailureReason(out string) string {
+	var last string
+	for _, ln := range strings.Split(out, "\n") {
+		ln = strings.TrimSpace(ln)
+		if ln == "" || ln == "FAIL" || strings.HasPrefix(ln, "--- FAIL") || strings.HasPrefix(ln, "FAIL\t") {
+			continue
+		}
+		if failureLineRe.MatchString(ln) {
+			return ln
+		}
+		last = ln
+	}
+	return last
 }
 
 func renderCompareColumn(theme Theme, tag string, side CompareSide, width int) string {

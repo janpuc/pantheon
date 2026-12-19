@@ -473,7 +473,6 @@ func (m Model) forgeHints() (actions, nav []keyHint) {
 		return nil, []keyHint{{id: "hint:send", key: "⏎", label: pick(m.forgePrompt.kind == "filter", "keep", "send")}, {id: "hint:close", key: "Esc", label: "cancel"}}
 	}
 	sel := m.selectedForgeChange()
-	mode := m.forgeLayoutMode()
 	if sel != nil {
 		for i, action := range forgeStateActions(*sel) {
 			spec, _ := m.keys.Spec(action)
@@ -499,12 +498,9 @@ func (m Model) forgeHints() (actions, nav []keyHint) {
 	}
 	if m.forgeZoomed {
 		nav = append(nav, keyHint{id: "hint:forge_back", key: "Esc", label: "back"})
-	} else if w, _ := m.dims(); w >= 100 || sel == nil {
-		open := pick(mode == 0, "inspect", pick(mode == 1, "zoom", "open"))
-		nav = append(nav, keyHint{id: "hint:forge_move", key: "j/k", label: "move"}, keyHint{id: "hint:forge_open", key: "⏎", label: open})
-	}
-	if !m.forgeZoomed {
-		nav = append(nav, keyHint{id: "hint:close", key: "Esc", label: "close"})
+	} else {
+		// Esc close lives in the header of the screen, so the footer does not repeat it.
+		nav = append(nav, keyHint{id: "hint:forge_move", key: "j/k", label: "move"}, keyHint{id: "hint:forge_open", key: "⏎", label: "open"})
 	}
 	nav = append(nav, m.hintFor("help", ""))
 	return actions, nav
@@ -666,7 +662,7 @@ func RenderForgeView(theme Theme, m *Model, width, height int) (string, forgeVie
 	}
 	rows := m.forgeRows()
 	if len(m.forgeChanges) == 0 && m.forgeFilterText == "" {
-		msg := pick(m.forgeLoadedOnce, "Nothing in the Forge yet. Ask the Mouth to build something, or use /build in a Space.", "Loading the Forge")
+		msg := pick(m.forgeLoadedOnce, "No changes yet. Ask for something to be built, or use /build in a Space.", "Loading changes")
 		lines := padLinesTo([]string{"", " " + theme.MetaText.Render(clipText(msg, width-2))}, bodyH, "")
 		return strings.Join(append(lines, promptRows...), "\n"), meta
 	}
@@ -768,6 +764,10 @@ func (m Model) renderForgeGraph(rows []forgeGraphRow, width, height, _ int, meta
 	}
 	meta.graphStart = start
 	end := min(len(rows), start+height)
+	// A group title never ends the visible list on its own: its rows go to the counter.
+	if end < len(rows) && end-1 > start && rows[end-1].kind == fgHeader {
+		end--
+	}
 	now := m.now()
 	more := 0
 	for _, r := range rows[end:] {
@@ -777,7 +777,7 @@ func (m Model) renderForgeGraph(rows []forgeGraphRow, width, height, _ int, meta
 	}
 	tail := ""
 	if more > 0 {
-		tail = m.theme.MetaText.Render(fmt.Sprintf("%d more, %s ", more, displayKey(m.keys.First("forge_toggle_graph"))))
+		tail = m.theme.MetaText.Render(fmt.Sprintf("+%d more, %s shows all ", more, displayKey(m.keys.First("forge_toggle_graph"))))
 	}
 	for i := start; i < end; i++ {
 		r := rows[i]
@@ -857,7 +857,7 @@ func rebandGlyph(m Model, status brain.ForgeChangeStatus) string {
 // Decision card, the tab row directly above the body it switches, and the body.
 func (m Model) renderForgeInspector(sel *brain.ForgeChange, width, height int, meta *forgeViewMeta, xOff, yOff int) []string {
 	if sel == nil {
-		msg := "Select a change to inspect it."
+		msg := "Select a change to open it."
 		if m.forgeSel == "fold" {
 			key := displayKey(m.keys.First("forge_show_abandoned"))
 			msg = "Abandoned and failed changes are " + pick(m.forgeShowAbandoned, "visible. Press "+key+" to fold them.", "folded. Press "+key+" to show them.")

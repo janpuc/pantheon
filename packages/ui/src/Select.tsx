@@ -151,7 +151,7 @@ export function Select({
       >
         <span className="flex items-center gap-1.5 min-w-0 truncate">
           {prefix && <span className="text-[var(--ink-secondary)] font-sans shrink-0">{prefix}</span>}
-          <span className="font-mono truncate">{selected ? selected.label : placeholder}</span>
+          <span className="tabular-nums truncate">{selected ? selected.label : placeholder}</span>
         </span>
         <ChevronDown
           className={`w-3.5 h-3.5 text-[var(--ink-secondary)] shrink-0 transition-transform duration-120 ${
@@ -171,7 +171,7 @@ export function Select({
         >
           {grouped.map((g, gi) => (
             <div key={g.label || gi} className={gi > 0 ? "pt-1 border-t border-[var(--hairline)]" : ""}>
-              {g.label && <div className="px-2.5 py-1 text-[10px] font-medium text-[var(--ink-muted)] select-none">{g.label}</div>}
+              {g.label && <div className="px-2.5 py-1 text-xs font-medium text-[var(--ink-muted)] select-none">{g.label}</div>}
               {g.items.map(({ opt, idx }) => {
                 const isSelected = opt.value === value;
                 return (
@@ -196,12 +196,12 @@ export function Select({
                         {isSelected && <Check className="w-3.5 h-3.5 text-[var(--oculus)]" />}
                       </span>
                       <span className="min-w-0">
-                        <span className="block font-mono text-xs truncate">{opt.label}</span>
-                        {opt.sublabel && <span className="block font-mono text-[10px] text-[var(--ink-muted)] truncate">{opt.sublabel}</span>}
+                        <span className="block tabular-nums text-xs truncate">{opt.label}</span>
+                        {opt.sublabel && <span className="block tabular-nums text-xs text-[var(--ink-muted)] truncate">{opt.sublabel}</span>}
                       </span>
                     </span>
                     {opt.tier && (
-                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded-[2px] bg-[var(--stone-0)] border border-[var(--hairline)] text-[var(--ink-secondary)] shrink-0">
+                      <span className="tabular-nums text-xs px-1.5 py-0.5 rounded-[2px] bg-[var(--stone-0)] border border-[var(--hairline)] text-[var(--ink-secondary)] shrink-0">
                         {opt.tier}
                       </span>
                     )}

@@ -39,22 +39,22 @@ func (s *Store) NextActionForSpace(ctx context.Context, spaceID string) (string,
 		ORDER BY CASE status WHEN 'conflict' THEN 0 WHEN 'gate' THEN 1 WHEN 'ready' THEN 2
 			WHEN 'forging' THEN 3 WHEN 'frozen' THEN 4 ELSE 5 END, updated_at DESC, id LIMIT 1`, spaceID).Scan(&status, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "Nothing is waiting in Forge.", nil
+		return "Nothing is waiting.", nil
 	}
 	if err != nil {
 		return "", err
 	}
 	switch status {
 	case ForgeStatusConflict:
-		return "Resolve the conflicting change in Forge.", nil
+		return "Resolve the conflicting change in /changes.", nil
 	case ForgeStatusGate:
-		return "Decide the change waiting for your input in Forge.", nil
+		return "A change waits for your decision in /changes.", nil
 	case ForgeStatusReady:
-		return "Review the change that is ready to land in Forge.", nil
+		return "A change is ready to land. Review it in /changes.", nil
 	case ForgeStatusForging:
-		return "A change is building in Forge.", nil
+		return "A change is being built.", nil
 	case ForgeStatusFrozen:
-		return "A change is paused and can be resumed in Forge.", nil
+		return "A change is paused. Resume it in /changes.", nil
 	default:
 		age := time.Since(updated)
 		var elapsed string

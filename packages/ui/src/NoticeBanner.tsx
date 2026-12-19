@@ -11,7 +11,7 @@ export function NoticeBanner({ message, detail, tone = "info", onRetry, classNam
   const isError = tone === "error";
   return (
     <div
-      className={`border-l-2 bg-[var(--stone-0)] px-3 py-2 text-xs font-mono space-y-1.5 ${
+      className={`border-l-2 bg-[var(--stone-0)] px-3 py-2 text-xs tabular-nums space-y-1.5 ${
         isError ? "border-[var(--crimson)] text-[var(--crimson)]" : "border-[var(--oculus)] text-[var(--oculus)]"
       } ${className}`}
     >
@@ -21,14 +21,14 @@ export function NoticeBanner({ message, detail, tone = "info", onRetry, classNam
           <button
             type="button"
             onClick={onRetry}
-            className="shrink-0 underline underline-offset-2 text-[11px] hover:opacity-80 cursor-pointer"
+            className="shrink-0 underline underline-offset-2 text-xs hover:opacity-80 cursor-pointer"
           >
             Retry
           </button>
         )}
       </div>
       {isError && detail && (
-        <details className="text-[11px] text-[var(--ink-secondary)]">
+        <details className="text-xs text-[var(--ink-secondary)]">
           <summary className="cursor-pointer select-none hover:text-[var(--ink-primary)]">Technical details</summary>
           <pre className="mt-1.5 max-h-36 overflow-auto bg-[var(--stone-1)] border border-[var(--hairline)] p-2 whitespace-pre-wrap break-all">
             {detail}

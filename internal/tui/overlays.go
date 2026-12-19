@@ -172,9 +172,9 @@ func (m Model) buildPaletteItems() []PaletteItem {
 			}
 			note := ""
 			if active {
-				note = "the Mouth now"
+				note = "in use"
 			}
-			items = append(items, PaletteItem{Section: "Models for the Mouth", Label: defaultIfEmpty(t.DisplayName, shortName(t.LogicalModel)), Detail: strings.Join(parts, "   "), Note: note, Kind: "select_model", Payload: t.LogicalModel, Warn: strings.EqualFold(t.Tier, "frontier"), Active: active})
+			items = append(items, PaletteItem{Section: "Chat models", Label: defaultIfEmpty(t.DisplayName, shortName(t.LogicalModel)), Detail: strings.Join(parts, "   "), Note: note, Kind: "select_model", Payload: t.LogicalModel, Warn: strings.EqualFold(t.Tier, "frontier"), Active: active})
 		}
 	}
 	act := func(label, action, kind string) PaletteItem {
@@ -187,7 +187,7 @@ func (m Model) buildPaletteItems() []PaletteItem {
 		PaletteItem{Section: "Actions", Label: pick(m.activeTab == TabStream, "Change history", "Back to the Stream"), Detail: pick(m.activeTab == TabStream, "/changes", "Esc"), Kind: "change_history"},
 		act("Quotas", "usage", "usage"),
 		act("Keys and settings", "help", "shortcuts"),
-		act("Side-Peek, a quick question", "side_peek", "fork"),
+		act("Side question", "side_peek", "fork"),
 		act("Fold or unfold tool blocks", "toggle_tools", "toggle_tools"),
 		act("Clear the transcript", "", "clear_canvas"),
 		act("Refresh quotas", "", "refresh_quotas"),
@@ -245,7 +245,7 @@ func formatAgo(t, now time.Time) string {
 // Filtered returns the rows of the current scope that match the query. A query that
 // matches no Space adds a row that creates one.
 func (p *PaletteState) Filtered() []PaletteItem {
-	section := map[int]string{pickerScopeSpaces: "Spaces", pickerScopeModels: "Models for the Mouth", pickerScopeActions: "Actions"}[p.Scope]
+	section := map[int]string{pickerScopeSpaces: "Spaces", pickerScopeModels: "Chat models", pickerScopeActions: "Actions"}[p.Scope]
 	q := strings.ToLower(strings.TrimSpace(p.Query))
 	terms := strings.Fields(q)
 	var out []PaletteItem
@@ -316,7 +316,8 @@ func (m Model) pickerGeometry(regionH int) (boxW, listW, previewW, maxRows int, 
 	full = m.overlaysFullScreen()
 	boxW = pick(full, w, min(max(32, w-4), 112))
 	inner := pick(full, max(20, w-2), boxW-6)
-	if w >= 100 && (m.palette.Scope == pickerScopeAll || m.palette.Scope == pickerScopeSpaces) {
+	// The preview column appears only when there is a Space to show in it.
+	if w >= 100 && len(m.spaces) > 0 && (m.palette.Scope == pickerScopeAll || m.palette.Scope == pickerScopeSpaces) {
 		previewW = min(44, inner*2/5)
 	}
 	listW = inner - pick(previewW > 0, previewW+3, 0)
@@ -329,9 +330,9 @@ func (m Model) pickerFilter(innerW int) (query, right string, col int) {
 	for i, name := range pickerScopeNames {
 		scopes[i] = pick(i == m.palette.Scope, m.theme.ActiveTabStyle, m.theme.MetaText).Render(name)
 	}
-	right = strings.Join(scopes, "  ") + m.theme.MetaText.Render("   Tab scope   Esc")
+	right = strings.Join(scopes, "  ") + m.theme.MetaText.Render("   Tab scope   Esc close")
 	if innerW-lipgloss.Width(right) < 21 {
-		right = scopes[m.palette.Scope] + m.theme.MetaText.Render("   Tab scope   Esc")
+		right = scopes[m.palette.Scope] + m.theme.MetaText.Render("   Tab scope   Esc close")
 	}
 	fieldW := max(1, innerW-lipgloss.Width(right)-6)
 	query = m.theme.BadgeInfo.Render("› ") + visibleOverlayFilter(m.palette.Query, fieldW)
@@ -427,7 +428,7 @@ func (m Model) renderSpacePreview(filtered []PaletteItem, cursor, width, height 
 	}
 	it := filtered[cursor]
 	if it.Kind == "create_space" {
-		return []string{m.theme.AsstLabel.Render(it.Payload), m.theme.MetaText.Render("A new Space with its own git origin,"), m.theme.MetaText.Render("memory and Forge changes."), "", m.theme.KeyCap.Render("⏎") + m.theme.MetaText.Render(" create and mount")}
+		return []string{m.theme.AsstLabel.Render(it.Payload), m.theme.MetaText.Render("A new Space with its own git origin,"), m.theme.MetaText.Render("memory and change history."), "", m.theme.KeyCap.Render("⏎") + m.theme.MetaText.Render(" create and mount")}
 	}
 	id := it.Payload
 	lines := []string{m.theme.AsstLabel.Render(clipText(id, width))}
@@ -435,7 +436,8 @@ func (m Model) renderSpacePreview(filtered []PaletteItem, cursor, width, height 
 		p := m.spaces[i]
 		meta := strings.Join(appendNonEmpty(nil, defaultIfEmpty(p.StageLabel, string(p.Stage)), pick(p.DefaultBranch != "", "⎇ "+p.DefaultBranch, ""), formatAgo(p.UpdatedAt, m.now())), "   ")
 		lines = append(lines, m.theme.MetaText.Render(clipText(meta, width)))
-		if next := strings.TrimSpace(p.Resume.NextSuggestedAction); next != "" {
+		if next := ""; p.Resume != nil && strings.TrimSpace(p.Resume.NextSuggestedAction) != "" {
+			next = strings.TrimSpace(p.Resume.NextSuggestedAction)
 			for _, wl := range wrapPlainLines(sanitizeForgeDisplayText(next), width)[:min(2, len(wrapPlainLines(sanitizeForgeDisplayText(next), width)))] {
 				lines = append(lines, m.theme.TextStyle.Render(wl))
 			}
@@ -800,12 +802,12 @@ func formatUSD(v float64) string { return fmt.Sprintf("$%.2f", max(0, v)) }
 func (m Model) renderCockpit(w, regionH int) (string, int) {
 	full := m.overlaysFullScreen()
 	innerW := pick(full, max(20, w-2), min(max(32, w-4), 104)-6)
-	hint := pick(m.refreshingQ, m.theme.BadgeInfo.Render("probing providers   Esc"), m.theme.MetaText.Render(pick(innerW >= 60, "Tab switch   r refresh   Esc", "Tab  r  Esc")))
+	hint := pick(m.refreshingQ, m.theme.BadgeInfo.Render("probing providers   Esc close"), m.theme.MetaText.Render(pick(innerW >= 60, "Tab switch   r refresh   Esc close", "r refresh   Esc close")))
 	title := m.overlayTabs(cockpitTabs, m.cockpitTab)
 	if lipgloss.Width(title)+lipgloss.Width(hint)+3 > innerW {
 		title = m.theme.ActiveTabStyle.Render(cockpitTabs[m.cockpitTab])
 		if m.refreshingQ {
-			hint = m.theme.MetaText.Render("probing   Esc")
+			hint = m.theme.MetaText.Render("probing   Esc close")
 		}
 	}
 	var body, foot []string
@@ -857,23 +859,37 @@ func (m Model) shortcutRows() []shortcutRow {
 		return q == "" || strings.Contains(strings.ToLower(s.Label+" "+s.Key+" "+s.Category+" "+s.Action+" "+displayKey(s.Key)), q)
 	}
 	var rows []shortcutRow
+	// Each key and meaning shows once: a row listed under This screen is not repeated below.
+	shown := map[string]bool{}
+	seen := func(spec config.KeyBindingSpec) bool {
+		k := spec.Key + "|" + spec.Label
+		if shown[k] {
+			return true
+		}
+		shown[k] = true
+		return false
+	}
 	if q == "" {
 		rows = append(rows, shortcutRow{header: "This screen"})
 		for _, action := range m.screenActions() {
-			if spec, ok := m.keys.Spec(action); ok {
+			if spec, ok := m.keys.Spec(action); ok && !seen(spec) {
 				rows = append(rows, shortcutRow{spec: spec})
 			}
 		}
 	}
 	order := []string{config.SurfaceGlobal, config.SurfaceStream, config.SurfaceTranscript, config.SurfacePeek, config.SurfaceForge, config.SurfaceOverlay}
-	if m.activeTab == TabChanges {
-		order = []string{config.SurfaceForge, config.SurfaceGlobal, config.SurfaceStream, config.SurfaceTranscript, config.SurfacePeek, config.SurfaceOverlay}
+	// Without a filter the list shows the keys of the current screen. A filter searches all.
+	if q == "" {
+		order = []string{config.SurfaceGlobal, config.SurfaceStream, config.SurfaceTranscript, config.SurfacePeek, config.SurfaceOverlay}
 	}
-	names := map[string]string{config.SurfaceGlobal: "Everywhere", config.SurfaceStream: "Stream", config.SurfaceTranscript: "Stream blocks", config.SurfacePeek: "Side-Peek", config.SurfaceForge: "Change history", config.SurfaceOverlay: "Overlays"}
+	if m.activeTab == TabChanges {
+		order = pick(q == "", []string{config.SurfaceForge, config.SurfaceGlobal}, []string{config.SurfaceForge, config.SurfaceGlobal, config.SurfaceStream, config.SurfaceTranscript, config.SurfacePeek, config.SurfaceOverlay})
+	}
+	names := map[string]string{config.SurfaceGlobal: "Everywhere", config.SurfaceStream: "Stream", config.SurfaceTranscript: "Stream blocks", config.SurfacePeek: "Side question", config.SurfaceForge: "Change history", config.SurfaceOverlay: "Overlays"}
 	for _, surface := range order {
 		header := false
 		for _, spec := range all {
-			if spec.Surface != surface || !match(spec) {
+			if spec.Surface != surface || !match(spec) || seen(spec) {
 				continue
 			}
 			if !header {
@@ -883,6 +899,21 @@ func (m Model) shortcutRows() []shortcutRow {
 		}
 	}
 	return rows
+}
+
+// shortcutSplit picks where the second column of the keys screen starts. It always starts at
+// a section header, the one that keeps the two columns closest in height.
+func shortcutSplit(rows []shortcutRow) int {
+	best, bestH := (len(rows)+1)/2, len(rows)+1
+	for i := 1; i < len(rows); i++ {
+		if rows[i].header == "" {
+			continue
+		}
+		if h := max(i, len(rows)-i); h < bestH {
+			best, bestH = i, h
+		}
+	}
+	return best
 }
 
 type settingRow struct {
@@ -1068,9 +1099,9 @@ func (m Model) renderShortcuts(w, regionH int) (string, int) {
 	prefW := pick(w >= 100, 118, 96)
 	innerW := m.shortcutInnerWidth(w, full)
 	title := m.overlayTabs([]string{"Keys", "Settings"}, m.keysTab)
-	hint := m.theme.MetaText.Render(pick(innerW >= 70, "type to filter   ⏎ run   ^R remap   Tab settings   Esc", "⏎  ^R  Tab  Esc"))
+	hint := m.theme.MetaText.Render(pick(innerW >= 70, "⏎ run   ^R remap   Tab settings   Esc close", "⏎ run   Esc close"))
 	if m.keysTab == 1 {
-		hint = m.theme.MetaText.Render(pick(innerW >= 60, "⏎ change   Tab keys   Esc", "⏎  Tab  Esc"))
+		hint = m.theme.MetaText.Render(pick(innerW >= 60, "⏎ change   Tab keys   Esc close", "⏎ change   Esc close"))
 		var body []string
 		for i, r := range m.settingRows() {
 			sel := i == clampSlashIdx(m.keysCursor, len(m.settingRows()))
@@ -1114,24 +1145,22 @@ func (m Model) renderShortcuts(w, regionH int) (string, int) {
 			body = append(body, render(i, r))
 		}
 	} else {
-		half := (len(rows) + 1) / 2
-		for half < len(rows) && rows[half].header == "" && half > 0 && rows[half-1].header != "" {
-			half++
-		}
-		for i := 0; i < half; i++ {
-			left := render(i, rows[i])
-			right := ""
+		half := shortcutSplit(rows)
+		for i := 0; i < max(half, len(rows)-half); i++ {
+			left, right := "", ""
+			if i < half {
+				left = clampPaneLine(render(i, rows[i]), colW)
+			}
 			if j := half + i; j < len(rows) {
 				right = render(j, rows[j])
 			}
-			left = clampPaneLine(left, colW)
 			body = append(body, left+strings.Repeat(" ", max(0, colW-ansi.StringWidth(left)))+"   "+right)
 		}
 	}
-	head := []string{m.theme.BadgeInfo.Render("› ") + visibleOverlayFilter(m.keysFilter, innerW-3) + renderGhostCaret(m.theme) + pick(m.keysFilter == "", m.theme.MetaText.Render(clipText("Filter keys. Shift+drag selects text with the terminal", innerW-3)), "")}
+	head := []string{m.theme.BadgeInfo.Render("› ") + visibleOverlayFilter(m.keysFilter, innerW-3) + renderGhostCaret(m.theme) + pick(m.keysFilter == "", m.theme.MetaText.Render(clipText("Filter all keys", innerW-3)), "")}
 	scroll := 0
 	if cursorRow >= 0 {
-		visRow := pick(cols == 2 && cursorRow >= (len(rows)+1)/2, cursorRow-(len(rows)+1)/2, cursorRow)
+		visRow := pick(cols == 2 && cursorRow >= shortcutSplit(rows), cursorRow-shortcutSplit(rows), cursorRow)
 		scroll = max(0, visRow-max(2, regionH-12))
 	}
 	return m.overlayFrame(title, hint, head, body, nil, scroll, prefW, regionH, false)
@@ -1202,7 +1231,7 @@ func (m Model) peekContentLines(width int) []string {
 		model = m.displayModelName(m.peek.Turns[n-1].Model)
 	}
 	scope := pick(m.peek.ChangeID != "", "this change", pick(m.project != "", m.project, "global"))
-	title := " " + m.theme.BadgeWarn.Render("? Side-Peek") + "  " + m.theme.MetaText.Render(strings.Join(appendNonEmpty(nil, scope, model), "  "))
+	title := " " + m.theme.BadgeWarn.Render("? Side question") + "  " + m.theme.MetaText.Render(strings.Join(appendNonEmpty(nil, scope, model), "  "))
 	if m.peek.Streaming && !m.peek.StartedAt.IsZero() {
 		title = spreadLine(title, m.theme.MetaText.Render(m.pulse()+" "+formatLiveTimer(m.now().Sub(m.peek.StartedAt))+" "), width, 1)
 	}
@@ -1273,7 +1302,7 @@ func (m Model) askInPeek(question string) (tea.Model, tea.Cmd) {
 	promptToSend := cleanQ
 	var prior []string
 	if sel := m.forgeChangeByID(m.peek.ChangeID); sel != nil {
-		prior = append(prior, fmt.Sprintf("The question is about Forge change %s: %s (state %s).", sel.QualifiedDisplayID(), forgeDisplayTitle(*sel), sel.Status))
+		prior = append(prior, fmt.Sprintf("The question is about change %s: %s (state %s).", sel.QualifiedDisplayID(), forgeDisplayTitle(*sel), sel.Status))
 	}
 	for _, t := range m.peek.Turns {
 		if strings.TrimSpace(t.Question) != "" && strings.TrimSpace(t.Answer) != "" {
@@ -1320,7 +1349,7 @@ func (m Model) handlePeekChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 	case "error":
 		stopPeek()
 		if ch.Err != nil {
-			cur.Answer = "The Side-Peek failed: " + FormatUserErrorSummary(ch.Err)
+			cur.Answer = "The side question failed: " + FormatUserErrorSummary(ch.Err)
 		}
 		return m, nil
 	}

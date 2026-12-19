@@ -99,7 +99,7 @@ const extractScript = `
 for f in AGENTS.md CLAUDE.md .github/AGENTS.md; do
   [ -f "$f" ] && { echo "===RULE:$f==="; head -c 2500 "$f"; echo ""; }
 done
-for dir in .agents/skills skills /data/skills /opt/pantheon/skills; do
+for dir in .agents/skills skills /data/skills; do
   [ -d "$dir" ] || continue
   for f in "$dir"/*/SKILL.md; do
     [ -f "$f" ] && { echo "===SKILL:$(dirname "$f")==="; head -c 4096 "$f"; echo ""; }
@@ -108,7 +108,7 @@ done
 `
 
 // ExtractWorkspaceContext detects AGENTS.md, CLAUDE.md, .github/AGENTS.md, and SKILL.md files
-// under skills/*, .agents/skills/*, /data/skills/* and /opt/pantheon/skills/* inside a worker sandbox.
+// under skills/*, .agents/skills/* and /data/skills/* inside a worker sandbox.
 func ExtractWorkspaceContext(ctx context.Context, rt runtime.WorkerRuntime, h runtime.SandboxHandle) WorkspaceContext {
 	if rt == nil {
 		return WorkspaceContext{}

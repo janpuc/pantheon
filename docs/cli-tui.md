@@ -137,16 +137,20 @@ Running `pantheon` (or `pantheon in <space>`) opens the full-screen terminal wor
 The workspace uses three pieces of chrome, and every piece is generated from the same tables the handlers use.
 
 - **Header row**: the brand glyph and `Stream`, or `Changes  Esc close` while the change history is open, then the live counters on the right (`» N running`, `◆ N needs you`, `◇ N ready`) and the mounted Space with its branch. A click on the Space opens the Space picker. Zero counters are not drawn.
-- **Rail**: one full width rule above the composer. It carries the live activity on the left (`Streaming`, `Running command`, `Uploading files`, `? peek`, `! shell on this machine`), one animated beam and one timer while something runs, and the live annotation on the right (lines below, queued messages, or the low pool warning).
-- **Status row**: one line at the bottom. On the left it shows the Mouth model, the pool it draws on with what is left and when it resets, and the context share of the last turn. On the right it shows the keys that act right now, so the row changes with the focused surface and the running state.
+- **Rail**: one full width rule above the composer. It carries the live activity on the left (`Streaming`, `Running command`, `Uploading files`, `? side question`, `! shell on this machine`), one animated beam and one timer while something runs, and the live annotation on the right (lines below, queued messages, or the low pool warning).
+- **Status row**: one line at the bottom. On the left it shows the chat model, the pool it draws on with what is left and when it resets, and the context share of the last turn. On the right it shows the keys that act right now, so the row changes with the focused surface and the running state. It stays empty on the empty Stream, where the line under the basilica teaches the keys, and while an overlay is open, because the overlay names its own keys. Each key hint shows once per frame.
 
 ### One Pane
 
 There are no surfaces to switch. Switch Spaces with `/in <space>` or the Space picker on the header. `/changes`, the `Change history` action of the Picker (`Ctrl+P`) or `o` on a run card open the change history over the Stream. `Esc` closes it.
 
+### Tool calls
+
+A finished turn folds its tool calls into one meta row, for example `deepseek-v4.1-flash  6.2s  412 tok  3 tools, 1 failed ▸`. A failed call stays visible under a folded turn, one line with the tool, what it was given and how long it took, then one `↳` line with the reason. Up to three failed calls are drawn, and `+N more failed` counts the rest. `Ctrl+O` unfolds every call in the same one line plus one result line form. Code Mode calls keep a short preview of their code.
+
 ### Run Cards
 
-A run the Mouth starts for you renders in place in the conversation as one card.
+A run that chat starts for you renders in place in the conversation as one card.
 
 - The first row is the title of the change, with its number on the right.
 - The second row says what happens now in plain words, such as `Writing the change` or `Checking the change`, with a timer. When the run ends it says `Delivered #13, +117 -18, verified` or `Could not finish:` and one sentence.
@@ -165,10 +169,10 @@ One key table drives the handlers, the hint rows and the Shortcuts overlay, so h
 | Keys | Action | What it does |
 | --- | --- | --- |
 | `Ctrl+P` | `palette` | Open the Picker |
-| `Ctrl+L` | `models` | Pick the model for the Mouth |
-| `Alt+U` or `Ctrl+G` | `usage` | Open the Quotas cockpit |
+| `Ctrl+L` | `models` | Pick the chat model |
+| `Alt+U` or `Ctrl+G` | `usage` | Show quotas |
 | `F1` or `Ctrl+/` | `help` | Show these keyboard shortcuts |
-| `Alt+/` | `side_peek` | Ask a quick Side-Peek |
+| `Alt+/` | `side_peek` | Ask a side question |
 | `Ctrl+O` | `toggle_tools` | Fold or unfold the blocks |
 | `Esc` | `close` | Close the layer, then stop |
 | `Ctrl+C` | `interrupt` | Stop the turn, then the app |
@@ -184,7 +188,7 @@ One key table drives the handlers, the hint rows and the Shortcuts overlay, so h
 | `Alt+Up` or `F4` | `queue_edit` | Pull the queued message back |
 | `Up`, `Down` | `history` | Previous and next prompt |
 | `Tab` | `complete` | Accept the next word |
-| `?` | `peek_char` | Side-Peek on an empty draft |
+| `?` | `peek_char` | Side question on an empty draft |
 | `!` | `shell_char` | Local shell on an empty draft |
 | `Ctrl+A`, `Ctrl+E`, `Ctrl+K`, `Ctrl+U`, `Ctrl+W`, `Ctrl+Y` | `line_edit` | Readline editing |
 | `Alt+B`, `Alt+F`, `Alt+Left`, `Alt+Right`, `Ctrl+Left`, `Ctrl+Right` | `word_jump` | Jump by word |
@@ -215,13 +219,13 @@ The composer is a text field, so readline wins every conflict inside it. `Ctrl+K
 | `D` | `block_deliver` | Deliver the ready change |
 | `Esc`, `Tab`, `i` | `block_back` | Return to the composer |
 
-### Side-Peek
+### Side question
 
 | Keys | Action | What it does |
 | --- | --- | --- |
 | `Alt+P` or `F2` | `peek_promote` | Promote into Stream |
 | `Alt+S` or `F3` | `peek_save` | Save to the Brain |
-| `Esc` | `peek_discard` | Discard the Side-Peek |
+| `Esc` | `peek_discard` | Discard the side question |
 
 ### Change History
 
@@ -279,7 +283,7 @@ These keys act only while the change history is open. `Esc` closes it once nothi
 - Nothing asks for a confirmation. Delivered work offers `u` on its card. In the change history, landing and abandoning offer `u` to undo for 8 seconds, and cancelling offers `r` to retry the change.
 - `Esc` closes the innermost layer first and only then interrupts the running turn.
 - `Enter` while a turn runs queues the message. `Alt+Enter` or `Ctrl+Enter` interrupts the turn and sends now.
-- On macOS the Option key sends Alt. The actions that list a second key work without holding Option: the Quotas cockpit (`Ctrl+G`), send now (`Ctrl+Enter`), the word jumps (`Ctrl+Left` and `Ctrl+Right`) and the transcript blocks (`Tab`).
+- On macOS the Option key sends Alt. The actions that list a second key work without holding Option: the quotas view (`Ctrl+G`), send now (`Ctrl+Enter`), the word jumps (`Ctrl+Left` and `Ctrl+Right`) and the transcript blocks (`Tab`).
 
 ---
 
@@ -291,9 +295,9 @@ The slash menu is grouped. It lists 19 commands in five groups: Space, Model, St
 | --- | --- | --- |
 | Space | `/in <space>` | Mount or create a Space. With no argument it opens the Picker on Spaces |
 | Space | `/out` | Back to the global Stream |
-| Space | `/local [path\|off]` | Let the Mouth and the `!` shell touch files on this machine |
-| Space | `/revert [path]` | Restore a local file from before the Mouth edited it |
-| Model | `/model <model>` | Change the model of the Mouth. With no argument it opens the Picker on models |
+| Space | `/local [path\|off]` | Let chat and the `!` shell use files on this machine |
+| Space | `/revert [path]` | Restore a local file from before chat edited it |
+| Model | `/model <model>` | Change the chat model. With no argument it opens the Picker on models |
 | Model | `/deep <prompt>` | One Frontier answer for this prompt |
 | Model | `/compare <a> <b> <prompt>` | Answer with two models side by side |
 | Stream | `/attach <path>` | Attach a local file to the next message |
@@ -305,7 +309,7 @@ The slash menu is grouped. It lists 19 commands in five groups: Space, Model, St
 | Changes | `/build <brief>` | Start work in the mounted Space |
 | Changes | `/steer <note>` | Steer the running change at its next step |
 | Changes | `/cancel [id]` | Cancel the running change |
-| App | `/quotas` | Open the Quotas cockpit. Also `/usage` |
+| App | `/quotas` | Show quotas. Also `/usage` |
 | App | `/keys` | Keyboard shortcuts and settings. Also `/help`, `/shortcuts`, `/settings` |
 | App | `/quit` | Leave Pantheon. Also `/exit` |
 
@@ -370,11 +374,11 @@ A change must be ready before it can land. Verified builds normally land automat
 
 ### The Picker
 
-`Ctrl+P` opens the Picker. It lists Spaces recent first, then the models for the Mouth with their tier and pool, then actions. `Tab` cycles the scope between All, Spaces, Models and Actions. `Enter` selects.
+`Ctrl+P` opens the Picker. It lists Spaces recent first, then the chat models with their tier and pool, then actions. `Tab` cycles the scope between All, Spaces, Models and Actions. `Enter` selects.
 
 ### The Quotas Cockpit
 
-`Alt+U` or `Ctrl+G` opens the Quotas cockpit. It has three tabs: **Quotas**, **Routing** and **Scoreboard**.
+`Alt+U` or `Ctrl+G` opens the quotas view. It has three tabs: **Quotas**, **Routing** and **Scoreboard**.
 
 - **Quotas** lists every pool with its windows, the share left in each window, the reset time in your local time zone, the roles that draw from the pool and the burn rate. `r` refreshes.
 - **Routing** lists the effective policy of every role and marks a live override, with the configured value next to it.
@@ -384,12 +388,12 @@ A change must be ready before it can land. Verified builds normally land automat
 
 `F1` or `Ctrl+/` opens the Shortcuts overlay. It has two tabs, **Keys** and **Settings**.
 
-- **Keys** starts with the keys that act on the current screen, then the full table by surface. Type to filter. `Ctrl+R` remaps the highlighted action, and `Backspace` restores the default.
+- **Keys** starts with the keys that act on the current screen, then the keys of that screen by surface. The change history keys show only while the change history is open. Type to filter, and a filter searches every key. `Ctrl+R` remaps the highlighted action, and `Backspace` restores the default.
 - **Settings** holds the toggles for ghost text suggestions, the next step chip, command risk checks, command triage, the terminal tab title, screenshot text recognition, the local intelligence provider, Force Touch haptics, inline images, the boot splash and the idle screen. Every change is written to `~/.config/pantheon/config.toml`.
 
-### Side-Peek
+### Side question
 
-Side-Peek is a quick question that never pollutes the Stream. Open it with `Alt+/` or by typing `?` as the first character of an empty composer. In the Stream it is scoped to the mounted Space, in the change history it is scoped to the selected change.
+A side question is a quick question that never pollutes the Stream. Open it with `Alt+/` or by typing `?` as the first character of an empty composer. In the Stream it is scoped to the mounted Space, in the change history it is scoped to the selected change.
 
 - `Alt+P` promotes the exchange into the Stream.
 - `Alt+S` saves the answer to the Brain.
@@ -399,7 +403,7 @@ Side-Peek is a quick question that never pollutes the Stream. Open it with `Alt+
 
 ## Sending While a Turn Runs
 
-- `Enter` while the Mouth is working queues the message. The queued text shows above the composer and is sent when the turn ends.
+- `Enter` while chat is working queues the message. The queued text shows above the composer and is sent when the turn ends.
 - `Alt+Up` pulls the queued message back into the composer.
 - `Alt+Enter` or `Ctrl+Enter` interrupts the running turn and sends the text now.
 - `Esc` closes the innermost layer first. When nothing is open it interrupts the turn.
@@ -413,7 +417,7 @@ Pantheon is remote first. Local access is opt in.
 - `/local` with no argument enables the current directory. `/local <path>` enables another directory. `/local off` revokes it for the session.
 - While local access is on, `!` as the first character of an empty composer runs a shell command on this machine. Without `/local` the composer refuses it and says so.
 - `local.exec` commands outside the allowlist pause on an inline confirmation bar.
-- `/revert [path]` restores a local file from before the Mouth edited it.
+- `/revert [path]` restores a local file from before chat edited it.
 
 ---
 

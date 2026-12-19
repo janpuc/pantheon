@@ -303,7 +303,7 @@ func (s *Server) applyNextAction(ctx context.Context, proj *brain.Project) {
 	if action, err := s.Brain.Store.NextActionForSpace(ctx, proj.ID); err == nil {
 		proj.Resume.NextSuggestedAction = action
 	} else {
-		proj.Resume.NextSuggestedAction = "Check Forge for the Space's latest changes."
+		proj.Resume.NextSuggestedAction = "See /changes for the latest work in this Space."
 	}
 }
 

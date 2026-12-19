@@ -84,7 +84,7 @@ func (m *Model) refreshViewportContent() {
 	if len(m.items) == 0 {
 		vpH := pick(m.viewport.Height > 0, m.viewport.Height, max(4, h-6))
 		forgingTitle, forgeReadyN := m.forgeSanctuaryState()
-		doc := RenderEmptyCanvasEmblemWithForge(m.theme, w, vpH, m.animFrame, m.project, m.streaming, m.keys, forgingTitle, forgeReadyN)
+		doc := renderEmptyCanvasEmblem(m.theme, w, vpH, m.animFrame, m.streaming, m.keys, forgingTitle, forgeReadyN, !m.anyOverlayOpen())
 		if extra := m.renderStreamExtras(w); extra != "" {
 			doc = extra + "\n\n" + doc
 		}

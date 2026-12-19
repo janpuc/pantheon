@@ -98,7 +98,7 @@ export const RunCardRow = memo(function RunCardRow({ card, change, step, mounted
         <span className="flex-1 min-w-0">
           <span className="flex items-baseline justify-between gap-3">
             <span className="text-sm font-medium truncate">{title}</span>
-            <span className="shrink-0 flex items-center gap-1 text-[11px] font-mono text-[var(--ink-muted)]">{label}{open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}</span>
+            <span className="shrink-0 flex items-center gap-1 text-xs tabular-nums text-[var(--ink-muted)]">{label}{open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}</span>
           </span>
           <span className={`block text-sm mt-0.5 ${tone}`}>{status}</span>
         </span>
@@ -127,7 +127,7 @@ export const RunCardRow = memo(function RunCardRow({ card, change, step, mounted
                 <CornerDownRight className="w-3 h-3 shrink-0 text-[var(--ink-muted)]" />
                 {f.model && <span className="font-mono text-[var(--ink-secondary)] shrink-0">{shortModelName(f.model)}</span>}
                 <span className="flex-1 min-w-0 truncate">{(f.text || "Another agent joined.").replace(/\.$/, "")}</span>
-                <span className={`shrink-0 font-mono ${state === "failed" ? "text-[var(--crimson)]" : state === "" ? "text-[var(--oculus)]" : state === "stopped" ? "text-[var(--ink-muted)]" : "text-emerald-600 dark:text-emerald-400"}`}>
+                <span className={`shrink-0 tabular-nums ${state === "failed" ? "text-[var(--crimson)]" : state === "" ? "text-[var(--oculus)]" : state === "stopped" ? "text-[var(--ink-muted)]" : "text-emerald-600 dark:text-emerald-400"}`}>
                   {state === "" ? "working" : state === "failed" ? "failed" : state === "stopped" ? "stopped" : "done"}
                 </span>
               </div>
@@ -164,7 +164,7 @@ export const RunCardRow = memo(function RunCardRow({ card, change, step, mounted
             <h4 className="font-semibold text-[var(--ink-secondary)]">Steps</h4>
             {steps === null ? <p className="text-[var(--ink-muted)]">Loading the steps</p>
               : steps.length === 0 ? <p className="text-[var(--ink-muted)]">No steps recorded</p>
-              : <ol className="space-y-0.5 font-mono">
+              : <ol className="space-y-0.5 tabular-nums">
                   {steps.map((s) => (
                     <li key={s.id} className="flex gap-2">
                       <span className={s.status === "failed" ? "text-[var(--crimson)]" : s.status === "running" ? "text-[var(--oculus)]" : "text-[var(--ink-muted)]"}>{s.status === "failed" ? "x" : s.status === "running" ? ">" : "+"}</span>

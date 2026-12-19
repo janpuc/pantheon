@@ -65,7 +65,7 @@ export default function StepRailModal({
           <Activity className="w-4 h-4 text-[var(--oculus)] shrink-0" />
           <span className="truncate">Step Rail: {run.project_id}</span>
           <span
-            className={`text-[10px] font-mono px-2 py-0.5 border shrink-0 ${
+            className={`text-xs tabular-nums px-2 py-0.5 border shrink-0 ${
               run.status === "succeeded"
                 ? "border-[var(--hairline)] bg-[var(--stone-0)] text-[var(--ink-secondary)]"
                 : isActive
@@ -117,7 +117,7 @@ export default function StepRailModal({
         isActive ? (
           <OculusBeam variant="shaft" tone="oculus" label="Waiting for first step" />
         ) : (
-          <p className="text-xs text-[var(--ink-secondary)] font-mono">No steps recorded</p>
+          <p className="text-xs text-[var(--ink-secondary)] tabular-nums">No steps recorded</p>
         )
       ) : (
         <ol className="relative border-l border-[var(--hairline)] ml-2 space-y-3">
@@ -142,18 +142,18 @@ export default function StepRailModal({
                     <div className="flex items-center gap-2 min-w-0">
                       {st.status === "done" ? <CheckCircle2 className="w-3.5 h-3.5 text-[var(--oculus)] shrink-0" /> : isStepRunning ? <ChevronPulse tone="oculus" /> : <XCircle className={`w-3.5 h-3.5 shrink-0 ${st.status === "failed" ? "text-[var(--crimson)]" : "text-[var(--ink-muted)]"}`} />}
                       {st.status === "cancelled" && <span className="sr-only">Cancelled</span>}
-                      {isStepRunning ? <OculusBeamText tone="oculus" className="font-mono font-semibold text-[11px]">{st.phase}</OculusBeamText> : <span className="font-mono font-semibold text-[11px] text-[var(--ink-secondary)]">{st.phase}</span>}
+                      {isStepRunning ? <OculusBeamText tone="oculus" className="tabular-nums font-semibold text-xs">{st.phase}</OculusBeamText> : <span className="tabular-nums font-semibold text-xs text-[var(--ink-secondary)]">{st.phase}</span>}
                       <span className="font-medium truncate">{st.step_name}</span>
                     </div>
-                    <div className="flex items-center gap-2 font-mono text-[10px] text-[var(--ink-secondary)] shrink-0 tabular-nums">
+                    <div className="flex items-center gap-2 tabular-nums text-xs text-[var(--ink-secondary)] shrink-0">
                       {st.output_tokens && st.output_tokens > 0 ? <span>{st.output_tokens} tok</span> : null}
                       {safeTokPerSec ? <span className="text-[var(--oculus)]">{safeTokPerSec.toFixed(1)} tok/s</span> : null}
                       <span>{formatElapsed(st.elapsed_ms, st.started_at)}</span>
                     </div>
                   </div>
-                  {stBadge && <div className="font-mono text-[10px] text-[var(--ink-secondary)]">{stBadge}</div>}
+                  {stBadge && <div className="tabular-nums text-xs text-[var(--ink-secondary)]">{stBadge}</div>}
                   {st.thinking && st.thinking.trim() && (
-                    <pre className="text-[11px] font-mono whitespace-pre-wrap break-words text-[var(--ink-muted)] bg-[var(--stone-1)]/70 border-l-2 border-[var(--hairline-strong)] px-2.5 py-1.5 max-h-28 overflow-y-auto">
+                    <pre className="text-xs font-mono whitespace-pre-wrap break-words text-[var(--ink-muted)] bg-[var(--stone-1)]/70 border-l-2 border-[var(--hairline-strong)] px-2.5 py-1.5 max-h-28 overflow-y-auto">
                       {st.thinking.trim()}
                     </pre>
                   )}
@@ -161,20 +161,20 @@ export default function StepRailModal({
                   {st.files_touched && st.files_touched.length > 0 && (
                     <div className="flex flex-wrap gap-1 pt-0.5">
                       {st.files_touched.map((f) => (
-                        <span key={f} className="font-mono text-[10px] px-1.5 py-0.5 border border-[var(--hairline)] bg-[var(--stone-2)] text-[var(--ink-primary)]">{f}</span>
+                        <span key={f} className="tabular-nums text-xs px-1.5 py-0.5 border border-[var(--hairline)] bg-[var(--stone-2)] text-[var(--ink-primary)]">{f}</span>
                       ))}
                     </div>
                   )}
                   {hasTail && (
                     <div className="pt-1">
-                      <button type="button" onClick={() => setExpanded((prev) => ({ ...prev, [st.id]: !prev[st.id] }))} className="inline-flex items-center gap-1 text-[11px] font-mono text-[var(--oculus)] hover:underline cursor-pointer">
+                      <button type="button" onClick={() => setExpanded((prev) => ({ ...prev, [st.id]: !prev[st.id] }))} className="inline-flex items-center gap-1 text-xs tabular-nums text-[var(--oculus)] hover:underline cursor-pointer">
                         {isOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
                         {isOpen ? "Hide" : "Show"} {detail ? "tool details" : "output tail"}
                       </button>
                       {isOpen && (
                         <div className="mt-1.5 space-y-1.5">
-                          {(detail || st.stdout_tail) && <pre className="text-[10px] font-mono whitespace-pre-wrap break-words bg-[var(--stone-1)] border border-[var(--hairline)] p-2.5 max-h-48 overflow-y-auto text-[var(--ink-primary)]">{detail || st.stdout_tail}</pre>}
-                          {st.stderr_tail && <pre className="text-[10px] font-mono whitespace-pre-wrap bg-[var(--crimson)]/5 border border-[var(--crimson)]/30 p-2.5 max-h-48 overflow-y-auto text-[var(--crimson)]">{st.stderr_tail}</pre>}
+                          {(detail || st.stdout_tail) && <pre className="text-xs font-mono whitespace-pre-wrap break-words bg-[var(--stone-1)] border border-[var(--hairline)] p-2.5 max-h-48 overflow-y-auto text-[var(--ink-primary)]">{detail || st.stdout_tail}</pre>}
+                          {st.stderr_tail && <pre className="text-xs font-mono whitespace-pre-wrap bg-[var(--crimson)]/5 border border-[var(--crimson)]/30 p-2.5 max-h-48 overflow-y-auto text-[var(--crimson)]">{st.stderr_tail}</pre>}
                         </div>
                       )}
                     </div>
@@ -191,7 +191,7 @@ export default function StepRailModal({
           {steers.map((st) => (
             <div key={st.id} className="border border-[var(--amber)]/30 bg-[var(--amber)]/8 px-3 py-2 text-xs flex items-center justify-between gap-2">
               <span>{st.message}</span>
-              <span className="font-mono text-[10px] text-[var(--ink-secondary)] shrink-0">
+              <span className="tabular-nums text-xs text-[var(--ink-secondary)] shrink-0">
                 {st.applied_at ? `Applied steer (${st.applied_step || "next"})` : "Queued steer"}
               </span>
             </div>
