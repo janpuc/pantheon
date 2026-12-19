@@ -29,12 +29,6 @@ func (m Model) composerChip() (string, lipgloss.Color) {
 	switch {
 	case m.peek.Open:
 		return "? side question", m.theme.Note
-	case m.focusedAgentID != "":
-		name := m.focusedAgentName
-		if name == "" {
-			name = m.agentDisplayNameForID(m.focusedAgentID)
-		}
-		return clipText("in "+name, 20), m.theme.Accent
 	case m.composerMode == modeQuestion:
 		return "? side question", m.theme.Note
 	case m.composerMode == modeCommand:
@@ -165,6 +159,9 @@ func (m Model) streamBottomDockLayout(width int) (string, streamDockHitMap) {
 	var dock []string
 	lineOffset := 0
 	hit := streamDockHitMap{slashStart: -1, atStart: -1, attachStart: -1, agentStart: -1, railLine: -1, composerLine: -1}
+	if m.focusedAgentID != "" {
+		return "", hit
+	}
 	appendBlock := func(s string) {
 		dock = append(dock, s)
 		lineOffset += strings.Count(s, "\n") + 1

@@ -1,0 +1,371 @@
+package tui
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/janpuc/pantheon/internal/brain"
+)
+
+// The agent view is a read only transcript of one agent in the chat renderer. It has no
+// composer: words typed in the Stream already reach the work. Tool calls are one line each,
+// a failure keeps one diagnostic line, evidence sits under the line it belongs to, and
+// helper agents are one line that Enter opens nested.
+
+type agentFrame struct {
+	id   string
+	yoff int
+}
+
+// agentStepWords names a tool in one short word. The tool itself keeps its own name when
+// it has no word here.
+var agentStepWords = map[string]string{
+	"write_file": "write", "edit_file": "edit", "read_file": "read", "search": "search", "list_files": "list",
+	"shell": "run", "run": "run", "bash": "run", "exec": "run", "run_sensors": "check", "publish_preview": "page",
+	"ask_advisor": "advise", "ask_user": "ask", "fork_agent": "helper", "code": "code", "finish": "finish",
+}
+
+func agentStepWord(st brain.RunStep) string {
+	name := strings.ToLower(strings.TrimSpace(st.StepName))
+	if w, ok := agentStepWords[name]; ok {
+		return w
+	}
+	return clipText(defaultIfEmpty(name, defaultIfEmpty(st.Phase, "step")), 7)
+}
+
+func formatTokens(n int) string {
+	switch {
+	case n <= 0:
+		return ""
+	case n < 1000:
+		return fmt.Sprintf("%d tokens", n)
+	default:
+		return fmt.Sprintf("%.1fk tokens", float64(n)/1000)
+	}
+}
+
+// agentStateWord is the one word for the state of an agent.
+func agentStateWord(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "running", "queued", "claimed", "pending", "active", "":
+		return "working"
+	case "waiting", "waiting_human":
+		return "waiting"
+	case "succeeded", "done", "completed", "ready":
+		return "done"
+	case "failed", "error", "timed_out":
+		return "failed"
+	case "cancelled":
+		return "stopped"
+	}
+	return status
+}
+
+func (m Model) agentStatus() string {
+	if m.focusedAgentDetail != nil && m.focusedAgentDetail.Agent.Status != "" {
+		return m.focusedAgentDetail.Agent.Status
+	}
+	if m.focusedAgent != nil {
+		return m.focusedAgent.Status
+	}
+	return ""
+}
+
+func (m Model) agentTimer() string {
+	ag := m.focusedAgent
+	if ag == nil || ag.StartedAt.IsZero() {
+		return ""
+	}
+	end := m.now()
+	if ag.FinishedAt != nil {
+		end = *ag.FinishedAt
+	}
+	return formatLiveTimer(end.Sub(ag.StartedAt))
+}
+
+func (m Model) agentTokens() int {
+	if d := m.focusedAgentDetail; d != nil && d.Result != nil && d.Result.InputTokens+d.Result.OutputTokens > 0 {
+		return d.Result.InputTokens + d.Result.OutputTokens
+	}
+	if ch := m.forgeChangeForRun(m.focusedAgentID); ch != nil {
+		if row, ok := m.forgeMeta[ch.ID]; ok && row.Tokens > 0 {
+			return row.Tokens
+		}
+	}
+	total := 0
+	if d := m.focusedAgentDetail; d != nil {
+		for _, st := range d.Steps {
+			total += st.OutputTokens
+		}
+	}
+	return total
+}
+
+// agentHeaderLines are the pinned top rows: where it belongs and its state, then who works
+// on it with the model and tokens. One row when the pane is short.
+func (m Model) agentHeaderLines(width int, rows int) []string {
+	theme := m.theme
+	title, id := "", ""
+	if ch := m.forgeChangeForRun(m.focusedAgentID); ch != nil {
+		id, title = ch.QualifiedDisplayID(), forgeDisplayTitle(*ch)
+	}
+	name := m.focusedAgentName
+	if name == "" {
+		name = "agent"
+	}
+	back := theme.CyanPill.Render("‹") + " "
+	state := agentStateWord(m.agentStatus())
+	stateSt := pick(state == "waiting", theme.AmberPill, pick(state == "failed", theme.BadgeErr, pick(state == "working", theme.CyanPill, theme.MetaText)))
+	right := stateSt.Render(strings.TrimSpace(state + " " + m.agentTimer()))
+	left := strings.Join(appendNonEmpty(nil, id, pick(rows > 1, title, "")), " · ")
+	if left == "" || rows == 1 {
+		left, name = strings.Join(appendNonEmpty(nil, left, name), " · "), ""
+	}
+	row1 := rowWithRight(" "+back+theme.AsstLabel.Render(clipText(left, max(10, width-lipglossWidth(right)-6))), right+" ", width)
+	if rows < 2 {
+		return []string{row1}
+	}
+	model := shortName(m.agentModel())
+	meta := strings.Join(appendNonEmpty(nil, model, formatTokens(m.agentTokens())), " · ")
+	row2 := rowWithRight("   "+theme.MetaText.Render(clipText(name, max(8, width-lipglossWidth(meta)-8))), theme.MetaText.Render(meta)+" ", width)
+	return []string{row1, row2}
+}
+
+func lipglossWidth(s string) int { return ansi.StringWidth(s) }
+
+func (m Model) agentModel() string {
+	if m.focusedAgentDetail != nil && m.focusedAgentDetail.Agent.Model != "" {
+		return m.focusedAgentDetail.Agent.Model
+	}
+	if m.focusedAgent != nil {
+		return m.focusedAgent.Model
+	}
+	return ""
+}
+
+// agentHelpers are the helper agents of the agent in view, oldest first.
+func (m Model) agentHelpers() []V2Agent {
+	var out []V2Agent
+	for _, ag := range m.agents {
+		if ag.ParentID != "" && strings.EqualFold(ag.ParentID, m.focusedAgentID) {
+			out = append(out, ag)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b V2Agent) int { return a.StartedAt.Compare(b.StartedAt) })
+	return out
+}
+
+func (m Model) agentStepCount() int {
+	if m.focusedAgentDetail == nil {
+		return 0
+	}
+	return len(m.focusedAgentDetail.Steps) + len(m.agentHelpers())
+}
+
+// agentNewSteps counts steps that arrived while the view was paused above the end.
+func (m Model) agentNewSteps() int {
+	if m.viewport.AtBottom() {
+		return 0
+	}
+	return max(0, m.agentStepCount()-m.agentSeen)
+}
+
+type agentEntry struct {
+	at    time.Time
+	lines []string
+}
+
+// stepLine is the one line of a tool call, with the diagnostic line of a failure under it.
+func (m Model) agentStepLines(st brain.RunStep, width int) []string {
+	theme := m.theme
+	failed := strings.EqualFold(st.Status, "failed") || strings.EqualFold(st.Status, "error")
+	running := slices.Contains([]string{"running", "pending", ""}, strings.ToLower(strings.TrimSpace(st.Status)))
+	glyph := pick(failed, theme.BadgeErr.Render("×"), pick(running, theme.CyanPill.Render("○"), theme.BadgeOK.Render("✓")))
+	word := agentStepWord(st)
+	label := strings.TrimSpace(st.Summary)
+	label = strings.TrimSpace(strings.TrimPrefix(label, st.StepName))
+	if label == "" && len(st.FilesTouched) > 0 {
+		label = st.FilesTouched[0]
+	}
+	right := ""
+	switch {
+	case running:
+		right = ""
+	case st.ElapsedMs > 0:
+		right = formatDurationMs(st.ElapsedMs)
+	}
+	left := fmt.Sprintf("   %s %s %s", glyph, theme.MetaText.Render(fmt.Sprintf("%-6s", word)), theme.TextStyle.Render(clipText(singleLine(label, 200), max(10, width-lipglossWidth(right)-16))))
+	lines := []string{rowWithRight(left, theme.MetaText.Render(right)+" ", width)}
+	if failed {
+		diag := firstNonEmptyString(lastLine(st.StderrTail), lastLine(st.StdoutTail), st.Detail)
+		if diag != "" {
+			lines = append(lines, "     "+theme.MetaText.Render(clipText(singleLine(diag, 200), max(10, width-8))))
+		}
+	}
+	return lines
+}
+
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	return strings.TrimSpace(lines[len(lines)-1])
+}
+
+// helperLines are the one line of a helper agent, with its latest step under it.
+func (m Model) agentHelperLines(ag V2Agent, selected bool, width int) []string {
+	theme := m.theme
+	state := agentStateWord(ag.Status)
+	timer := ""
+	if !ag.StartedAt.IsZero() {
+		end := m.now()
+		if ag.FinishedAt != nil {
+			end = *ag.FinishedAt
+		}
+		timer = formatLiveTimer(end.Sub(ag.StartedAt))
+	}
+	right := pick(state == "working", theme.CyanPill, theme.MetaText).Render(strings.TrimSpace(state + " " + timer))
+	gutter := pick(selected, theme.CyanPill.Render(">"), " ")
+	head := agentDisplayName(ag) + pick(ag.Model != "", " · "+shortName(ag.Model), "")
+	lines := []string{rowWithRight(gutter+" "+theme.TextStyle.Render("↳ "+clipText(head, max(10, width-lipglossWidth(right)-8))), right+" ", width)}
+	if s := strings.TrimSpace(ag.LatestStepSummary); s != "" {
+		lines = append(lines, "   "+theme.MetaText.Render("○ "+clipText(singleLine(s, 120), max(10, width-8))))
+	}
+	return lines
+}
+
+// focusedAgentDocument is the transcript: the request, the steps in order with their
+// narration, evidence under the step it belongs to, and the helpers where they started.
+func (m Model) focusedAgentDocument(width int) string {
+	theme := m.theme
+	var lines []string
+	if ag := m.focusedAgent; ag != nil {
+		if intent := strings.TrimSpace(firstNonEmptyString(ag.Intent, ag.Purpose)); intent != "" {
+			for _, wl := range wrapPlainLines(intent, max(20, width-6)) {
+				lines = append(lines, " "+theme.UserEdgeAccent+" "+theme.AsstLabel.Render(wl))
+			}
+			lines = append(lines, "")
+		}
+	}
+	detail := m.focusedAgentDetail
+	if detail == nil {
+		return strings.Join(append(lines, " "+theme.MetaText.Render("Opening the transcript")), "\n")
+	}
+	var entries []agentEntry
+	steps := slices.Clone(detail.Steps)
+	slices.SortStableFunc(steps, func(a, b brain.RunStep) int { return a.Seq - b.Seq })
+	evidenceAt := -1
+	for i, st := range steps {
+		if st.Phase == "generate" && strings.TrimSpace(st.Summary) != "" && st.StepName != "tool" {
+			var nl []string
+			for _, wl := range wrapPlainLines(strings.TrimSpace(st.Summary), max(20, width-6)) {
+				nl = append(nl, "   "+theme.TextStyle.Render(wl))
+			}
+			entries = append(entries, agentEntry{st.StartedAt, append(nl, "")})
+			continue
+		}
+		if st.Phase != "tool" && st.Phase != "" && st.Phase != "verify" && st.Phase != "sandbox" {
+			continue
+		}
+		entries = append(entries, agentEntry{st.StartedAt, m.agentStepLines(st, width)})
+		if w := agentStepWord(st); w == "check" || w == "page" || strings.EqualFold(st.Status, "failed") {
+			evidenceAt = len(entries) - 1
+		}
+		_ = i
+	}
+	for _, ev := range detail.Events {
+		if ev.Kind == brain.EventAgentSteered {
+			fields := v2EventFields(V2Event{Data: ev.Data})
+			msg := firstNonEmptyString(decodeStringField(fields, "message"), decodeStringField(fields, "steer"))
+			if msg != "" {
+				entries = append(entries, agentEntry{ev.CreatedAt, []string{"", " " + theme.UserEdgeAccent + " " + theme.AsstLabel.Render(clipText(singleLine(msg, 200), max(12, width-6))), ""}})
+			}
+		}
+	}
+	if ev := m.agentEvidenceLines(width); len(ev) > 0 {
+		if evidenceAt >= 0 && evidenceAt < len(entries) {
+			entries[evidenceAt].lines = append(entries[evidenceAt].lines, ev...)
+		} else {
+			entries = append(entries, agentEntry{time.Now(), ev})
+		}
+	}
+	helpers := m.agentHelpers()
+	for i, h := range helpers {
+		entries = append(entries, agentEntry{h.StartedAt, append([]string{""}, m.agentHelperLines(h, i == m.agentHelperIdx, width)...)})
+	}
+	slices.SortStableFunc(entries, func(a, b agentEntry) int {
+		if a.at.IsZero() || b.at.IsZero() {
+			return 0
+		}
+		return a.at.Compare(b.at)
+	})
+	for _, e := range entries {
+		lines = append(lines, e.lines...)
+	}
+	if r := detail.Result; r != nil && !isAgentActiveStatus(r.Status) && r.Error != "" {
+		lines = append(lines, "", "   "+theme.BadgeErr.Render("× ")+theme.TextStyle.Render(clipText(singleLine(r.Error, 240), max(12, width-8))))
+	}
+	if len(entries) == 0 {
+		lines = append(lines, " "+theme.MetaText.Render("Waiting for the first step"))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// agentEvidenceLines are the preview link and its screenshot. Without OSC 8 the full URL
+// wraps and is never clipped.
+func (m Model) agentEvidenceLines(width int) []string {
+	var lines []string
+	for _, p := range m.focusedAgentPreviews() {
+		display := defaultIfEmpty(strings.TrimSpace(p.URL), pick(p.AgentID != "", "/preview/"+p.AgentID+"/", ""))
+		if display == "" {
+			continue
+		}
+		resolved := resolvePreviewURL(m.baseURL(), display)
+		lines = append(lines, "     "+FormatOSC8Link(resolved, clampPaneLine(resolved, max(20, width-7))))
+		if artID := strings.TrimSpace(firstNonEmptyString(p.ArtifactID, m.focusedScreenshotArtifactID())); artID != "" {
+			art := brain.Artifact{ID: strings.TrimPrefix(artID, "artifact://"), Filename: "preview.png", MimeType: "image/png"}
+			if img := renderAttachmentImages(m.theme, []brain.Artifact{art}, max(30, width-6), m.inlineImagesEnabled, m.kittyCache); img != "" {
+				lines = append(lines, indentBlock(img, "     "))
+			}
+		}
+	}
+	return lines
+}
+
+// handleAgentKey is the whole keyboard of the agent view. It reads and never writes.
+func (m Model) handleAgentKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	helpers := m.agentHelpers()
+	switch key {
+	case "esc", "left":
+		return m.stepOutAgent()
+	case "end", "G":
+		m.viewport.GotoBottom()
+		m.agentSeen = m.agentStepCount()
+	case "home", "g":
+		m.viewport.GotoTop()
+	case "up", "k":
+		m.viewport.LineUp(1)
+	case "down", "j":
+		m.viewport.LineDown(1)
+	case "pgup":
+		m.viewport.HalfViewUp()
+	case "pgdown", " ":
+		m.viewport.HalfViewDown()
+	case "tab":
+		if len(helpers) > 0 {
+			m.agentHelperIdx = (m.agentHelperIdx + 1) % len(helpers)
+			m.refreshViewportContent()
+		}
+	case "enter", "right":
+		if len(helpers) > 0 {
+			return m.diveAgent(helpers[min(m.agentHelperIdx, len(helpers)-1)])
+		}
+	}
+	if m.viewport.AtBottom() {
+		m.agentSeen = m.agentStepCount()
+	}
+	return m, nil
+}

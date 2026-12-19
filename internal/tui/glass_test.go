@@ -328,50 +328,25 @@ func TestGlassAgentDiveSteerTraceAndOut(t *testing.T) {
 		m = next.(Model)
 	}
 	plain := stripOSCAndCSI(m.View())
-	for _, want := range []string{"in demo / fix-ci", "Agent", "fix-ci", "generate", "Wrote index.html", "/preview/run-fix/", "Result", "succeeded"} {
+	for _, want := range []string{"fix-ci", "Wrote index.html", "/preview/run-fix/", "Esc back"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("expected %q in the focused Agent pane, got:\n%s", want, plain)
 		}
 	}
-
-	// Typing in the composer steers the focused running Agent.
-	m.setComposerValue("focus on the lint")
-	next, cmd = m.handleComposerEnter()
-	m = next.(Model)
-	if m.composer.Value() != "" {
-		t.Fatalf("expected the composer to clear after steering, got %q", m.composer.Value())
+	if strings.Contains(plain, "Message Pantheon") {
+		t.Fatalf("the agent view is read only and has no composer, got:\n%s", plain)
 	}
-	for _, msg := range runBatchCmds(cmd) {
-		next, _ = m.Update(msg)
+
+	// Typing does nothing: words in the Stream reach the work, the agent view only reads.
+	for _, r := range "focus on the lint" {
+		next, _ = m.Update(runeKey(r))
 		m = next.(Model)
 	}
-	if steerHit.Load() != 1 {
-		t.Fatalf("expected one steer request, got %d", steerHit.Load())
+	if steerHit.Load() != 0 || m.composer.Value() != "" {
+		t.Fatalf("the agent view must not steer or take a draft, steers=%d draft=%q", steerHit.Load(), m.composer.Value())
 	}
-	mu.Lock()
-	if steerMessage != "focus on the lint" {
-		t.Fatalf("steer message = %q", steerMessage)
-	}
-	mu.Unlock()
-	if !strings.Contains(m.View(), "Steered fix-ci") {
-		t.Fatalf("expected a steer notice, got %q", m.notice)
-	}
-
-	// x toggles the raw trace view for the focused Agent.
-	next, _ = m.Update(runeKey('x'))
-	m = next.(Model)
-	if !m.focusedTraceOpen {
-		t.Fatal("expected x to open the trace view")
-	}
-	tracePlain := stripOSCAndCSI(m.View())
-	if !strings.Contains(tracePlain, "Trace") || !strings.Contains(tracePlain, "agent.step") {
-		t.Fatalf("expected the raw trace in the focused Agent pane, got:\n%s", tracePlain)
-	}
-	next, _ = m.Update(runeKey('x'))
-	m = next.(Model)
-	if m.focusedTraceOpen {
-		t.Fatal("expected x to close the trace view")
-	}
+	_ = steerMessage
+	_ = &mu
 
 	// Esc steps OUT back to the parent Stream.
 	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
@@ -415,8 +390,6 @@ func TestGlassCopyLawAndFramesWithAgentsPreviewsAndBlocked(t *testing.T) {
 
 		focused, _ := m.diveAgent(glassSnapshot().Agents[0])
 		fm := focused.(Model)
-		next, _ = fm.Update(runeKey('x'))
-		fm = next.(Model)
 		assertFrameFits(t, fm, size[0], size[1])
 		assertCopyLaw(t, fmt.Sprintf("glass trace %dx%d", size[0], size[1]), fm.View())
 	}

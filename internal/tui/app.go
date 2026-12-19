@@ -230,7 +230,10 @@ type Model struct {
 	focusedAgentDetail                                *V2AgentDetail
 	focusedEvents                                     []V2Event
 	v2Results                                         []V2Event
-	focusedTraceOpen                                  bool
+	agentStack                                        []agentFrame
+	agentSeen, agentHelperIdx, agentRestoreY          int
+	agentFresh, agentRestoring                        bool
+	agentFetchedAt                                    time.Time
 	v2EventsCh                                        <-chan V2Event
 	v2EventsCancel                                    context.CancelFunc
 	v2EventsStarted                                   bool

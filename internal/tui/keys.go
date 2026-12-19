@@ -112,8 +112,8 @@ func (m *Model) closeInnermostLayer() bool {
 	case m.composerMode != modeNormal:
 		m.setComposerMode(modeNormal)
 	case m.focusedAgentID != "":
-		m.clearAgentFocus()
-		m.refreshViewportContent()
+		next, _ := m.stepOutAgent()
+		*m = next.(Model)
 	case m.transcriptFocus:
 		m.setTranscriptFocus(false)
 	case m.uploadingFiles > 0:
@@ -318,13 +318,11 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			msg.Runes = []rune(norm)
 		}
 	}
+	if m.focusedAgentID != "" {
+		return m.handleAgentKey(msg)
+	}
 	if m.transcriptFocus && !msg.Paste {
 		return m.handleTranscriptKey(msg)
-	}
-	if m.focusedAgentID != "" && m.composerMode == modeNormal && m.composer.Value() == "" && !msg.Paste && len(msg.Runes) == 1 && !msg.Alt && msg.Runes[0] == 'x' {
-		m.focusedTraceOpen = !m.focusedTraceOpen
-		m.refreshViewportContent()
-		return m, nil
 	}
 	if m.composerMode == modeNormal && m.composer.Value() == "" && !msg.Paste && len(msg.Runes) == 1 && !msg.Alt {
 		switch msg.Runes[0] {
@@ -591,11 +589,6 @@ func (m Model) handleComposerEnter() (tea.Model, tea.Cmd) {
 		}
 		m.history, m.historyIdx = append(m.history, "!"+cmdText), -1
 		return m.startLocalCommand(cmdText)
-	}
-	if m.focusedAgentID != "" && m.composerMode == modeNormal && text != "" && !strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "?") {
-		m.resetComposerDraft()
-		m.history, m.historyIdx = append(m.history, text), -1
-		return m, m.cmdSteerAgent(m.focusedAgentID, text)
 	}
 	if text == "" {
 		if m.focusedAgentID == "" && m.composerMode == modeNormal && len(m.liveAgents()) > 0 {

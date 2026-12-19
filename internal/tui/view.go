@@ -74,11 +74,20 @@ func (m *Model) refreshViewportContent() {
 	baseURL := m.baseURL()
 	if m.focusedAgentID != "" {
 		doc := m.focusedAgentDocument(w)
+		follow := m.agentFresh || m.viewport.AtBottom()
 		m.streamToolLines, m.streamTurnLines, m.streamTurnStarts = nil, nil, nil
 		m.streamLinks = ExtractRenderedLinks(doc, baseURL, m.pinnedDir)
 		m.streamDocLines = strings.Split(doc, "\n")
 		m.viewport.SetContent(doc)
-		m.viewport.GotoTop()
+		switch {
+		case m.agentRestoreY > 0 && m.focusedAgentDetail != nil:
+			m.viewport.SetYOffset(m.agentRestoreY)
+			m.agentRestoreY, m.agentFresh = 0, false
+		case follow:
+			m.viewport.GotoBottom()
+			m.agentSeen = m.agentStepCount()
+			m.agentFresh = m.agentFresh && m.focusedAgentDetail == nil
+		}
 		return
 	}
 	if len(m.items) == 0 {

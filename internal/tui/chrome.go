@@ -38,7 +38,7 @@ func (m Model) layout() chromeLayout {
 	w, h := m.dims()
 	l := chromeLayout{w: w, h: h, tooSmall: w < minTermWidth || h < minTermHeight, headerH: 1, statusH: 1}
 	if h >= 30 {
-		l.headerH = 2
+		l.headerH = pick(m.focusedAgentID != "", 3, 2)
 	}
 	if h < 14 {
 		l.statusH = 0
@@ -280,6 +280,14 @@ func (m Model) headerLayout(width int) (string, []HitZone) {
 }
 
 func (m Model) renderHeader(width int) string {
+	if m.focusedAgentID != "" {
+		hh := m.layout().headerH
+		rows := m.agentHeaderLines(width, pick(hh >= 3, 2, 1))
+		if hh > 1 {
+			return strings.Join(rows, "\n") + "\n" + m.theme.Rule(width)
+		}
+		return rows[0]
+	}
 	line, _ := m.headerLayout(width)
 	if m.layout().headerH > 1 {
 		return line + "\n" + m.theme.Rule(width)
@@ -544,9 +552,18 @@ func (m Model) streamHints() []keyHint {
 	switch {
 	case m.peek.Open:
 		return []keyHint{m.hintFor("peek_promote", ""), m.hintFor("peek_save", ""), m.hintFor("peek_discard", "")}
+	case m.focusedAgentID != "":
+		hints := []keyHint{back}
+		if len(m.agentHelpers()) > 0 {
+			hints = append([]keyHint{{id: "hint:watch_helper", key: "Enter", label: "watch helper"}}, hints...)
+		}
+		if n := m.agentNewSteps(); n > 0 {
+			hints = append([]keyHint{{id: "hint:follow", key: "End", label: fmt.Sprintf("follow, %s", pluralize(n, "new step", "new steps"))}}, hints...)
+		}
+		return hints
 	case m.emptyCanvasVisible(), m.anyOverlayOpen():
 		return nil
-	case m.focusedAgentID != "", m.transcriptFocus && m.focusedRunCard() != nil:
+	case m.transcriptFocus && m.focusedRunCard() != nil:
 		return []keyHint{back}
 	case m.transcriptFocus:
 		return []keyHint{m.hintFor("block_copy", ""), back}
@@ -675,8 +692,10 @@ func (m Model) statusRowLayout(width, y int) (string, []HitZone) {
 		for i, h := range hints {
 			hw += lipgloss.Width(h.key) + pick(h.label != "", 1+lipgloss.Width(h.label), 0) + pick(i > 0, 3, 0)
 		}
-		left = m.statusIdentity(max(10, inner-hw-3))
-		leftW = lipgloss.Width(left)
+		if m.focusedAgentID == "" {
+			left = m.statusIdentity(max(10, inner-hw-3))
+			leftW = lipgloss.Width(left)
+		}
 	}
 	right, rightW, rightZones := m.renderHints(hints, max(0, inner-leftW-2), 0, y)
 	shift := 1 + inner - rightW

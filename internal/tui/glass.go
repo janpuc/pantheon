@@ -1546,186 +1546,6 @@ func summarizeV2EventForStream(ev V2Event) string {
 	return ev.Kind
 }
 
-func (m Model) focusedAgentHeader(width int) string {
-	ag := m.focusedAgent
-	if ag == nil {
-		if found := m.agentByRef(m.focusedAgentID); found != nil {
-			ag = found
-		}
-	}
-	name := m.focusedAgentName
-	modelName, status, intent := "", "", ""
-	summary := ""
-	if ag != nil {
-		if name == "" {
-			name = agentDisplayName(*ag)
-		}
-		modelName = shortName(ag.Model)
-		status = ag.Status
-		intent = ag.Intent
-		summary = ag.LatestStepSummary
-	}
-	if m.focusedAgentDetail != nil {
-		da := m.focusedAgentDetail.Agent
-		if name == "" {
-			name = agentDisplayName(da)
-		}
-		if modelName == "" {
-			modelName = shortName(da.Model)
-		}
-		if status == "" {
-			status = da.Status
-		}
-		if intent == "" {
-			intent = da.Intent
-		}
-		if summary == "" {
-			summary = da.LatestStepSummary
-		}
-	}
-	if name == "" {
-		name = "Agent"
-	}
-	parts := []string{" " + m.theme.BadgeInfo.Render("Agent") + " " + m.theme.AsstLabel.Render(clipText(name, 24))}
-	if modelName != "" {
-		parts = append(parts, m.theme.MetaText.Render(clipText(modelName, 20)))
-	}
-	if status != "" {
-		parts = append(parts, agentStatusBadge(m.theme, status))
-	}
-	line := strings.Join(parts, "  ")
-	if width > 0 {
-		line = clampPaneLine(line, width)
-	}
-	return line
-}
-
-func (m Model) focusedTraceLines(width int) []string {
-	var lines []string
-	head := " " + m.theme.BadgeNote.Render("Trace") + "  " + m.theme.MetaText.Render("raw glass-floor steps and events")
-	lines = append(lines, clampPaneLine(head, width))
-	events := m.focusedAgentEvents()
-	for _, ev := range events {
-		seq := ""
-		if ev.Seq > 0 {
-			seq = fmt.Sprintf("#%d ", ev.Seq)
-		}
-		data := singleLine(string(ev.Data), max(20, width-24))
-		line := fmt.Sprintf("   %s%s  %s", seq, m.theme.AsstLabel.Render(ev.Kind), m.theme.MetaText.Render(data))
-		lines = append(lines, clampPaneLine(line, width))
-	}
-	if m.focusedAgentDetail != nil {
-		for _, st := range m.focusedAgentDetail.Steps {
-			summary := firstNonEmptyString(st.Summary, st.Detail, st.StepName, st.Phase)
-			line := fmt.Sprintf("   step %d  %s  %s  %s", st.Seq, defaultIfEmpty(st.Phase, st.StepName), defaultIfEmpty(st.Status, "done"), summary)
-			lines = append(lines, clampPaneLine(" "+m.theme.MetaText.Render(line), width))
-		}
-	}
-	if len(lines) == 1 {
-		lines = append(lines, " "+m.theme.MetaText.Render("No trace events yet."))
-	}
-	return lines
-}
-
-func (m Model) focusedAgentDocument(width int) string {
-	var lines []string
-	lines = append(lines, m.focusedAgentHeader(width))
-	if ag := m.focusedAgent; ag != nil {
-		if intent := strings.TrimSpace(ag.Intent); intent != "" {
-			for _, wl := range wrapPlainLines(intent, max(20, width-6)) {
-				lines = append(lines, "   "+m.theme.TextStyle.Render(wl))
-			}
-		}
-		if summary := strings.TrimSpace(ag.LatestStepSummary); summary != "" {
-			lines = append(lines, "   "+m.theme.MetaText.Render("Now  "+clipText(singleLine(summary, 120), max(20, width-12))))
-		}
-	}
-	if m.focusedTraceOpen {
-		lines = append(lines, "")
-		lines = append(lines, m.focusedTraceLines(width)...)
-		return strings.Join(lines, "\n")
-	}
-	detail := m.focusedAgentDetail
-	if detail != nil && len(detail.Steps) > 0 {
-		lines = append(lines, "")
-		lines = append(lines, " "+m.theme.BadgeInfo.Render("Steps"))
-		steps := slices.Clone(detail.Steps)
-		slices.SortStableFunc(steps, func(a, b brain.RunStep) int { return a.Seq - b.Seq })
-		for _, st := range steps {
-			glyph := m.theme.BadgeOK.Render("✓")
-			switch strings.ToLower(strings.TrimSpace(st.Status)) {
-			case "failed", "error":
-				glyph = m.theme.BadgeErr.Render("✕")
-			case "running", "", "pending":
-				glyph = m.theme.BadgeInfo.Render("»")
-			}
-			label := firstNonEmptyString(st.StepName, st.Phase, "step")
-			summary := firstNonEmptyString(st.Summary, st.Detail, st.StdoutTail)
-			meta := appendNonEmpty(nil, defaultIfEmpty(st.Status, ""), formatDurationMs(st.ElapsedMs))
-			line := fmt.Sprintf("   %s %s", glyph, defaultIfEmpty(label, "step"))
-			if len(meta) > 0 {
-				line += "  " + m.theme.MetaText.Render(strings.Join(meta, "  "))
-			}
-			if summary != "" {
-				line += "  " + m.theme.MetaText.Render(clipText(singleLine(summary, 120), max(16, width-34)))
-			}
-			lines = append(lines, clampPaneLine(line, width))
-		}
-	}
-	events := m.focusedAgentEvents()
-	if len(events) > 0 {
-		lines = append(lines, "")
-		lines = append(lines, " "+m.theme.BadgeInfo.Render("Narration"))
-		for _, ev := range events {
-			switch ev.Kind {
-			case brain.EventAgentStarted, brain.EventAgentFinished:
-				continue
-			}
-			summary := summarizeV2EventForStream(ev)
-			if strings.TrimSpace(summary) == "" {
-				continue
-			}
-			lines = append(lines, clampPaneLine("   "+m.theme.MetaText.Render(clipText(singleLine(summary, 200), max(20, width-4))), width))
-		}
-	}
-	previews := m.focusedAgentPreviews()
-	if len(previews) > 0 {
-		lines = append(lines, "")
-		for _, p := range previews {
-			display := defaultIfEmpty(strings.TrimSpace(p.URL), pick(p.AgentID != "", "/preview/"+p.AgentID+"/", ""))
-			if display == "" {
-				continue
-			}
-			resolved := resolvePreviewURL(m.baseURL(), display)
-			left := " " + m.theme.BadgeInfo.Render("Preview") + "  " + previewStatusBadge(m.theme, p.Status) + "  "
-			avail := max(12, width-ansi.StringWidth(ansi.Strip(left))-2)
-			lines = append(lines, clampPaneLine(left+FormatOSC8Link(resolved, clipText(display, avail)), width))
-			if artID := strings.TrimSpace(firstNonEmptyString(p.ArtifactID, m.focusedScreenshotArtifactID())); artID != "" {
-				art := brain.Artifact{ID: strings.TrimPrefix(artID, "artifact://"), Filename: "preview.png", MimeType: "image/png"}
-				if img := renderAttachmentImages(m.theme, []brain.Artifact{art}, max(30, width-2), m.inlineImagesEnabled, m.kittyCache); img != "" {
-					lines = append(lines, indentBlock(img, "   "))
-				}
-			}
-		}
-	}
-	if detail != nil && detail.Result != nil {
-		r := detail.Result
-		lines = append(lines, "")
-		summary := firstNonEmptyString(r.Status, "done")
-		if !r.StartedAt.IsZero() && !r.FinishedAt.IsZero() {
-			summary = strings.TrimSpace(summary + "  " + formatLiveTimer(r.FinishedAt.Sub(r.StartedAt)))
-		}
-		lines = append(lines, clampPaneLine(" "+m.theme.BadgeInfo.Render("Result")+"  "+m.theme.AsstLabel.Render(summary), width))
-	} else if ag := m.focusedAgent; ag != nil && ag.Status != "" && !isAgentActiveStatus(ag.Status) {
-		lines = append(lines, "")
-		lines = append(lines, clampPaneLine(" "+m.theme.BadgeInfo.Render("Result")+"  "+agentStatusBadge(m.theme, ag.Status), width))
-	}
-	if len(lines) <= 2 {
-		lines = append(lines, " "+m.theme.MetaText.Render("Waiting for the Agent to report steps."))
-	}
-	return strings.Join(lines, "\n")
-}
-
 func (m Model) focusedScreenshotArtifactID() string {
 	if m.focusedAgent != nil && m.focusedAgent.ScreenshotArtifactID != "" {
 		return m.focusedAgent.ScreenshotArtifactID
@@ -1837,13 +1657,17 @@ func (m Model) diveAgent(ag V2Agent) (tea.Model, tea.Cmd) {
 	if ag.ID == "" {
 		ag.ID = id
 	}
+	if m.focusedAgentID != "" && !strings.EqualFold(m.focusedAgentID, id) && !m.agentRestoring {
+		m.agentStack = append(m.agentStack, agentFrame{id: m.focusedAgentID, yoff: m.viewport.YOffset})
+	}
+	m.agentRestoring = false
+	m.agentSeen, m.agentHelperIdx, m.agentFresh = 0, 0, true
 	m.focusedAgentID = id
 	m.focusedAgentName = agentDisplayName(ag)
 	copy := ag
 	m.focusedAgent = &copy
 	m.focusedAgentDetail = nil
 	m.focusedEvents = nil
-	m.focusedTraceOpen = false
 	if existing := m.agentByRef(id); existing == nil {
 		m.agents = append(m.agents, ag)
 	}
@@ -1854,16 +1678,28 @@ func (m Model) diveAgent(ag V2Agent) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) clearAgentFocus() {
+	m.agentStack = nil
 	m.focusedAgentID, m.focusedAgentName = "", ""
 	m.focusedAgent, m.focusedAgentDetail = nil, nil
 	m.focusedEvents = nil
-	m.focusedTraceOpen = false
 	m.autoScroll = true
 }
 
+// stepOutAgent goes back one level: out of a nested helper to the agent that started it at
+// the same spot, else out of the agent view to the Stream.
 func (m Model) stepOutAgent() (tea.Model, tea.Cmd) {
 	if m.focusedAgentID == "" {
 		return m, nil
+	}
+	if n := len(m.agentStack); n > 0 {
+		f := m.agentStack[n-1]
+		m.agentStack = m.agentStack[:n-1]
+		ag := V2Agent{Agent: brain.Agent{ID: f.id}}
+		if found := m.agentByRef(f.id); found != nil {
+			ag = *found
+		}
+		m.agentRestoring, m.agentRestoreY = true, f.yoff
+		return m.diveAgent(ag)
 	}
 	m.clearAgentFocus()
 	m.refreshViewportContent()
@@ -1889,6 +1725,10 @@ func (m Model) handleV2Snapshot(msg v2SnapshotMsg) (tea.Model, tea.Cmd) {
 func (m Model) handleV2EventMsg(msg v2EventMsg) (tea.Model, tea.Cmd) {
 	m.applyV2Event(msg.ev)
 	var cmds []tea.Cmd
+	if m.focusedAgentID != "" && strings.EqualFold(msg.ev.AgentID, m.focusedAgentID) && m.now().Sub(m.agentFetchedAt) > time.Second {
+		m.agentFetchedAt = m.now()
+		cmds = append(cmds, m.cmdFetchAgentDetail(m.focusedAgentID, ""))
+	}
 	if m.v2EventsCh != nil {
 		cmds = append(cmds, waitV2Event(m.v2EventsCh))
 	}
