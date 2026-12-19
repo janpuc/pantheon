@@ -94,7 +94,7 @@ func TestNextActionForSpaceUsesForgeNotInbox(t *testing.T) {
 	if err := s.UpsertForgeChange(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.NextActionForSpace(ctx, "demo"); err != nil || !strings.Contains(got, "ready to land in Forge") {
+	if got, err := s.NextActionForSpace(ctx, "demo"); err != nil || !strings.Contains(got, "ready to land") {
 		t.Fatalf("bad ready next action %q (%v)", got, err)
 	}
 }

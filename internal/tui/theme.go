@@ -840,9 +840,9 @@ func RenderEmptyCanvasEmblemWithForge(theme Theme, width, height, frame int, pro
 	isBoost := boost || forgingActive
 	t, amber, pal := float64(frame)*0.1, !forgingActive && forgeReadyCount > 0, emblemPaletteFor(theme.Light)
 	wordmark := basilicaWordmark(pal, 0.78+0.22*math.Sin(t*pick(isBoost, 3.0, 1.4)), amber)
-	hintText := fmt.Sprintf("/ commands   ? peek   ! shell   @ file   %s picker   %s keys", compactKeyCap(kb.First("palette")), compactKeyCap(kb.First("help")))
+	hintText := fmt.Sprintf("/ commands   ? side question   ! shell   @ file   %s picker   %s keys", compactKeyCap(kb.First("palette")), compactKeyCap(kb.First("help")))
 	if lipgloss.Width(hintText) > width {
-		hintText = fmt.Sprintf("/ commands   ? peek   %s keys", compactKeyCap(kb.First("help")))
+		hintText = fmt.Sprintf("/ commands   ? side question   %s keys", compactKeyCap(kb.First("help")))
 	}
 	content := appendBasilicaHero(nil, theme.Light, width, height, 20, 14, t, isBoost, amber, 0)
 	content = append(content, centerLineSpaces(wordmark, width))
@@ -850,7 +850,7 @@ func RenderEmptyCanvasEmblemWithForge(theme Theme, width, height, frame int, pro
 	case forgingActive:
 		content = append(content, "", centerLineSpaces(theme.BadgeInfo.Render("» Running: "+clipText(forging, max(14, width-16))), width))
 	case forgeReadyCount > 0:
-		content = append(content, "", centerLineSpaces(theme.BadgeWarn.Render(pluralize(forgeReadyCount, "change waits", "changes wait")+" in Forge"), width))
+		content = append(content, "", centerLineSpaces(theme.BadgeWarn.Render(pluralize(forgeReadyCount, "change waits", "changes wait")+" for you"), width))
 	}
 	content = append(content, "", centerLineSpaces(theme.MetaText.Render(clipText(hintText, width)), width))
 	return padCenteredContent(content, height)
@@ -882,7 +882,7 @@ func RenderSanctuaryScreenWithForge(theme Theme, width, height, frame int, statu
 	if status != "" {
 		content = append(content, "", centerLineSpaces(pick(busy, theme.BadgeInfo, theme.BadgeWarn).Render(clipText(status, max(20, width-6))), width))
 	} else if forgeReadyCount > 0 {
-		content = append(content, "", centerLineSpaces(theme.BadgeWarn.Render(pluralize(forgeReadyCount, "change waits", "changes wait")+" in Forge"), width))
+		content = append(content, "", centerLineSpaces(theme.BadgeWarn.Render(pluralize(forgeReadyCount, "change waits", "changes wait")+" for you"), width))
 	}
 	topPad := max(0, (max(len(content), height-2)-len(content))/2)
 	out := padLinesTo(append(make([]string, topPad, max(height, topPad+len(content)+2)), content...), height-2, "")

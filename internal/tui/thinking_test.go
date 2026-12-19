@@ -328,7 +328,7 @@ func TestV1181VisualCraftShimmerZeroClutterTopBarAndFencedCode(t *testing.T) {
 	m.items = nil
 	m.refreshViewportContent()
 	emptyView := stripOSCAndCSI(m.View())
-	if !strings.Contains(emptyView, "Φ  P A N T H E O N") || !strings.Contains(emptyView, "/ commands   ? peek   ! shell   @ file   ^P picker   F1 keys") {
+	if !strings.Contains(emptyView, "Φ  P A N T H E O N") || !strings.Contains(emptyView, "/ commands   ? side question   ! shell   @ file   ^P picker   F1 keys") {
 		t.Fatalf("expected monumental empty state with Φ  P A N T H E O N and single hint line, got:\n%s", emptyView)
 	}
 	headerLine, _ := m.headerLayout(110)

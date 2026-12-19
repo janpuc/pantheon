@@ -168,7 +168,7 @@ func TestStatusReporterTransitionsAndExitReset(t *testing.T) {
 		State:   ProgramStateBlocked,
 		App:     defaultProgramStatusApp,
 		Kind:    BlockedKindQuestion,
-		Message: "todo-demo ready to land in Forge",
+		Message: "todo-demo is ready to land",
 	})
 	if !strings.Contains(buf.String(), wantBlocked) {
 		t.Fatalf("expected blocked kind=question on ready Forge change (%q), got %q", wantBlocked, buf.String())

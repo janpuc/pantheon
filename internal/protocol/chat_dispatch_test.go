@@ -109,7 +109,7 @@ func TestChatDispatchStableBindingWarmReuseAndSurvival(t *testing.T) {
 			t.Fatalf("bad dispatch in %s: %s", tc.name, sse)
 		}
 		if tc.name == "build-fail" {
-			if !strings.Contains(sse, "event: error") || !strings.Contains(sse, "Your build was sent before that and is running in the Forge as "+ch.QualifiedDisplayID()+".") || strings.Contains(sse, "event: done") {
+			if !strings.Contains(sse, "event: error") || !strings.Contains(sse, "Your build was sent before that and is still running as "+ch.QualifiedDisplayID()+".") || strings.Contains(sse, "event: done") {
 				t.Fatalf("bad survival report: %s", sse)
 			}
 		} else if !strings.Contains(sse, "event: done") || strings.Contains(sse, `"warm_reused":true`) != tc.warm {

@@ -270,7 +270,7 @@ func TestV09PolicyScoreboardStepsSteerAndResume(t *testing.T) {
 	}
 	_ = json.NewDecoder(pResp.Body).Decode(&pDetail)
 	_ = pResp.Body.Close()
-	if pDetail.Project.Resume == nil || pDetail.Project.Resume.CurrentState == "" || pDetail.Project.Resume.NextSuggestedAction != "Review the change that is ready to land in Forge." {
+	if pDetail.Project.Resume == nil || pDetail.Project.Resume.CurrentState == "" || pDetail.Project.Resume.NextSuggestedAction != "A change is ready to land. Review it in /changes." {
 		t.Fatalf("expected resume to describe the ready Forge change, got %+v", pDetail.Project.Resume)
 	}
 

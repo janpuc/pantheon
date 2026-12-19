@@ -596,8 +596,9 @@ func dispatchDisplayID(d DispatchRef, project string) string {
 
 // dispatchSurvived also renders stored turn errors that predate change numbers.
 func dispatchSurvived(it ChatItem, opts StreamRenderOptions) string {
-	const sent = "Your build was sent before that and is running in the Forge"
-	if !strings.HasPrefix(it.Survived, sent+" as ") || len(it.Dispatches) == 0 {
+	// Turns stored before the plain wording used the old prefix, so both are recognised.
+	const sent, oldSent = "Your build was sent before that and is still running", "Your build was sent before that and is running in the Forge"
+	if !(strings.HasPrefix(it.Survived, sent+" as ") || strings.HasPrefix(it.Survived, oldSent+" as ")) || len(it.Dispatches) == 0 {
 		return it.Survived
 	}
 	d := it.Dispatches[0]

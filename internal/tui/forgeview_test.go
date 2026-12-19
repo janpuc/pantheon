@@ -613,7 +613,7 @@ func TestSanctuaryReflectsLiveForgeState(t *testing.T) {
 	}})
 	m = updated.(Model)
 	ready := ansi.Strip(m.View())
-	if !strings.Contains(ready, "1 change waits in Forge") {
+	if !strings.Contains(ready, "1 change waits for you") {
 		t.Fatalf("expected one ready change to be reported, got:\n%s", ready)
 	}
 
@@ -623,7 +623,7 @@ func TestSanctuaryReflectsLiveForgeState(t *testing.T) {
 	}})
 	m = updated.(Model)
 	two := ansi.Strip(m.View())
-	if !strings.Contains(two, "2 changes wait in Forge") {
+	if !strings.Contains(two, "2 changes wait for you") {
 		t.Fatalf("expected two changes to be reported, got:\n%s", two)
 	}
 }

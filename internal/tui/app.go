@@ -1611,9 +1611,9 @@ func (m Model) computeProgramStatus() ProgramStatus {
 			if ch.Status == brain.ForgeStatusGate {
 				return mk(ProgramStateBlocked, BlockedKindQuestion, fmt.Sprintf("%s needs decision: %s", space, forgeDisplayTitle(ch)))
 			}
-			return mk(ProgramStateBlocked, BlockedKindQuestion, fmt.Sprintf("%s ready to land in Forge", space))
+			return mk(ProgramStateBlocked, BlockedKindQuestion, fmt.Sprintf("%s is ready to land", space))
 		}
-		return mk(ProgramStateBlocked, BlockedKindQuestion, pluralize(len(waiting), "change", "changes")+" ready in Forge")
+		return mk(ProgramStateBlocked, BlockedKindQuestion, pluralize(len(waiting), "change", "changes")+" ready to land")
 	case m.lastOutcome == ProgramStateDone:
 		return mk(ProgramStateDone, "", m.lastOutcomeMsg)
 	default:
