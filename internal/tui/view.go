@@ -114,8 +114,8 @@ func (m *Model) refreshViewportContent() {
 		ExpandedThinking: m.expandedThinking, ExpandedMemories: m.expandedMemories, SpinnerView: OculusArcSpinner(m.animFrame),
 		Project: m.project, Pulse: m.pulse(), BaseURL: baseURL, PinnedDir: m.pinnedDir, HoveredTarget: m.hoveredTarget,
 		DefaultModel: m.foregroundModel(), Now: m.now(), Keys: m.keys, Cache: m.streamCache, KittyCache: m.kittyCache,
-		InlineImagesEnabled: m.inlineImagesEnabled, ModelName: m.displayModelName, IsFrontier: isFrontier, ResolveDispatch: m.resolveDispatch,
-		ResolveRunCard: m.resolveRunCard, RunCardExpanded: m.expandedRunCards,
+		InlineImagesEnabled: m.inlineImagesEnabled, ModelName: m.displayModelName, IsFrontier: isFrontier,
+		ResolveRunCard: m.resolveRunCard,
 	})
 	if extra := m.renderStreamExtras(w); extra != "" {
 		doc += "\n\n" + extra
@@ -153,10 +153,6 @@ func (m Model) extractActiveSelection(w, h int) string {
 	if m.selection.View == "stream" {
 		return ExtractSelectionText(m.streamDocLines, m.selection)
 	}
-	if m.selection.View == "forge" {
-		rendered, _ := RenderForgeView(m.theme, &m, w, m.layout().bodyH)
-		return ExtractSelectionText(strings.Split(rendered, "\n"), m.selection)
-	}
 	return ""
 }
 
@@ -192,7 +188,7 @@ func (m Model) hasActiveRuns() bool {
 	return len(m.activeWorkerRuns()) > 0 || (m.status != nil && m.status.ActiveRuns > 0)
 }
 func (m Model) emptyCanvasVisible() bool {
-	return m.activeTab == TabStream && len(m.items) == 0 && !m.palette.Open && !m.usageOpen && !m.shortcutsOpen && !m.peek.Open && !m.bootSplashActive && !m.sanctuaryActive
+	return len(m.items) == 0 && !m.palette.Open && !m.usageOpen && !m.shortcutsOpen && !m.peek.Open && !m.bootSplashActive && !m.sanctuaryActive
 }
 func (m *Model) trackBgFetch(cmd tea.Cmd) tea.Cmd {
 	if cmd == nil {
@@ -301,19 +297,7 @@ func (m Model) handleWheelScroll(msg tea.MouseMsg, dir, w, h int) (tea.Model, te
 			return m, nil
 		}
 		return m, m.scrollViewportWheel(msg, dir)
-	case m.activeTab == TabChanges && len(m.forgeChanges) > 0:
-		layout := m.layout()
-		if msg.Y >= layout.bodyTop && msg.Y < layout.bodyTop+layout.bodyH {
-			_, meta := RenderForgeView(m.theme, &m, w, layout.bodyH)
-			if msg.X < meta.graphW && msg.Y < layout.bodyTop+meta.graphH {
-				start := meta.graphStart
-				m.scrollOverlay(&start, dir*3, meta.graphMaxScroll, dir)
-				m.forgeGraphScroll = &start
-				return m, nil
-			}
-			m.scrollForgeInspector(dir * 3)
-		}
-	case m.activeTab == TabStream:
+	default:
 		var pickerCur *int
 		var pickerLen int
 		if matches := m.slashMatches(); len(matches) > 0 {

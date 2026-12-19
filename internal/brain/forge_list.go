@@ -15,6 +15,38 @@ type ForgeChangeSummary struct {
 	CurrentStep string
 	RunStarted  *time.Time
 	RunFinished *time.Time
+	Tokens      int
+	Checks      []CheckFact
+}
+
+// CheckFact is one verification result of a change, short enough for a card line.
+type CheckFact struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// checkFacts turns a run verdict into card facts. Outputs stay in the agent view.
+func checkFacts(v *RunVerdict) []CheckFact {
+	if v == nil {
+		return nil
+	}
+	out := make([]CheckFact, 0, len(v.Sensors))
+	for _, sv := range v.Sensors {
+		st := "passed"
+		switch {
+		case sv.Status == "skipped":
+			st = "skipped"
+		case !sv.Passed:
+			st = "failed"
+		}
+		reason := strings.Join(strings.Fields(sv.Reason), " ")
+		if len(reason) > 160 {
+			reason = reason[:160]
+		}
+		out = append(out, CheckFact{Name: sv.Name, Status: st, Reason: reason})
+	}
+	return out
 }
 
 // ListForgeChangeSummaries loads change and rail metadata without transferring file bodies or diffs.
@@ -26,8 +58,10 @@ func (s *Store) ListForgeChangeSummaries(ctx context.Context, spaceID string, st
 	status = ForgeChangeStatus(strings.TrimSpace(string(status)))
 	return queryAll(ctx, s, forgeChangeSummaryQuery(), func(r rowScanner) (ForgeChangeSummary, error) {
 		var out ForgeChangeSummary
+		var verdict string
 		var err error
-		out.ForgeChange, err = scanForgeChangeWith(r, &out.FileCount, &out.Model, &out.RouteReason, &out.StepDone, &out.CurrentStep, &out.RunStarted, &out.RunFinished)
+		out.ForgeChange, err = scanForgeChangeWith(r, &out.FileCount, &out.Model, &out.RouteReason, &out.StepDone, &out.CurrentStep, &out.RunStarted, &out.RunFinished, &out.Tokens, &verdict)
+		out.Checks = checkFacts(unmarshalPtr[RunVerdict](verdict))
 		return out, err
 	}, spaceID, spaceID, status, status, limit)
 }
@@ -51,7 +85,8 @@ func forgeChangeSummaryQuery() string {
 	)
 	SELECT selected.*, COALESCE(NULLIF(st.model,''), r.model, ''),
 		CASE WHEN st.model<>'' THEN st.route_reason ELSE COALESCE(r.route_reason,'') END,
-		COALESCE(rail.step_done,0), COALESCE(st.step_name,''), r.started_at, r.finished_at
+		COALESCE(rail.step_done,0), COALESCE(st.step_name,''), r.started_at, r.finished_at,
+		COALESCE(r.input_tokens+r.output_tokens,0), COALESCE(r.verdict_json,'')
 	FROM selected LEFT JOIN runs r ON r.id=selected.run_id
 	LEFT JOIN rail ON rail.run_id=r.id
 	LEFT JOIN steps st ON r.status IN ('queued','running') AND st.run_id=r.id AND st.step_rank=1 AND st.status='running'

@@ -590,7 +590,7 @@ func mergeRecalledMemories(packet, scope, projectID string, rawClaims []brain.Cl
 		if (c.Status != "" && c.Status != brain.ClaimActive) || c.Score < minScore {
 			continue
 		}
-		stmt := strings.TrimSpace(router.RedactSecrets(c.Statement))
+		stmt := strings.TrimSpace(router.RedactSecrets(c.Line(scope)))
 		if stmt == "" || seen[stmt] {
 			continue
 		}

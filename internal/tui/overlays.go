@@ -184,7 +184,6 @@ func (m Model) buildPaletteItems() []PaletteItem {
 		items = append(items, PaletteItem{Section: "Actions", Label: "Back to the global Stream", Detail: "/out", Kind: "leave_project"})
 	}
 	items = append(items,
-		PaletteItem{Section: "Actions", Label: pick(m.activeTab == TabStream, "Change history", "Back to the Stream"), Detail: pick(m.activeTab == TabStream, "/changes", "Esc"), Kind: "change_history"},
 		act("Quotas", "usage", "usage"),
 		act("Keys and settings", "help", "shortcuts"),
 		act("Side question", "side_peek", "fork"),
@@ -449,12 +448,12 @@ func (m Model) renderSpacePreview(filtered []PaletteItem, cursor, width, height 
 	var changes []string
 	for _, ch := range m.forgeChanges {
 		if ch.SpaceID == id && len(changes) < max(1, height-len(lines)-4) {
-			glyph, _ := forgeStatusStyle(m.theme, ch.Status, m.animFrame)
+			glyph, _ := cardState(m.theme, RunCardView{State: changeCardState(ch.Status)}, StreamRenderOptions{})
 			changes = append(changes, glyph+" "+m.theme.TextStyle.Render(clipText(forgeDisplayTitle(ch), max(8, width-3))))
 		}
 	}
 	if len(changes) > 0 {
-		lines = append(lines, "", m.theme.MetaText.Render("Changes"))
+		lines = append(lines, "", m.theme.MetaText.Render("Recent work"))
 		lines = append(lines, changes...)
 	}
 	lines = append(lines, "", m.theme.MetaText.Render(clipText(forgeCloneCommand(m.baseURL(), id), width)))
@@ -534,12 +533,6 @@ func (m Model) executePaletteSelection() (tea.Model, tea.Cmd) {
 	}
 	chosen := filtered[m.palette.Cursor]
 	switch chosen.Kind {
-	case "change_history":
-		if m.activeTab == TabChanges {
-			m.closeChangeHistory()
-			return m, nil
-		}
-		return m.openChangeHistory()
 	case "clear_canvas":
 		return m.clearStreamCanvas()
 	case "shortcuts":
@@ -564,7 +557,7 @@ func (m Model) executePaletteSelection() (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "select_model":
-		return m, m.cmdSelectModel(chosen.Payload)
+		return m.setPaneModel(chosen.Payload)
 	}
 	return m, nil
 }
@@ -837,14 +830,6 @@ type shortcutRow struct {
 
 // screenActions lists the actions that act right now on the current surface and selection.
 func (m Model) screenActions() []string {
-	if m.activeTab == TabChanges {
-		acts, nav := m.forgeHints()
-		var out []string
-		for _, h := range append(acts, nav...) {
-			out = append(out, strings.TrimPrefix(h.id, "hint:"))
-		}
-		return out
-	}
 	out := []string{"send", "newline", "peek_char", "focus_blocks", "copy_reply", "undo", "retry", "scroll_page"}
 	if m.streaming {
 		out = []string{"send", "send_now", "queue_edit", "close"}
@@ -877,15 +862,8 @@ func (m Model) shortcutRows() []shortcutRow {
 			}
 		}
 	}
-	order := []string{config.SurfaceGlobal, config.SurfaceStream, config.SurfaceTranscript, config.SurfacePeek, config.SurfaceForge, config.SurfaceOverlay}
-	// Without a filter the list shows the keys of the current screen. A filter searches all.
-	if q == "" {
-		order = []string{config.SurfaceGlobal, config.SurfaceStream, config.SurfaceTranscript, config.SurfacePeek, config.SurfaceOverlay}
-	}
-	if m.activeTab == TabChanges {
-		order = pick(q == "", []string{config.SurfaceForge, config.SurfaceGlobal}, []string{config.SurfaceForge, config.SurfaceGlobal, config.SurfaceStream, config.SurfaceTranscript, config.SurfacePeek, config.SurfaceOverlay})
-	}
-	names := map[string]string{config.SurfaceGlobal: "Everywhere", config.SurfaceStream: "Stream", config.SurfaceTranscript: "Stream blocks", config.SurfacePeek: "Side question", config.SurfaceForge: "Change history", config.SurfaceOverlay: "Overlays"}
+	order := []string{config.SurfaceGlobal, config.SurfaceStream, config.SurfaceTranscript, config.SurfacePeek, config.SurfaceOverlay}
+	names := map[string]string{config.SurfaceGlobal: "Everywhere", config.SurfaceStream: "Stream", config.SurfaceTranscript: "Stream blocks", config.SurfacePeek: "Side question", config.SurfaceOverlay: "Overlays"}
 	for _, surface := range order {
 		header := false
 		for _, spec := range all {

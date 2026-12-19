@@ -2,8 +2,6 @@ package tui
 
 import (
 	"encoding/json"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/janpuc/pantheon/internal/brain"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +10,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/janpuc/pantheon/internal/brain"
 )
 
 func TestWorkspaceScannerGitignoreAndExclusions(t *testing.T) {
@@ -159,63 +160,6 @@ func TestAtTokenExtractionSkipsEmailsAndPopupKeepsComposerVisible(t *testing.T) 
 	m = updated.(Model)
 	if m.hasActiveAtPicker() {
 		t.Fatalf("expected Esc to dismiss active @ picker")
-	}
-}
-
-func TestLocalToggleAndRemoteProjectNeverMountsLocalDir(t *testing.T) {
-	dirA := t.TempDir()
-
-	m := NewModel(nil, "")
-	updated, _ := m.Update(tea.WindowSizeMsg{Width: 110, Height: 24})
-	m = updated.(Model)
-
-	// /in payments-api in pure remote mode NEVER attaches a local directory.
-	updated, _ = m.submitComposerText("/in payments-api")
-	m = updated.(Model)
-	if m.project != "payments-api" {
-		t.Fatalf("expected mounted project payments-api, got %q", m.project)
-	}
-	if m.pinnedDir != "" {
-		t.Fatalf("expected /in payments-api to stay pure remote with empty pinnedDir, got %q", m.pinnedDir)
-	}
-
-	// /local <dirA> grants ephemeral session access and shows crisp local: badge in footer.
-	updated, _ = m.submitComposerText("/local " + dirA)
-	m = updated.(Model)
-	if m.pinnedDir != dirA {
-		t.Fatalf("expected pinnedDir=%q after /local, got %q", dirA, m.pinnedDir)
-	}
-	footer := m.notice
-	if strings.Contains(footer, "·") {
-		t.Fatalf("expected zero middle dots in footer, got %q", footer)
-	}
-	if !strings.Contains(footer, "Local: "+ShortenLocalPath(dirA)) {
-		t.Fatalf("expected 'Local: %s' badge in footer, got %q", ShortenLocalPath(dirA), footer)
-	}
-
-	// Switching to another remote project via /in never swaps or overrides local dir.
-	updated, _ = m.submitComposerText("/in billing-svc")
-	m = updated.(Model)
-	if m.project != "billing-svc" || m.pinnedDir != dirA {
-		t.Fatalf("expected /in billing-svc to keep session dir %q untouched, got project=%q pinnedDir=%q", dirA, m.project, m.pinnedDir)
-	}
-
-	// /local off revokes ephemeral access cleanly and hides local path from footer.
-	updated, _ = m.submitComposerText("/local off")
-	m = updated.(Model)
-	if m.pinnedDir != "" {
-		t.Fatalf("expected empty pinnedDir after /local off, got %q", m.pinnedDir)
-	}
-	// The /local alias keeps working and /local off clears the session again.
-	updated, _ = m.submitComposerText("/local " + dirA)
-	m = updated.(Model)
-	if m.pinnedDir != dirA {
-		t.Fatalf("expected /local to set pinnedDir=%q, got %q", dirA, m.pinnedDir)
-	}
-	updated, _ = m.submitComposerText("/local off")
-	m = updated.(Model)
-	if m.pinnedDir != "" {
-		t.Fatalf("expected /local off to clear pinnedDir, got %q", m.pinnedDir)
 	}
 }
 

@@ -4,7 +4,7 @@ The `pantheon` CLI is a single static Go binary built for `darwin/arm64`, `darwi
 
 Mount a Space with `/in <space>`. Ask questions and request file changes without leaving the Stream. Verified changes ship by default. Review mode is an explicit Space setting.
 
-The Stream is the only surface. Work you ask for shows up in the conversation as a run card that you can expand for the diff, the checks and the steps, and undo with `u`. `/changes` opens the full change history over the Stream when you want it, and `Esc` closes it.
+The Stream is the only surface. Work you ask for shows up in the conversation as one card with its state, the current step and the evidence. `Enter` on a card opens its agent as a read only transcript, and `u` undoes landed work.
 
 ## Installation Channels
 
@@ -102,7 +102,7 @@ pantheon api forge decide --help
 # Check cluster status
 pantheon api status get
 
-# Inspect change history and resolve a legacy decision if one exists
+# Inspect changes and resolve a legacy decision if one exists
 pantheon api forge list
 pantheon api forge decide <change-id> --choice approve
 
@@ -134,29 +134,41 @@ Running `pantheon` (or `pantheon in <space>`) opens the full-screen terminal wor
 
 ### The Chrome
 
-The workspace uses three pieces of chrome, and every piece is generated from the same tables the handlers use.
+There are three pieces of chrome, and each is generated from the same tables the handlers use.
 
-- **Header row**: the brand glyph and `Stream`, or `Changes  Esc close` while the change history is open, then the live counters on the right (`» N running`, `◆ N needs you`, `◇ N ready`) and the mounted Space with its branch. A click on the Space opens the Space picker. Zero counters are not drawn.
-- **Rail**: one full width rule above the composer. It carries the live activity on the left (`Streaming`, `Running command`, `Uploading files`, `? side question`, `! shell on this machine`), one animated beam and one timer while something runs, and the live annotation on the right (lines below, queued messages, or the low pool warning).
-- **Status row**: one line at the bottom. On the left it shows the chat model, the pool it draws on with what is left and when it resets, and the context share of the last turn. On the right it shows the keys that act right now, so the row changes with the focused surface and the running state. It stays empty on the empty Stream, where the line under the basilica teaches the keys, and while an overlay is open, because the overlay names its own keys. Each key hint shows once per frame.
+- **Header row**: the brand glyph and the name of the mounted Space, or `Stream` when none is mounted. On the right it counts only the work that is off screen, `○ 1 working` and `◆ 2 waiting`. When all waiting work sits in one other Space it says `◆ 1 in garden`. A click on the name opens the Space picker. Zero counts are not drawn.
+- **Composer**: one rule above it carries the live activity, such as `Streaming`, `Running command` or `? side question`, with one timer while something runs.
+- **Footer**: one quiet line. It shows the chat model and the pool it draws on with what is left. It lists a key only when that key acts right now and is not already named elsewhere on screen. Each key hint shows once per screen.
+
+The empty Stream shows the Sovereign Basilica with one line of keys. A Space with history never shows it.
 
 ### One Pane
 
-There are no surfaces to switch. Switch Spaces with `/in <space>` or the Space picker on the header. `/changes`, the `Change history` action of the Picker (`Ctrl+P`) or `o` on a run card open the change history over the Stream. `Esc` closes it.
+There are no screens to switch. `/in <space>` mounts a Space and `/out` goes back. `Enter` on a work card opens the read only view of its agent. `Esc` goes back one level and never quits.
+
+### Who is speaking
+
+No label names a speaker. Your turns have a cyan bar on every line. The reply is plain text. A note from Pantheon is muted with a `·`. Work is a card. A question has an amber `◆`.
 
 ### Tool calls
 
-A finished turn folds its tool calls into one meta row, for example `deepseek-v4.1-flash  6.2s  412 tok  3 tools, 1 failed ▸`. A failed call stays visible under a folded turn, one line with the tool, what it was given and how long it took, then one `↳` line with the reason. Up to three failed calls are drawn, and `+N more failed` counts the rest. `Ctrl+O` unfolds every call in the same one line plus one result line form. Code Mode calls keep a short preview of their code.
+A finished turn folds its tool calls into one meta row, for example `6.2s  412 tok  3 tools, 1 failed ▸`. A failed call stays visible under a folded turn, one line with the tool, what it was given and how long it took, then one `↳` line with the reason. Up to three failed calls are drawn, and `+N more failed` counts the rest. `Ctrl+O` unfolds every call in the same one line plus one result line form.
 
-### Run Cards
+### Work cards
 
-A run that chat starts for you renders in place in the conversation as one card.
+Each piece of work is one card, placed where it was asked for and updated in place. It shows three things without being opened.
 
-- The first row is the title of the change, with its number on the right.
-- The second row says what happens now in plain words, such as `Writing the change` or `Checking the change`, with a timer. When the run ends it says `Delivered #13, +117 -18, verified` or `Could not finish:` and one sentence.
-- Each agent that joined the run, such as a parallel attempt or a CI repair, has an indented row with its model and whether it is working, done or failed.
+- **What was asked**: the title, with the change number and its state on the right, such as `clock #1 · working 1:12` or `clock #1 · landed 11:05`.
+- **What happens now**: the current step in plain words with the model on the right. A quiet agent reads `no update for 48s`, never `stuck`.
+- **Whether anything is wrong**: a failed check stays visible as a `×` line, and a landed card shows what it was checked with, such as `5 files +505 · tests ✓ · page ✓ · 2m05s`, and the preview link.
 
-Cards are folded. Focus the transcript blocks with `Tab`, move to a card and press `Enter` to unfold the checks, the diff and the steps inline. A delivered card offers `u` to undo it for as long as the change can be undone. In a Space in review mode a ready card offers `D` to deliver it. A click on a card folds or unfolds it, and a click on its action runs it.
+Landed, the preview works and live are three separate facts. `page ✓` means a real browser opened the advertised address and found the expected content.
+
+Focus the items with `Tab`. `Enter` on a card opens its agent. A landed card offers `u` to undo it, and a ready card offers `D` to land it.
+
+### Watching an agent
+
+`Enter` on a card or `/in <agent>` opens the transcript of that agent. It is read only and has no composer, because words in the Stream already reach the work. Tool calls are one line each, with evidence such as the link and the screenshot right under the line it belongs to. A helper agent is one `↳` line and `Enter` opens it. `Esc` goes back to the same place. Scrolling up pauses following and `End` resumes it.
 
 ---
 
@@ -171,10 +183,10 @@ One key table drives the handlers, the hint rows and the Shortcuts overlay, so h
 | `Ctrl+P` | `palette` | Open the Picker |
 | `Ctrl+L` | `models` | Pick the chat model |
 | `Alt+U` or `Ctrl+G` | `usage` | Show quotas |
-| `F1` or `Ctrl+/` | `help` | Show these keyboard shortcuts |
+| `Ctrl+/` | `help` | Show these keyboard shortcuts |
 | `Alt+/` | `side_peek` | Ask a side question |
 | `Ctrl+O` | `toggle_tools` | Fold or unfold the blocks |
-| `Esc` | `close` | Close the layer, then stop |
+| `Esc` | `close` | Go back one level |
 | `Ctrl+C` | `interrupt` | Stop the turn, then the app |
 | `Ctrl+D` | `quit` | Quit with an empty composer |
 
@@ -185,9 +197,9 @@ One key table drives the handlers, the hint rows and the Shortcuts overlay, so h
 | `Enter` | `send` | Send the message or queue it |
 | `Alt+Enter` or `Ctrl+Enter` | `send_now` | Interrupt and send now |
 | `Shift+Enter` or `Ctrl+J` | `newline` | Insert a new line |
-| `Alt+Up` or `F4` | `queue_edit` | Pull the queued message back |
+| `Alt+Up` or `Ctrl+N` | `queue_edit` | Pull the queued message back |
 | `Up`, `Down` | `history` | Previous and next prompt |
-| `Tab` | `complete` | Accept the next word |
+| `Right` | `complete` | Accept the suggestion |
 | `?` | `peek_char` | Side question on an empty draft |
 | `!` | `shell_char` | Local shell on an empty draft |
 | `Ctrl+A`, `Ctrl+E`, `Ctrl+K`, `Ctrl+U`, `Ctrl+W`, `Ctrl+Y` | `line_edit` | Readline editing |
@@ -202,10 +214,10 @@ The composer is a text field, so readline wins every conflict inside it. `Ctrl+K
 | `PgUp`, `PgDn` | `scroll_page` | Scroll the transcript |
 | `Ctrl+Home` | `scroll_top` | Jump to the start |
 | `Ctrl+End` | `scroll_bottom` | Jump to the latest output |
-| `Tab` or `Alt+K` | `focus_blocks` | Focus the transcript blocks |
-| `Alt+Y` or `F5` | `copy_reply` | Copy the latest reply |
-| `Alt+Z` or `F6` | `undo` | Undo the last turn |
-| `Alt+R` or `F7` | `retry` | Undo and resend the last turn |
+| `Tab` or `Alt+K` | `focus_blocks` | Move to the items |
+| `Alt+Y` or `Ctrl+T` | `copy_reply` | Copy the latest reply |
+| `Alt+Z` or `Ctrl+X` | `undo` | Undo the last turn |
+| `Alt+R` or `Ctrl+R` | `retry` | Undo and resend the last turn |
 
 ### Stream, transcript blocks
 
@@ -213,8 +225,8 @@ The composer is a text field, so readline wins every conflict inside it. `Ctrl+K
 | --- | --- | --- |
 | `j`, `k`, `Up`, `Down` | `block_move` | Move between blocks |
 | `y` | `block_copy` | Copy the focused block |
-| `Enter` | `block_fold` | Fold the focused block |
-| `o` | `block_open` | Open the change in the history |
+| `Enter` | `block_fold` | Open the focused item |
+| `o` | `block_open` | Watch the agent of this work |
 | `u` | `block_undo` | Undo the delivered change |
 | `D` | `block_deliver` | Deliver the ready change |
 | `Esc`, `Tab`, `i` | `block_back` | Return to the composer |
@@ -223,49 +235,9 @@ The composer is a text field, so readline wins every conflict inside it. `Ctrl+K
 
 | Keys | Action | What it does |
 | --- | --- | --- |
-| `Alt+P` or `F2` | `peek_promote` | Promote into Stream |
-| `Alt+S` or `F3` | `peek_save` | Save to the Brain |
+| `Alt+P` or `Ctrl+F` | `peek_promote` | Promote into Stream |
+| `Alt+S` or `Ctrl+S` | `peek_save` | Save to the Brain |
 | `Esc` | `peek_discard` | Discard the side question |
-
-### Change History
-
-These keys act only while the change history is open. `Esc` closes it once nothing inside it is open.
-
-| Keys | Action | What it does |
-| --- | --- | --- |
-| `j`, `k`, `Up`, `Down` | `forge_move` | Move in the focused pane |
-| `g`, `Home` | `forge_top` | Jump to the top |
-| `G`, `End` | `forge_bottom` | Jump to the bottom |
-| `Enter`, `l`, `Right` | `forge_open` | Focus the inspector |
-| `Esc`, `h`, `Left` | `forge_back` | Back to the change graph |
-| `PgUp`, `PgDn` | `forge_page` | Scroll the inspector |
-| `Tab` | `forge_toggle_graph` | Show or collapse the graph |
-| `/` | `forge_filter` | Filter the change graph |
-| `.` | `forge_show_abandoned` | Show or fold the old changes |
-| `1` | `forge_tab_diff` | Show the Diff tab |
-| `2` | `forge_tab_steps` | Show the Steps tab |
-| `3` | `forge_tab_xray` | Show the X-Ray tab |
-| `]` | `forge_next_section` | Next file, step or group |
-| `[` | `forge_prev_section` | Previous file or group |
-| `v` | `forge_diff_mode` | Switch the diff mode |
-| `w` | `forge_wrap` | Wrap or clip long diff lines |
-| `t` | `forge_expand` | Unfold the worker thinking |
-| `i` | `forge_compose` | Ask about the change |
-| `s` | `forge_steer` | Steer the change |
-| `S` | `forge_steer_now` | Steer the change right now |
-| `y` | `forge_approve` | Approve the decision |
-| `n` | `forge_decline` | Decline the decision |
-| `r` | `forge_retry` | Retry the change |
-| `R` | `forge_retry_other` | Retry on another model |
-| `L` | `forge_land` | Land the ready change |
-| `u` | `forge_undo` | Undo your last action |
-| `z` | `forge_freeze` | Freeze the change |
-| `f` | `forge_fork` | Fork a sibling change |
-| `e` | `forge_export` | Export the change |
-| `c` | `forge_clone` | Copy the clone command |
-| `A` | `forge_abandon` | Abandon the change |
-| `X` | `forge_cancel` | Cancel the running change |
-| `?` | `forge_help` | Show the keys for this screen |
 
 ### Overlays
 
@@ -279,94 +251,29 @@ These keys act only while the change history is open. `Esc` closes it once nothi
 
 ### Notes on the Keys
 
-- A key keeps one intent per surface. A capital guards the action that moves `main` or ends work: `D` delivers a ready card, `L` lands, `A` abandons, `X` cancels.
-- Nothing asks for a confirmation. Delivered work offers `u` on its card. In the change history, landing and abandoning offer `u` to undo for 8 seconds, and cancelling offers `r` to retry the change.
-- `Esc` closes the innermost layer first and only then interrupts the running turn.
+- A key keeps one intent per surface. A capital guards the action that moves `main`: `D` lands a ready card.
+- There are no function keys.
+- Nothing asks for a confirmation. Landed work offers `u` on its card, and landing offers `u` to undo for 8 seconds.
+- `Esc` goes back one level and never quits or stops a turn. `Ctrl+C` interrupts.
 - `Enter` while a turn runs queues the message. `Alt+Enter` or `Ctrl+Enter` interrupts the turn and sends now.
-- On macOS the Option key sends Alt. The actions that list a second key work without holding Option: the quotas view (`Ctrl+G`), send now (`Ctrl+Enter`), the word jumps (`Ctrl+Left` and `Ctrl+Right`) and the transcript blocks (`Tab`).
+- On macOS the Option key sends Alt. The actions that list a second key work without holding Option: the quotas view (`Ctrl+G`), send now (`Ctrl+Enter`), the word jumps (`Ctrl+Left` and `Ctrl+Right`) and the items (`Tab`).
 
 ---
 
 ## Slash Commands
 
-The slash menu is grouped. It lists 19 commands in five groups: Space, Model, Stream, Changes and App.
+Six commands remain. Everything else is said in plain words and the chat acts on it, for example "undo that", "make it live", "steer the clock build to use a map" or "stop using my files".
 
-| Group | Command | What it does |
-| --- | --- | --- |
-| Space | `/in <space>` | Mount or create a Space. With no argument it opens the Picker on Spaces |
-| Space | `/out` | Back to the global Stream |
-| Space | `/local [path\|off]` | Let chat and the `!` shell use files on this machine |
-| Space | `/revert [path]` | Restore a local file from before chat edited it |
-| Model | `/model <model>` | Change the chat model. With no argument it opens the Picker on models |
-| Model | `/deep <prompt>` | One Frontier answer for this prompt |
-| Model | `/compare <a> <b> <prompt>` | Answer with two models side by side |
-| Stream | `/attach <path>` | Attach a local file to the next message |
-| Stream | `/copy` | Copy the latest reply as clean text |
-| Stream | `/retry` | Undo and resend the last turn |
-| Stream | `/undo` | Undo the last turn back into the composer |
-| Stream | `/clear` | Clear the visible transcript, history is kept |
-| Changes | `/changes` | Open the change history over the Stream. `Esc` closes it |
-| Changes | `/build <brief>` | Start work in the mounted Space |
-| Changes | `/steer <note>` | Steer the running change at its next step |
-| Changes | `/cancel [id]` | Cancel the running change |
-| App | `/quotas` | Show quotas. Also `/usage` |
-| App | `/keys` | Keyboard shortcuts and settings. Also `/help`, `/shortcuts`, `/settings` |
-| App | `/quit` | Leave Pantheon. Also `/exit` |
-
-`/out`, `/revert`, `/steer` and `/cancel` show up only when they apply.
-
----
-
-## The Change History
-
-`/changes` opens the history of every change over the Stream. It is where the advanced actions live: fork, freeze, export, restore and abandon. Every change is a node in a graph of one Space. A change is in one of these states:
-
-| State | Badge | What it means |
-| --- | --- | --- |
-| running | `» RUNNING` | A build is working on it right now |
-| needs you | `◆ NEEDS YOU` | An explicit or legacy decision waits for you |
-| ready | `◇ READY` | Verified and waiting for manual Land, or an undone landing |
-| landed | `○ LANDED` | The change is on the Space main branch |
-| frozen | `❄ FROZEN` | The change is parked at a checkpoint |
-| abandoned | `⊘ ABANDONED` | The change was abandoned |
-| failed | `✕ FAILED` | The change failed and can be retried |
-
-The graph is ordered by what it asks of you. Changes that need you come first, then running work, then landed history. Abandoned and failed changes are folded at the end and `.` shows them.
-
-### Actions by State
-
-The last row of the change history shows the keys that act on the selected change.
-
-| State | Keys |
+| Command | What it does |
 | --- | --- |
-| running | `s` steer at next step, `S` steer now, `z` freeze, `f` fork, `X` cancel |
-| needs you | `y` approve, `r` retry, `n` decline, `f` fork, `A` abandon |
-| ready | `L` land, `f` fork, `z` freeze, `e` export, `A` abandon |
-| landed | `u` undo, `f` fork, `e` export, `c` clone |
-| frozen | `z` resume, `f` fork, `e` export, `A` abandon |
-| failed, abandoned or declined | `r` retry, `R` retry on another model, `f` fork |
+| `/in [space or agent]` | Mount a Space or open an agent. With no argument it opens the Picker on Spaces. Coming in shows where you left off |
+| `/out` | Back to the global Stream, or out of an agent. Shows only inside a Space or an agent |
+| `/model [model]` | Change the chat model for this pane only. With no argument it opens the Picker on models |
+| `/quotas` | Show quotas. Also `/usage` |
+| `/keys` | Keyboard shortcuts and settings. Also `/help` |
+| `/quit` | Leave Pantheon. Also `/exit` |
 
-### Decisions
-
-Routine builds do not ask for decisions. Failed verification leaves a failed draft. Frontier escalation follows the configured models. Use the existing keys when inspecting an explicit or legacy decision:
-
-- `y` approves the decision. The run it names starts.
-- `r` retries the change on the configured workhorse models.
-- `n` declines the decision and keeps the change parked.
-
-A change must be ready before it can land. Verified builds normally land automatically. In review mode, use `L` on a ready change.
-
-### Land, Undo and Abandon
-
-- **Land (`L`)** puts a ready change on the Space main branch when manual delivery is needed. Use **Undo (`u`)** on a landed change. Undo pushes a revert on a mirrored Space and resets local-only main when the landing is still at the tip.
-- **Abandon (`A`)** gives up on a change. The notice offers `u` to restore it for 8 seconds.
-- **Cancel (`X`)** stops a running change. The notice offers `r` to retry it. The change itself is abandoned, so `r` starts a fresh run from it.
-
-### The Three Tabs
-
-- **Diff** shows the change as a diff. `v` switches between the unified diff and the structural side by side view, `w` wraps or clips long lines, and `[` and `]` jump between files.
-- **Steps** shows the live step rail of the change. `t` unfolds or folds worker thinking.
-- **X-Ray** shows the telemetry events of the change, one row per event. All times are shown in your local time zone.
+The global Stream and each Space keep their own conversation. Two panes in one Space share it. `/in` carries the last exchange of the place you left into the next message of this pane only, so "continue with that" works.
 
 ---
 
@@ -386,14 +293,14 @@ A change must be ready before it can land. Verified builds normally land automat
 
 ### Shortcuts and Settings
 
-`F1` or `Ctrl+/` opens the Shortcuts overlay. It has two tabs, **Keys** and **Settings**.
+`Ctrl+/` or `/keys` opens the Shortcuts overlay. It has two tabs, **Keys** and **Settings**.
 
-- **Keys** starts with the keys that act on the current screen, then the keys of that screen by surface. The change history keys show only while the change history is open. Type to filter, and a filter searches every key. `Ctrl+R` remaps the highlighted action, and `Backspace` restores the default.
+- **Keys** starts with the keys that act on the current screen, then the keys of that screen by surface. Type to filter, and a filter searches every key. `Ctrl+R` remaps the highlighted action, and `Backspace` restores the default.
 - **Settings** holds the toggles for ghost text suggestions, the next step chip, command risk checks, command triage, the terminal tab title, screenshot text recognition, the local intelligence provider, Force Touch haptics, inline images, the boot splash and the idle screen. Every change is written to `~/.config/pantheon/config.toml`.
 
 ### Side question
 
-A side question is a quick question that never pollutes the Stream. Open it with `Alt+/` or by typing `?` as the first character of an empty composer. In the Stream it is scoped to the mounted Space, in the change history it is scoped to the selected change.
+A side question is a quick question that never pollutes the Stream. Open it with `Alt+/` or by typing `?` as the first character of an empty composer. It is scoped to the mounted Space.
 
 - `Alt+P` promotes the exchange into the Stream.
 - `Alt+S` saves the answer to the Brain.
@@ -406,18 +313,22 @@ A side question is a quick question that never pollutes the Stream. Open it with
 - `Enter` while chat is working queues the message. The queued text shows above the composer and is sent when the turn ends.
 - `Alt+Up` pulls the queued message back into the composer.
 - `Alt+Enter` or `Ctrl+Enter` interrupts the running turn and sends the text now.
-- `Esc` closes the innermost layer first. When nothing is open it interrupts the turn.
+- `Ctrl+C` interrupts the turn. `Esc` goes back one level and does not stop it.
 
 ---
 
 ## Local Access
 
-Pantheon is remote first. Local access is opt in.
+Pantheon is remote first. Local access is ad hoc, per request, with no linked folders. Nothing is remembered.
 
-- `/local` with no argument enables the current directory. `/local <path>` enables another directory. `/local off` revokes it for the session.
-- While local access is on, `!` as the first character of an empty composer runs a shell command on this machine. Without `/local` the composer refuses it and says so.
-- `local.exec` commands outside the allowlist pause on an inline confirmation bar.
-- `/revert [path]` restores a local file from before chat edited it.
+- **"here"** means the folder this pane runs in, or a folder you name in the sentence.
+- **On**: `@file`, a leading `!`, or the word "here" in a sentence switches it on for this pane. It stays on until you say "stop using my files" or the pane closes.
+- **Four things you can say**: read here ("look at notes.md here"), put here ("save the clock screenshot here"), bring in ("use the files in ./designs for clock") and run here (`!go test ./...`).
+- **Agents deliver here**. A request that says "here" records the pane and the path with the work. When the agent finishes, its file goes through the server to the pane. If the pane has closed, the card says `ready, say "put it here"`. Agents never touch your machine directly.
+- **Marks while it is on**: a double rule above the composer, a cyan `⇄` before the prompt and `local read/write <path>` at the right of the composer row.
+- **Guards**: destructive commands, writes outside the folder and credential paths are blocked with one red line that says why. No popups.
+- **One undo**: every local write goes to a revert journal on disk, and "undo that" covers it.
+- When the laptop is away the chat says "your laptop is not connected". Local access is off in SSH sessions.
 
 ---
 
@@ -468,9 +379,9 @@ Turn haptics on and off from the Settings tab of the Shortcuts overlay. The per-
 
 - **Synchronized output**: every frame is wrapped in the synchronized output markers. Terminals that do not know the mode ignore them, so no allow list is needed.
 - **OSC 9;4 native tab and taskbar progress**: drives your terminal's native progress bar during streaming, `!` commands, file uploads, and active runs, resetting cleanly on completion, cancel, and exit.
-- **OSC 99 Kitty desktop notifications (with OSC 9 fallback)**: sends desktop alerts for background work while the terminal is not focused. Use Inspect to open change history. Decision actions are for explicit or legacy decisions.
-- **Kitty graphics inline images (`[ui] inline_images = true`)**: renders crisp downscaled PNG thumbnails directly inside Stream turns and the change history on Ghostty, Kitty, and WezTerm, automatically clearing terminal image memory on `/clear`, when the change history opens or closes, and on exit.
-- **Zero-poll realtime pulse (`/api/v1/realtime`)**: maintains one persistent SSE subscription backed by PostgreSQL `LISTEN / NOTIFY` (with an automatic in-process broadcast fallback) so runs, step rail updates, change history updates, and multi-device Stream events arrive in milliseconds without background polling.
+- **OSC 99 Kitty desktop notifications (with OSC 9 fallback)**: sends desktop alerts for background work while the terminal is not focused. Use Inspect to open the work. Decision actions are for explicit or legacy decisions.
+- **Kitty graphics inline images (`[ui] inline_images = true`)**: renders crisp downscaled PNG thumbnails directly inside Stream turns and agent views on Ghostty, Kitty, and WezTerm, automatically clearing terminal image memory on `/clear`, when an agent view opens or closes, and on exit.
+- **Zero-poll realtime pulse (`/api/v1/realtime`)**: maintains one persistent SSE subscription backed by PostgreSQL `LISTEN / NOTIFY` (with an automatic in-process broadcast fallback) so runs, step rail updates, work updates, and multi-device Stream events arrive in milliseconds without background polling.
 - **Zero-install embedded SSH TUI and Git origin**: when `PANTHEON_SSH_ADDR` and OpenSSH public keys (`PANTHEON_SSH_AUTHORIZED_KEYS` or `PANTHEON_SSH_AUTHORIZED_KEYS_FILE`) are enabled on `pantheond` (or via Helm `ssh.enabled: true`), clients connect directly over SSH (`ssh -p 2222 user@host`) with strict public-key-only fail-closed auth and zero local CLI install. The same SSH endpoint also serves non-PTY Git operations (`git clone ssh://user@host:2222/<space>.git`).
 - **Zero-drop BLAKE3 blobs**: artifacts, screenshots, and frozen checkpoints verify immutably via BLAKE3 digests (`/api/v1/blobs`).
 - **OSC 52 clipboard (`/copy` and `Alt+Y`)**: copies the latest assistant reply directly to your local clipboard even across SSH or tmux sessions.

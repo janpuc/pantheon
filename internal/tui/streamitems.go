@@ -31,9 +31,7 @@ type StreamRenderOptions struct {
 	InlineImagesEnabled                               bool
 	ModelName                                         func(string) string
 	IsFrontier                                        func(string) bool
-	ResolveDispatch                                   func(DispatchRef) DispatchRef
-	ResolveRunCard                                    func(card RunCardView, expanded bool, width int) RunCardView
-	RunCardExpanded                                   map[string]bool
+	ResolveRunCard                                    func(card RunCardView) RunCardView
 	// cardRuns lists the runs that have a card, so their dispatch rows are not drawn twice.
 	cardRuns map[string]bool
 }
@@ -277,12 +275,8 @@ func renderSingleChatItem(theme Theme, it ChatItem, idx, docW int, opts StreamRe
 		if it.RunCard == nil {
 			return streamCacheEntry{}
 		}
-		v, expanded := *it.RunCard, opts.RunCardExpanded[it.RunCard.RunID]
-		if opts.ResolveRunCard != nil {
-			v = opts.ResolveRunCard(v, expanded, docW)
-		}
 		hovered := strings.HasPrefix(opts.HoveredTarget, "stream:run_card") && strings.HasSuffix(opts.HoveredTarget, fmt.Sprintf(":%d", idx))
-		blk, zones := renderRunCard(theme, v, docW, expanded, focused, hovered, opts)
+		blk, zones := renderRunCard(theme, opts.resolveCard(*it.RunCard), docW, focused, hovered, opts)
 		return makeCacheEntry(blk, zones, false)
 	case "error":
 		it.Survived = dispatchSurvived(it, opts)
@@ -503,10 +497,8 @@ func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRen
 		if d.RunID != "" && opts.cardRuns[d.RunID] {
 			continue
 		}
-		if opts.ResolveDispatch != nil {
-			d = opts.ResolveDispatch(d)
-		}
-		add(renderDispatchRow(theme, d, docW, hoverMask&(1<<5) != 0, modelName, opts), "dispatch", defaultIfEmpty(d.ChangeID, d.RunID))
+		card, _ := renderRunCard(theme, opts.resolveCard(dispatchCard(d)), docW, false, hoverMask&(1<<5) != 0, opts)
+		add(card, "dispatch", defaultIfEmpty(d.ChangeID, d.RunID))
 	}
 
 	if it.Cancelled {
@@ -559,31 +551,17 @@ func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRen
 
 func (opts StreamRenderOptions) showReplyMeta() bool { return !opts.Compact || opts.Height >= 14 }
 
-// renderDispatchRow renders work the Mouth started as an object in the transcript until
-// its run card arrives, so a failed reply never orphans the work.
-func renderDispatchRow(theme Theme, d DispatchRef, docW int, hovered bool, modelName func(string) string, opts StreamRenderOptions) string {
-	var glyph, head, tail string
-	switch d.Status {
-	case "ready":
-		glyph, head = theme.BadgeOK.Render("◇"), "Ready"
-	case "gate", "conflict":
-		glyph, head, tail = theme.AmberPill.Render("◆"), "Needs you", "/changes"
-	case "landed":
-		glyph, head = theme.BadgeOK.Render("✓"), "Delivered"
-	case "abandoned":
-		glyph, head = theme.BadgeErr.Render("⊘"), "Abandoned"
-	default:
-		glyph, head = theme.BadgeInfo.Render("↗"), "Started"
+// dispatchCard is the card of work a reply started, drawn until its own card arrives, so
+// a failed reply never orphans the work.
+func dispatchCard(d DispatchRef) RunCardView {
+	return RunCardView{RunID: d.RunID, ChangeID: d.ChangeID, SpaceID: d.SpaceID, DisplayID: defaultIfEmpty(d.DisplayID, brain.ForgeDisplayID(d.Number)), Model: d.Model, Title: d.Title, State: "started"}
+}
+
+func (opts StreamRenderOptions) resolveCard(v RunCardView) RunCardView {
+	if opts.ResolveRunCard != nil {
+		return opts.ResolveRunCard(v)
 	}
-	title := defaultIfEmpty(d.Title, "work")
-	mid := strings.Join(appendNonEmpty(nil, dispatchDisplayID(d, opts.Project), title), "  ")
-	extra := strings.Join(appendNonEmpty(nil, pick(d.Model != "", modelName(d.Model), ""), d.Detail), "  ")
-	titleW := max(10, docW-3-2-len(head)-2-ansi.StringWidth(tail)-3-min(ansi.StringWidth(extra), max(0, docW/4))-2)
-	left := "   " + glyph + " " + pick(hovered, theme.HoverBold, theme.AsstLabel).Render(head) + "  " + pick(hovered, theme.HoverBold, theme.TextStyle).Render(clipText(mid, titleW))
-	if extra != "" && docW >= 80 {
-		left += "  " + theme.MetaText.Render(clipText(extra, max(6, docW/4)))
-	}
-	return rowWithRight(left, theme.MetaText.Render(tail)+" ", docW)
+	return v
 }
 
 func dispatchDisplayID(d DispatchRef, project string) string {
@@ -601,11 +579,8 @@ func dispatchSurvived(it ChatItem, opts StreamRenderOptions) string {
 	if !(strings.HasPrefix(it.Survived, sent+" as ") || strings.HasPrefix(it.Survived, oldSent+" as ")) || len(it.Dispatches) == 0 {
 		return it.Survived
 	}
-	d := it.Dispatches[0]
-	if opts.ResolveDispatch != nil {
-		d = opts.ResolveDispatch(d)
-	}
-	if id := dispatchDisplayID(d, opts.Project); id != "" {
+	v := opts.resolveCard(dispatchCard(it.Dispatches[0]))
+	if id := dispatchDisplayID(DispatchRef{DisplayID: v.DisplayID, SpaceID: v.SpaceID}, opts.Project); id != "" {
 		return sent + " as " + id + "."
 	}
 	return sent + "."

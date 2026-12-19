@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/janpuc/pantheon/internal/brain"
 )
 
 // copyLawBreaks are the punctuation marks that no user visible string may carry.
@@ -34,29 +33,6 @@ func TestStreamCopyLaw(t *testing.T) {
 	}
 	m.refreshViewportContent()
 	assertCopyLaw(t, "Stream", m.View())
-}
-
-// TestForgeCopyLaw checks the copy law of the Forge surface in every state.
-func TestForgeCopyLaw(t *testing.T) {
-	for _, status := range []brain.ForgeChangeStatus{
-		brain.ForgeStatusForging, brain.ForgeStatusFrozen, brain.ForgeStatusGate,
-		brain.ForgeStatusConflict, brain.ForgeStatusReady, brain.ForgeStatusLanded,
-		brain.ForgeStatusFailed, brain.ForgeStatusAbandoned, brain.ForgeStatusDeclined,
-	} {
-		ch := testForgeChanges()[0]
-		ch.Status = status
-		ch.Gate = nil
-		if status == brain.ForgeStatusGate || status == brain.ForgeStatusConflict {
-			ch.Gate = testGateChange().Gate
-		}
-		m := testModel(t, 120, 36)
-		m.activeTab = TabChanges
-		m.forgeChanges = []brain.ForgeChange{ch}
-		m.forgeLoadedOnce = true
-		m.forgeSel = ch.ID
-		m.refreshViewportContent()
-		assertCopyLaw(t, "Forge "+string(status), m.View())
-	}
 }
 
 // TestOverlayCopyLaw checks the copy law of every overlay.

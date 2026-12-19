@@ -12,7 +12,7 @@ func TestConfigTOMLSaveLoadAndEnvPrecedence(t *testing.T) {
 	path := filepath.Join(dir, "config.toml")
 
 	kb := DefaultKeyMap()
-	for action, key := range map[string]string{"palette": "ctrl+t", "usage": "ctrl+g", "help": "f2", "forge_land": "M"} {
+	for action, key := range map[string]string{"palette": "ctrl+t", "usage": "ctrl+g", "help": "ctrl+h", "block_deliver": "M"} {
 		if err := kb.Set(action, key); err != nil {
 			t.Fatalf("Set %s: %v", action, err)
 		}
@@ -34,18 +34,18 @@ func TestConfigTOMLSaveLoadAndEnvPrecedence(t *testing.T) {
 	if loaded.ServerURL != "https://pantheon.example.com" || loaded.Token != "tok-123" {
 		t.Fatalf("unexpected loaded config: %+v", loaded)
 	}
-	if loaded.KeyBindings.Key("palette") != "ctrl+t" || loaded.KeyBindings.Key("usage") != "ctrl+g" || loaded.KeyBindings.Key("help") != "f2" || loaded.KeyBindings.Key("forge_land") != "M" {
+	if loaded.KeyBindings.Key("palette") != "ctrl+t" || loaded.KeyBindings.Key("usage") != "ctrl+g" || loaded.KeyBindings.Key("help") != "ctrl+h" || loaded.KeyBindings.Key("block_deliver") != "M" {
 		t.Fatalf("unexpected keybindings: %+v", loaded.KeyBindings)
 	}
-	if !loaded.KeyBindings.IsCustomized("palette") || !loaded.KeyBindings.IsCustomized("forge_land") || loaded.KeyBindings.IsCustomized("forge_abandon") {
-		t.Fatalf("expected palette and forge_land customized, forge_abandon default")
+	if !loaded.KeyBindings.IsCustomized("palette") || !loaded.KeyBindings.IsCustomized("block_deliver") || loaded.KeyBindings.IsCustomized("block_undo") {
+		t.Fatalf("expected palette and block_deliver customized, block_undo default")
 	}
 
-	if err := loaded.SetField("keybindings.forge_cancel", "K"); err != nil {
-		t.Fatalf("SetField keybindings.forge_cancel: %v", err)
+	if err := loaded.SetField("keybindings.block_undo", "K"); err != nil {
+		t.Fatalf("SetField keybindings.block_undo: %v", err)
 	}
-	if loaded.KeyBindings.Key("forge_cancel") != "K" {
-		t.Fatalf("expected forge_cancel=K, got %q", loaded.KeyBindings.Key("forge_cancel"))
+	if loaded.KeyBindings.Key("block_undo") != "K" {
+		t.Fatalf("expected block_undo=K, got %q", loaded.KeyBindings.Key("block_undo"))
 	}
 	if !loaded.AutocompleteEnabled() {
 		t.Fatalf("expected autocomplete to default to true")

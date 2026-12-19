@@ -6,9 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/x/ansi"
-	"github.com/janpuc/pantheon/internal/engine"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +13,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/janpuc/pantheon/internal/engine"
 )
 
 func TestStreamChatSSEClient(t *testing.T) {
@@ -211,8 +212,8 @@ func TestStreamSlashAutocompleteKeepsComposerVisible(t *testing.T) {
 	if !strings.Contains(v, "/model") && !strings.Contains(v, "/in") {
 		t.Fatalf("expected slash command autocomplete suggestions in View(), got:\n%s", v)
 	}
-	if !strings.Contains(v, "global") || !strings.Contains(v, "gemini-4-neon") {
-		t.Fatalf("expected the scope and the model to remain visible, got:\n%s", v)
+	if !strings.Contains(v, "gemini-4-neon") {
+		t.Fatalf("expected the model to remain visible, got:\n%s", v)
 	}
 }
 

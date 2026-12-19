@@ -12,13 +12,12 @@ const (
 	SurfaceStream     = "stream"
 	SurfaceTranscript = "transcript"
 	SurfacePeek       = "peek"
-	SurfaceForge      = "forge"
 	SurfaceOverlay    = "overlay"
 )
 
 // KeyMap holds the user's [keybindings] overrides in config.toml, keyed by action id.
 // Actions without an entry use the default from the key table. A binding may list
-// several keys separated by commas, for example "f1,ctrl+/".
+// several keys separated by commas, for example "ctrl+/".
 type KeyMap map[string]string
 
 // KeyBindings is a backward-compatible alias for KeyMap.
@@ -58,19 +57,19 @@ var keyDescriptors = []keyFieldDesc{
 	{SurfaceGlobal, "Overlays", "palette", "picker", "Picker", "Open the Picker", "ctrl+p", false, false},
 	{SurfaceGlobal, "Overlays", "models", "", "models", "Pick the chat model", "ctrl+l", false, false},
 	{SurfaceGlobal, "Overlays", "usage", "quotas", "Quotas", "Show quotas", "alt+u,ctrl+g", false, false},
-	{SurfaceGlobal, "Overlays", "help", "shortcuts", "keys", "Show these keyboard shortcuts", "f1,ctrl+/", false, false},
+	{SurfaceGlobal, "Overlays", "help", "shortcuts", "keys", "Show these keyboard shortcuts", "ctrl+/", false, false},
 	{SurfaceGlobal, "Overlays", "side_peek", "fork_mode", "peek", "Ask a side question", "alt+/", false, false},
 	{SurfaceGlobal, "Session", "toggle_tools", "", "fold", "Fold or unfold the blocks", "ctrl+o", false, false},
-	{SurfaceGlobal, "Session", "close", "", "close", "Close the layer, then stop", "esc", true, false},
+	{SurfaceGlobal, "Session", "close", "", "close", "Go back one level", "esc", true, false},
 	{SurfaceGlobal, "Session", "interrupt", "", "interrupt", "Stop the turn, then the app", "ctrl+c", true, false},
 	{SurfaceGlobal, "Session", "quit", "", "quit", "Quit with an empty composer", "ctrl+d", false, false},
 
 	{SurfaceStream, "Composer", "send", "", "send", "Send the message or queue it", "enter", true, false},
 	{SurfaceStream, "Composer", "send_now", "", "send now", "Interrupt and send now", "alt+enter,ctrl+enter", false, false},
 	{SurfaceStream, "Composer", "newline", "", "new line", "Insert a new line", "shift+enter,ctrl+j", false, false},
-	{SurfaceStream, "Composer", "queue_edit", "", "edit queued", "Pull the queued message back", "alt+up,f4", false, false},
+	{SurfaceStream, "Composer", "queue_edit", "", "edit queued", "Pull the queued message back", "alt+up,ctrl+n", false, false},
 	{SurfaceStream, "Composer", "history", "", "history", "Previous and next prompt", "up,down", true, false},
-	{SurfaceStream, "Composer", "complete", "", "complete", "Accept the next word", "tab", true, false},
+	{SurfaceStream, "Composer", "complete", "", "complete", "Accept the suggestion", "right", true, false},
 	{SurfaceStream, "Composer", "peek_char", "", "peek", "Side question on an empty draft", "?", true, false},
 	{SurfaceStream, "Composer", "shell_char", "", "shell", "Local shell on an empty draft", "!", true, false},
 	{SurfaceStream, "Composer", "line_edit", "", "edit", "Readline editing", "ctrl+a,ctrl+e,ctrl+k,ctrl+u,ctrl+w,ctrl+y", true, false},
@@ -78,56 +77,22 @@ var keyDescriptors = []keyFieldDesc{
 	{SurfaceStream, "Transcript", "scroll_page", "", "scroll", "Scroll the transcript", "pgup,pgdown", true, false},
 	{SurfaceStream, "Transcript", "scroll_top", "", "top", "Jump to the start", "ctrl+home", false, false},
 	{SurfaceStream, "Transcript", "scroll_bottom", "", "latest", "Jump to the latest output", "ctrl+end", false, false},
-	{SurfaceStream, "Transcript", "focus_blocks", "", "blocks", "Focus the transcript blocks", "tab,alt+k", false, false},
-	{SurfaceStream, "Transcript", "copy_reply", "copy", "copy", "Copy the latest reply", "alt+y,f5", false, false},
-	{SurfaceStream, "Transcript", "undo", "", "undo turn", "Undo the last turn", "alt+z,f6", false, false},
-	{SurfaceStream, "Transcript", "retry", "", "retry", "Undo and resend the last turn", "alt+r,f7", false, false},
+	{SurfaceStream, "Transcript", "focus_blocks", "", "blocks", "Move to the items", "tab,alt+k", false, false},
+	{SurfaceStream, "Transcript", "copy_reply", "copy", "copy", "Copy the latest reply", "alt+y,ctrl+t", false, false},
+	{SurfaceStream, "Transcript", "undo", "", "undo turn", "Undo the last turn", "alt+z,ctrl+x", false, false},
+	{SurfaceStream, "Transcript", "retry", "", "retry", "Undo and resend the last turn", "alt+r,ctrl+r", false, false},
 
 	{SurfaceTranscript, "Blocks", "block_move", "", "move", "Move between blocks", "j,k,up,down", true, false},
 	{SurfaceTranscript, "Blocks", "block_copy", "", "copy", "Copy the focused block", "y", false, false},
-	{SurfaceTranscript, "Blocks", "block_fold", "", "fold", "Fold the focused block", "enter", false, false},
-	{SurfaceTranscript, "Blocks", "block_open", "", "history", "Open the change in the history", "o", false, false},
+	{SurfaceTranscript, "Blocks", "block_fold", "", "open", "Open the focused item", "enter", false, false},
+	{SurfaceTranscript, "Blocks", "block_open", "", "watch", "Watch the agent of this work", "o", false, false},
 	{SurfaceTranscript, "Blocks", "block_undo", "", "undo", "Undo the delivered change", "u", false, false},
 	{SurfaceTranscript, "Blocks", "block_deliver", "", "Deliver", "Deliver the ready change", "D", false, true},
 	{SurfaceTranscript, "Blocks", "block_back", "", "back", "Return to the composer", "esc,tab,i", true, false},
 
-	{SurfacePeek, "Side question", "peek_promote", "", "promote", "Promote into Stream", "alt+p,f2", false, false},
-	{SurfacePeek, "Side question", "peek_save", "", "save", "Save to the Brain", "alt+s,f3", false, false},
+	{SurfacePeek, "Side question", "peek_promote", "", "promote", "Promote into Stream", "alt+p,ctrl+f", false, false},
+	{SurfacePeek, "Side question", "peek_save", "", "save", "Save to the Brain", "alt+s,ctrl+s", false, false},
 	{SurfacePeek, "Side question", "peek_discard", "", "discard", "Discard the side question", "esc", true, false},
-
-	{SurfaceForge, "Navigate", "forge_move", "", "move", "Move in the focused pane", "j,k,up,down", true, false},
-	{SurfaceForge, "Navigate", "forge_top", "", "top", "Jump to the top", "g,home", false, false},
-	{SurfaceForge, "Navigate", "forge_bottom", "", "bottom", "Jump to the bottom", "G,end", false, false},
-	{SurfaceForge, "Navigate", "forge_open", "", "open", "Focus the inspector", "enter,l,right", false, false},
-	{SurfaceForge, "Navigate", "forge_back", "", "back", "Back to the change graph", "esc,h,left", true, false},
-	{SurfaceForge, "Navigate", "forge_page", "", "scroll", "Scroll the inspector", "pgup,pgdown", true, false},
-	{SurfaceForge, "Navigate", "forge_toggle_graph", "", "graph", "Show or collapse the graph", "tab", false, false},
-	{SurfaceForge, "Navigate", "forge_filter", "", "filter", "Filter the change graph", "/", false, false},
-	{SurfaceForge, "Navigate", "forge_show_abandoned", "", "show", "Show or fold the old changes", ".", false, false},
-	{SurfaceForge, "View", "forge_tab_diff", "", "Diff", "Show the Diff tab", "1", false, false},
-	{SurfaceForge, "View", "forge_tab_steps", "", "Steps", "Show the Steps tab", "2", false, false},
-	{SurfaceForge, "View", "forge_tab_xray", "", "X-Ray", "Show the X-Ray tab", "3", false, false},
-	{SurfaceForge, "View", "forge_next_section", "", "next", "Next file, step or group", "]", false, false},
-	{SurfaceForge, "View", "forge_prev_section", "", "prev", "Previous file or group", "[", false, false},
-	{SurfaceForge, "View", "forge_diff_mode", "", "side by side", "Switch the diff mode", "v", false, false},
-	{SurfaceForge, "View", "forge_wrap", "", "wrap", "Wrap or clip long diff lines", "w", false, false},
-	{SurfaceForge, "View", "forge_expand", "", "thinking", "Unfold the worker thinking", "t", false, false},
-	{SurfaceForge, "Change", "forge_compose", "", "ask", "Ask about the change", "i", false, false},
-	{SurfaceForge, "Change", "forge_steer", "", "steer", "Steer the change", "s", false, false},
-	{SurfaceForge, "Change", "forge_steer_now", "", "steer now", "Steer the change right now", "S", false, false},
-	{SurfaceForge, "Change", "forge_approve", "", "Approve", "Approve the decision", "y", false, false},
-	{SurfaceForge, "Change", "forge_decline", "", "Decline", "Decline the decision", "n", false, false},
-	{SurfaceForge, "Change", "forge_retry", "", "Retry", "Retry the change", "r", false, false},
-	{SurfaceForge, "Change", "forge_retry_other", "", "Retry on", "Retry on another model", "R", false, false},
-	{SurfaceForge, "Change", "forge_land", "", "Land", "Land the ready change", "L", false, true},
-	{SurfaceForge, "Change", "forge_undo", "", "undo", "Undo your last action", "u", false, false},
-	{SurfaceForge, "Change", "forge_freeze", "", "freeze", "Freeze the change", "z", false, false},
-	{SurfaceForge, "Change", "forge_fork", "", "fork", "Fork a sibling change", "f", false, false},
-	{SurfaceForge, "Change", "forge_export", "", "export", "Export the change", "e", false, false},
-	{SurfaceForge, "Change", "forge_clone", "", "clone", "Copy the clone command", "c", false, false},
-	{SurfaceForge, "Change", "forge_abandon", "", "Abandon", "Abandon the change", "A", false, true},
-	{SurfaceForge, "Change", "forge_cancel", "", "Cancel", "Cancel the running change", "X", false, true},
-	{SurfaceForge, "Change", "forge_help", "", "keys", "Show the keys for this screen", "?", false, false},
 
 	{SurfaceOverlay, "Overlays", "overlay_close", "", "close", "Close the overlay", "esc", true, false},
 	{SurfaceOverlay, "Overlays", "overlay_move", "", "move", "Move or scroll", "up,down,pgup,pgdown", true, false},
@@ -357,7 +322,7 @@ func (k *KeyMap) Set(action, key string) error {
 // only repeat a default of an older release are dropped without an error.
 func (k *KeyMap) LoadBinding(action, key string) error {
 	a := strings.ToLower(strings.TrimSpace(action))
-	if removedKeyActions[a] {
+	if removedKeyActions[a] || strings.HasPrefix(a, "forge_") {
 		return nil
 	}
 	d, ok := findKeyDesc(a)

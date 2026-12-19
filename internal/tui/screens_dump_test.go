@@ -88,8 +88,6 @@ func TestDumpScreens(t *testing.T) {
 		work.refreshViewportContent()
 		work.resizeLayout()
 		dump("work"+suffix, work)
-		work.activeTab = TabChanges
-		dump("changes"+suffix, work)
 	}
 }
 

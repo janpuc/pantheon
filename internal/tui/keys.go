@@ -11,9 +11,6 @@ import (
 	"github.com/janpuc/pantheon/internal/config"
 )
 
-// escInterruptGuard is how long Esc is ignored for interrupting a turn after it closed a layer.
-const escInterruptGuard = 400 * time.Millisecond
-
 func (m *Model) armExit(hint string) tea.Cmd {
 	m.exitArmed, m.exitHint = true, hint
 	m.exitSeq++
@@ -38,7 +35,7 @@ func (m Model) handleInterruptKey() (tea.Model, tea.Cmd) {
 	if m.streaming && m.streamCancel != nil {
 		return m, m.interruptTurn()
 	}
-	if strings.TrimSpace(m.composer.Value()) != "" && (m.activeTab == TabStream || m.forgeComposerFocused()) {
+	if strings.TrimSpace(m.composer.Value()) != "" {
 		m.resetComposerDraft()
 		return m, m.armExit("Draft cleared, Ctrl+C again quits")
 	}
@@ -105,38 +102,28 @@ func (m Model) drainQueue() (tea.Model, tea.Cmd) {
 // closeInnermostLayer closes exactly one layer, innermost first, and reports whether it did.
 func (m *Model) closeInnermostLayer() bool {
 	switch {
-	case m.activeTab == TabStream && m.reveal != nil:
+	case m.reveal != nil:
 		m.dismissReveal()
-	case m.activeTab == TabChanges && m.forgeInlinePromptActive():
-		m.clearForgeInlineModes()
-	case m.activeTab == TabChanges && m.forgeComposerFocused():
-		m.blurForgeComposer()
-	case m.activeTab == TabChanges && m.forgeFilterText != "":
-		m.forgeFilterText = ""
-	case m.activeTab == TabChanges && m.forgeZoomed:
-		m.forgeZoomed = false
-	case m.activeTab == TabStream && m.slashMenuOpen():
+	case m.slashMenuOpen():
 		m.slashDismissed = m.composer.Value()
-	case m.activeTab == TabStream && m.hasActiveAtPicker():
+	case m.hasActiveAtPicker():
 		_, _, q, _ := m.activeAtMatches()
 		m.atDismissedToken, m.atIdx = "@"+q, 0
-	case m.activeTab == TabStream && m.ghostSuffix != "":
+	case m.ghostSuffix != "":
 		m.clearGhost()
-	case m.activeTab == TabStream && m.composerMode != modeNormal:
+	case m.composerMode != modeNormal:
 		m.setComposerMode(modeNormal)
-	case m.activeTab == TabStream && m.focusedAgentID != "":
+	case m.focusedAgentID != "":
 		m.clearAgentFocus()
 		m.refreshViewportContent()
-	case m.activeTab == TabStream && m.transcriptFocus:
+	case m.transcriptFocus:
 		m.setTranscriptFocus(false)
 	case m.uploadingFiles > 0:
 		cancelAndClear(&m.uploadCancel)
 		m.pendingSubmit = false
 		m.abortUpload("", "Upload cancelled", nil)
-	case m.activeTab == TabStream && m.composer.Value() == "" && len(m.pendingAttachments) > 0:
+	case m.composer.Value() == "" && len(m.pendingAttachments) > 0:
 		m.removePendingAttachment(len(m.pendingAttachments) - 1)
-	case m.activeTab == TabChanges:
-		m.closeChangeHistory()
 	default:
 		return false
 	}
@@ -149,12 +136,6 @@ func (m Model) handleEscape() (tea.Model, tea.Cmd) {
 		m.escClosedAt = m.now()
 		m.resizeLayout()
 		return m, nil
-	}
-	if m.activeTab == TabStream && m.streaming && m.streamCancel != nil {
-		if !m.escClosedAt.IsZero() && m.now().Sub(m.escClosedAt) < escInterruptGuard {
-			return m, nil
-		}
-		return m, m.interruptTurn()
 	}
 	return m, nil
 }
@@ -178,9 +159,6 @@ func (m Model) togglePeek() (tea.Model, tea.Cmd) {
 	}
 	m.peek.Open, m.peek.Input = true, ""
 	m.peek.ChangeID = ""
-	if sel := m.selectedForgeChange(); m.activeTab == TabChanges && sel != nil {
-		m.peek.ChangeID = sel.ID
-	}
 	return m, nil
 }
 
@@ -253,7 +231,7 @@ func (m Model) handleKeyMsgCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	case "quit":
-		textFocused := m.peek.Open || m.palette.Open || (m.activeTab == TabStream && m.composer.Value() != "") || (m.forgeComposerFocused() && m.composer.Value() != "")
+		textFocused := m.peek.Open || m.palette.Open || m.composer.Value() != ""
 		if !textFocused && !m.streaming && !m.shortcutsOpen && !m.usageOpen {
 			return m, tea.Quit
 		}
@@ -272,9 +250,6 @@ func (m Model) handleKeyMsgCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	if key == "esc" {
 		return m.handleEscape()
-	}
-	if m.activeTab == TabChanges {
-		return m.handleForgeKey(msg)
 	}
 	return m.handleStreamKey(msg)
 }
@@ -398,7 +373,8 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	case "focus_blocks":
-		if key != "tab" || (m.composer.Value() == "" && m.ghostSuffix == "" && m.composerMode == modeNormal && !m.hasActiveAtPicker()) {
+		// Tab leaves the composer for the items, a draft stays as typed. An open menu keeps Tab.
+		if key != "tab" || (m.composerMode == modeNormal && !m.hasActiveAtPicker() && len(m.slashMatches()) == 0) {
 			if len(m.focusableItems()) > 0 {
 				m.setTranscriptFocus(true)
 				return m, nil
@@ -457,16 +433,6 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.clearGhost()
 				if val != "" {
 					return m, m.scheduleGhostDebounce(nextVal, ghostDebounceChain)
-				}
-				return m, nil
-			}
-			if accepted, rest := nextWordFromSuffix(pick(val == "", strings.TrimLeft(m.ghostSuffix, " "), m.ghostSuffix)); accepted != "" {
-				m.haptics.TriggerTabAccept()
-				nextVal := val + accepted
-				m.setComposerValue(nextVal)
-				m.ghostSuffix = rest
-				if val != "" {
-					return m, m.advanceGhostTail(nextVal)
 				}
 				return m, nil
 			}

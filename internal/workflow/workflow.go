@@ -1910,7 +1910,7 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffS
 				return "", err
 			}
 		}
-		m.retainVerifiedClaim(ctx, in.ProjectID, verdict)
+		m.retainVerifiedClaim(ctx, in, verdict)
 	}
 	m.RefreshProjectResume(ctx, in.ProjectID, firstNonEmpty(reason, summarizeSensors(verdict.Sensors)), verdict.ArtifactID, next)
 	m.emit("RUN_FINISHED", map[string]any{"run_id": in.RunID, "project_id": in.ProjectID, "role": in.Role, "model": in.Model, "route_reason": in.RouteReason, "success": verdict.Success, "artifact_id": verdict.ArtifactID, "card_id": cardID})
@@ -2002,7 +2002,8 @@ func (m *Manager) finalizeForgeChange(ctx context.Context, in RunInput, diffPatc
 	return ch, nil
 }
 
-func (m *Manager) retainVerifiedClaim(ctx context.Context, projectID string, verdict *brain.RunVerdict) {
+func (m *Manager) retainVerifiedClaim(ctx context.Context, in RunInput, verdict *brain.RunVerdict) {
+	projectID := in.ProjectID
 	projLabel := projectID
 	if p, err := m.Brain.Store.GetProject(ctx, projectID); err == nil && p != nil {
 		projLabel = firstNonEmpty(p.Name, projLabel)
@@ -2039,7 +2040,7 @@ func (m *Manager) retainVerifiedClaim(ctx context.Context, projectID string, ver
 			}
 		}
 	}
-	_ = m.Brain.Retain(ctx, &brain.Claim{Scope: scope, Layer: brain.LayerExperience, Statement: stmt, Confidence: 0.95})
+	_ = m.Brain.Retain(ctx, &brain.Claim{Scope: scope, Layer: brain.LayerExperience, Statement: stmt, Confidence: 0.95, Author: "run " + in.RunID, Model: in.Model})
 }
 
 func (m *Manager) saveGenerationUsage(ctx context.Context, in RunInput, input, cached, output int) {

@@ -415,7 +415,7 @@ func (m *Model) clearGhost() {
 }
 
 func (m Model) matchesGhostContext(seq int, scope string, mode ComposerMode, prefix string) bool {
-	return m.autocompleteEnabled && seq == m.ghostSeq && m.activeTab == TabStream && !m.streaming &&
+	return m.autocompleteEnabled && seq == m.ghostSeq && !m.streaming &&
 		scope == m.project && mode == m.composerMode && m.composer.Value() == prefix && composerCursorAtEnd(m.composer)
 }
 

@@ -1,11 +1,9 @@
 package tui
 
 import (
-	"context"
 	"fmt"
-	"net/http"
-	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,10 +21,12 @@ type RunCardView struct {
 	StartedAt                                  time.Time
 	Forks                                      []RunCardFork
 
-	// Resolved from the live state before every render.
-	Title, Now          string
-	CanUndo, CanDeliver bool
-	Detail              []string
+	// Resolved from the live change before every render.
+	Title, Now, Facts, PreviewURL string
+	Failed                        []brain.CheckFact
+	Steps, Tokens                 int
+	EndedAt                       time.Time
+	CanUndo, CanDeliver           bool
 }
 
 // RunCardFork is an agent that joined a run: a subscription session, a failover, a
@@ -166,29 +166,38 @@ func orderRunCards(events []StreamEventPayload) []StreamEventPayload {
 	return out
 }
 
-var runCardDiffRe = regexp.MustCompile(`\+(\d+)\s*/\s*-(\d+)`)
-
-// runCardDiff turns the stored diff stat into "+117 -18".
-func runCardDiff(stat string) string {
-	if m := runCardDiffRe.FindStringSubmatch(stat); m != nil {
-		return "+" + m[1] + " -" + m[2]
+// runCardItemIdx finds the item of a run card by run ID.
+func (m Model) runCardItemIdx(runID string) int {
+	for i, it := range m.items {
+		if it.RunCard != nil && it.RunCard.RunID == runID {
+			return i
+		}
 	}
-	return ""
+	return -1
 }
 
-// runCardEndLine is the one sentence a finished card ends with.
-func runCardEndLine(v RunCardView) string {
-	id := defaultIfEmpty(v.DisplayID, "the change")
-	diff := runCardDiff(v.DiffStat)
-	switch v.State {
-	case "delivered":
-		return strings.Join(appendNonEmpty(nil, "Delivered "+id, diff, "verified"), ", ")
-	case "ready":
-		return strings.Join(appendNonEmpty(nil, "Ready "+id, diff, "verified"), ", ")
-	case "failed":
-		return "Could not finish: " + strings.TrimRight(defaultIfEmpty(v.Reason, "the build stopped"), ".") + "."
+// hasRunCard reports whether a run already has a card in the conversation.
+func (m Model) hasRunCard(runID string) bool { return runID != "" && m.runCardItemIdx(runID) >= 0 }
+
+// hasLiveRunCard reports whether a card in the conversation still works, so its timer ticks.
+func (m Model) hasLiveRunCard() bool {
+	for _, it := range m.items {
+		if it.RunCard != nil && !runCardEnded(it.RunCard.State) {
+			return true
+		}
 	}
-	return defaultIfEmpty(v.Text, "Finished.")
+	return false
+}
+
+var runCardDiffRe = regexp.MustCompile(`(\d+) files? changed, \+(\d+)\s*/\s*-(\d+)`)
+
+// runCardDiff turns a stored diff stat into "3 files +117 −18".
+func runCardDiff(stat string) string {
+	if m := runCardDiffRe.FindStringSubmatch(stat); m != nil {
+		files, _ := strconv.Atoi(m[1])
+		return strings.Join(appendNonEmpty(nil, pluralize(files, "file", "files"), "+"+m[2], pick(m[3] != "0", "−"+m[3], "")), " ")
+	}
+	return ""
 }
 
 // runPhaseWords says in plain words what a run does in a phase.
@@ -206,292 +215,297 @@ func runPhaseWords(phase string) string {
 	return "Working on it"
 }
 
-// runCardNow is what a live card shows while its run works.
+// runCardNow is the current step of a live card: the latest step summary when the agent
+// reported one, else the phase in plain words, and a plain note when updates stopped.
 func (m Model) runCardNow(v RunCardView, ch *brain.ForgeChange) string {
-	if ch != nil {
-		switch ch.Status {
-		case brain.ForgeStatusGate:
-			return "Waiting for a decision in /changes"
-		case brain.ForgeStatusConflict:
-			return "Hit a conflict, open /changes to resolve it"
-		case brain.ForgeStatusFrozen:
-			return "Paused"
-		case brain.ForgeStatusForging:
-		default:
-			return "Finishing up"
+	if ch != nil && ch.Status == brain.ForgeStatusFrozen {
+		return "Paused"
+	}
+	var step brain.RunStep
+	if m.status != nil {
+		step = m.status.ActiveRunSteps[v.RunID]
+	}
+	now := ""
+	if ag := m.agentByRef(v.RunID); ag != nil {
+		now = ag.LatestStepSummary
+	}
+	if now == "" && step.WaitReason != "" {
+		now = waitWords(step.WaitReason)
+	}
+	if now == "" {
+		phase := step.Phase
+		if phase == "" && ch != nil {
+			phase = m.forgeMeta[ch.ID].CurrentStep
+		}
+		now = runPhaseWords(phase)
+	}
+	if !step.StartedAt.IsZero() && step.Status == "running" && step.WaitReason == "" {
+		if quiet := m.now().Sub(step.StartedAt); quiet > 45*time.Second {
+			return now + " · no update for " + formatDurationMs(quiet.Milliseconds())
 		}
 	}
-	phase := ""
-	if ch != nil {
-		phase = m.forgeMeta[ch.ID].CurrentStep
-	}
-	if phase == "" && m.status != nil {
-		phase = m.status.ActiveRunSteps[v.RunID].Phase
-	}
-	return runPhaseWords(phase)
+	return now
 }
 
-// resolveRunCard fills a card from the live change state before it is drawn.
-func (m Model) resolveRunCard(v RunCardView, expanded bool, width int) RunCardView {
+// waitWords says why a run waits, so each waiting state reads differently.
+func waitWords(reason string) string {
+	switch r := strings.ToLower(reason); {
+	case strings.Contains(r, "sandbox") || strings.Contains(r, "slot") || strings.Contains(r, "capacity"):
+		return "Waiting for a sandbox"
+	case strings.Contains(r, "retry") || strings.Contains(r, "rate"):
+		return "Retrying"
+	case strings.Contains(r, "disconnect") || strings.Contains(r, "lease"):
+		return "Disconnected, reconnecting"
+	}
+	return "Waiting: " + reason
+}
+
+// checkWord names a check the way a card reads it.
+func checkWord(name string) string {
+	switch n := strings.ToLower(name); {
+	case strings.Contains(n, "test"):
+		return "tests"
+	case strings.Contains(n, "build") || strings.Contains(n, "compile"):
+		return "build"
+	case strings.Contains(n, "lint") || strings.Contains(n, "vet"):
+		return "lint"
+	case strings.Contains(n, "page") || strings.Contains(n, "preview") || strings.Contains(n, "browser") || strings.Contains(n, "visual"):
+		return "page"
+	}
+	return strings.ReplaceAll(name, "_", " ")
+}
+
+// resolveRunCard fills a card from the live change before it is drawn. The live change wins
+// over the stored milestone, so a card never shows an older state than the work has.
+func (m Model) resolveRunCard(v RunCardView) RunCardView {
 	ch := m.forgeChangeByID(v.ChangeID)
 	if ch == nil {
 		ch = m.forgeChangeForRun(v.RunID)
 	}
+	var row ForgeRow
 	if ch != nil {
-		v.ChangeID = ch.ID
+		row = m.forgeMeta[ch.ID]
+		v.ChangeID, v.SpaceID = ch.ID, defaultIfEmpty(ch.SpaceID, v.SpaceID)
 		v.DisplayID = defaultIfEmpty(v.DisplayID, brain.ForgeDisplayID(ch.Number))
 		v.Title = forgeDisplayTitle(*ch)
-		v.Model = defaultIfEmpty(v.Model, m.forgeChangeModel(*ch))
+		v.Model = defaultIfEmpty(m.forgeChangeModel(*ch), v.Model)
+		v.PreviewURL = resolvePreviewURL(m.baseURL(), ch.PreviewURL)
+		v.Tokens = row.Tokens
+		switch ch.Status {
+		case brain.ForgeStatusLanded:
+			v.State = "delivered"
+		case brain.ForgeStatusReady:
+			v.State = "ready"
+		case brain.ForgeStatusGate, brain.ForgeStatusConflict:
+			v.State = "waiting"
+			v.Now = "Waiting on you"
+			if ch.Gate != nil && ch.Gate.Question != "" {
+				v.Now = ch.Gate.Question
+			} else if ch.Status == brain.ForgeStatusConflict {
+				v.Now = "It conflicts with main. Say how to resolve it"
+			}
+		case brain.ForgeStatusAbandoned, brain.ForgeStatusDeclined:
+			v.State = pick(v.State == "failed", "failed", "undone")
+		case brain.ForgeStatusFailed:
+			v.State = "failed"
+			v.Reason = defaultIfEmpty(v.Reason, ch.StatusReason)
+		}
+		if ch.StatusChangedAt != nil {
+			v.EndedAt = *ch.StatusChangedAt
+		} else {
+			v.EndedAt = ch.UpdatedAt
+		}
+		if v.DiffStat == "" && (ch.Additions > 0 || ch.Deletions > 0) {
+			v.DiffStat = fmt.Sprintf("%d files changed, +%d/-%d", row.FileCount, ch.Additions, ch.Deletions)
+		}
 	}
 	v.Title = defaultIfEmpty(v.Title, "Work in "+defaultIfEmpty(v.SpaceID, "this Space"))
-	for i := range v.Forks {
-		if v.Forks[i].Name != "" {
-			continue
-		}
-		for _, ag := range m.agents {
-			if ag.ID == v.Forks[i].ID {
-				v.Forks[i].Name = agentDisplayName(ag)
-				break
+	if v.State == "started" && v.StartedAt.IsZero() {
+		for _, r := range m.runs {
+			if r.ID == v.RunID {
+				v.StartedAt = r.StartedAt
 			}
 		}
-		if v.Forks[i].Name == "" && m.focusedAgent != nil && m.focusedAgent.ID == v.Forks[i].ID {
-			v.Forks[i].Name = agentDisplayName(*m.focusedAgent)
+	}
+	for _, r := range m.runs {
+		if r.ID == v.RunID {
+			v.Steps = r.Steps
+			v.Tokens = max(v.Tokens, r.InputTokens+r.OutputTokens)
 		}
 	}
+	for i := range v.Forks {
+		if v.Forks[i].Name == "" {
+			if ag := m.agentByRef(v.Forks[i].ID); ag != nil {
+				v.Forks[i].Name = agentDisplayName(*ag)
+			}
+		}
+	}
+	var facts []string
+	if d := runCardDiff(v.DiffStat); d != "" {
+		facts = append(facts, d)
+	}
+	for _, c := range row.Checks {
+		switch c.Status {
+		case "passed":
+			facts = append(facts, checkWord(c.Name)+" ✓")
+		case "failed":
+			v.Failed = append(v.Failed, c)
+		}
+	}
+	if len(v.Failed) > 0 && !runCardEnded(v.State) {
+		facts = append(facts, fmt.Sprintf("%d of %d checks failed", len(v.Failed), len(row.Checks)))
+	}
+	if row.ElapsedMs != nil && runCardEnded(v.State) {
+		facts = append(facts, formatDurationMs(*row.ElapsedMs))
+	}
+	v.Facts = strings.Join(facts, " · ")
 	switch v.State {
 	case "delivered":
-		v.CanUndo = v.ChangeID != "" && (ch == nil || ch.Status == brain.ForgeStatusLanded)
+		v.CanUndo = v.ChangeID != ""
 	case "ready":
-		v.CanDeliver = v.ChangeID != "" && (ch == nil || ch.Status == brain.ForgeStatusReady)
-	case "started":
+		v.CanDeliver = v.ChangeID != ""
+	case "started", "":
+		v.State = "started"
 		v.Now = m.runCardNow(v, ch)
-	}
-	if expanded {
-		v.Detail = m.runCardDetail(v, ch, width)
 	}
 	return v
 }
 
-// runCardDetailLimit caps each section of an expanded card. The full view is /changes.
-const runCardDetailLimit = 60
-
-// runCardDetail is the expanded body: checks, the diff and the steps of the run, reusing
-// the views of the change history.
-func (m Model) runCardDetail(v RunCardView, ch *brain.ForgeChange, width int) []string {
-	innerW := max(24, width-6)
-	if ch == nil {
-		return []string{m.theme.MetaText.Render("Details appear once the change is recorded.")}
+// runCardEndLine is the outcome line of a finished card when it has no facts to show.
+func runCardEndLine(v RunCardView) string {
+	switch v.State {
+	case "failed":
+		return "Could not finish: " + strings.TrimRight(defaultIfEmpty(v.Reason, "the build stopped"), ".")
+	case "undone":
+		return "Undone"
+	case "ready":
+		return "Ready to land, say \"land it\""
 	}
-	full := m.forgeFull(*ch)
-	section := func(title string, body []string) []string {
-		out := []string{m.theme.AsstLabel.Render(title)}
-		if len(body) > runCardDetailLimit {
-			more := len(body) - runCardDetailLimit
-			body = append(body[:runCardDetailLimit:runCardDetailLimit], m.theme.MetaText.Render(pluralize(more, "more line", "more lines")+" in /changes"))
+	return defaultIfEmpty(v.Text, "Finished")
+}
+
+// cardState is the glyph, its style and the state word of a card.
+func cardState(theme Theme, v RunCardView, opts StreamRenderOptions) (glyph string, word string) {
+	clock := func(t time.Time) string {
+		if t.IsZero() {
+			return ""
 		}
-		return append(out, body...)
+		return " " + t.Local().Format("15:04")
 	}
-	var checks []string
-	if s := m.forgeSensorSummary(*ch); s != "" {
-		checks = append(checks, s)
-	}
-	for _, ev := range m.runCardCI[ch.ID] {
-		checks = append(checks, m.theme.TextStyle.Render(clipText(deliveryEventWords(ev), innerW)))
-	}
-	if len(checks) == 0 {
-		checks = []string{m.theme.MetaText.Render(pick(m.forgeRunStepsID == v.RunID, "No checks reported", "Loading the checks"))}
-	}
-	diff, _, _ := m.renderForgeDiffLines(full, innerW)
-	out := section("Checks", checks)
-	out = append(out, section("Diff", diff)...)
-	return append(out, section("Steps", m.renderForgeSteps(*ch, innerW))...)
-}
-
-// deliveryEventWords says what a delivery event of a change means.
-func deliveryEventWords(ev brain.DeliveryEvent) string {
-	words := map[string]string{
-		"landed": "Landed on main", "mirror_failed": "Could not push to the remote", "delivery_failed": "Could not deliver",
-		"ci_watching": "Watching CI", "ci_passed": "CI passed", "ci_failed": "CI failed", "ci_unknown": "CI did not finish in time",
-		"ci_repair_started": "Started a repair", "ci_repair_passed": "The repair passed CI", "ci_repair_failed": "The repair failed CI",
-		"ci_repair_unknown": "The repair CI did not finish in time", "ci_reverted": "Reverted because CI still failed",
-		"ci_revert_failed": "Could not revert",
-	}[ev.Kind]
-	words = defaultIfEmpty(words, strings.ReplaceAll(ev.Kind, "_", " "))
-	if d := strings.Join(strings.Fields(ev.Detail), " "); d != "" {
-		words += ": " + d
-	}
-	return words
-}
-
-// renderRunCard draws a card. The first row is the title, the second what happens now or
-// how it ended, then one indented row per agent that joined. The expanded body follows.
-func renderRunCard(theme Theme, v RunCardView, docW int, expanded, focused, hovered bool, opts StreamRenderOptions) (string, []LineRange) {
-	contentW := max(20, docW-6)
-	ended := runCardEnded(v.State)
-	var glyph string
 	switch v.State {
 	case "delivered":
-		glyph = theme.BadgeOK.Render("✓")
+		return theme.TextStyle.Render("✓"), "landed" + clock(v.EndedAt)
 	case "ready":
-		glyph = theme.BadgeOK.Render("◇")
+		return theme.AmberPill.Render("◆"), "ready to land"
+	case "waiting":
+		return theme.AmberPill.Render("◆"), "waiting on you"
 	case "failed":
-		glyph = theme.BadgeErr.Render("✕")
-	case "reverted", "undone":
-		glyph = theme.MetaText.Render("↶")
-	default:
-		glyph = theme.CyanPill.Render(defaultIfEmpty(opts.Pulse, "»"))
+		return theme.BadgeErr.Render("×"), "failed" + clock(v.EndedAt)
+	case "undone", "reverted":
+		return theme.MetaText.Render("↶"), "undone"
 	}
+	word = "working"
+	if !v.StartedAt.IsZero() && !opts.Now.IsZero() {
+		word += " " + formatLiveTimer(opts.Now.Sub(v.StartedAt))
+	}
+	return theme.CyanPill.Render(defaultIfEmpty(opts.Pulse, "○")), word
+}
+
+// renderRunCard draws a work card: the title with the change and its state, what happens
+// now or what came out, then the evidence. Failed checks stay visible. Keys show only on
+// the focused card, so each hint appears once.
+func renderRunCard(theme Theme, v RunCardView, docW int, focused, hovered bool, opts StreamRenderOptions) (string, []LineRange) {
+	narrow := docW < 70
+	inner := max(20, docW-2)
+	glyph, word := cardState(theme, v, opts)
 	label := v.DisplayID
-	if v.SpaceID != "" && v.SpaceID != opts.Project {
+	if !narrow && v.SpaceID != "" {
 		label = strings.TrimSpace(v.SpaceID + " " + v.DisplayID)
 	}
-	fold := pick(expanded, "▾", "▸")
-	right := theme.MetaText.Render(strings.TrimSpace(label + " " + fold))
-	titleW := max(10, contentW-ansi.StringWidth(label)-3)
-	lines := []string{rowWithRight(" "+glyph+" "+pick(hovered, theme.HoverBold, theme.AsstLabel).Render(clipText(v.Title, titleW)), right+" ", docW)}
-	zones := []LineRange{{0, 1, 0, -1, "run_card", v.RunID}}
-
-	status := v.Now
-	statusStyle := theme.TextStyle
-	if ended {
-		status = runCardEndLine(v)
-		statusStyle = pick(v.State == "failed", theme.BadgeErr, pick(v.State == "delivered" || v.State == "ready", theme.BadgeOK, theme.MetaText))
-	} else if !v.StartedAt.IsZero() && !opts.Now.IsZero() {
-		status += "   " + formatLiveTimer(opts.Now.Sub(v.StartedAt))
+	right := theme.MetaText.Render(strings.Join(appendNonEmpty(nil, label, word), pick(narrow, " ", " · ")))
+	titleW := max(8, inner-ansi.StringWidth(right)-4)
+	title := pick(hovered, theme.HoverBold, theme.AsstLabel).Render(clipText(v.Title, titleW))
+	lines := []string{rowWithRight(" "+glyph+" "+title, right+" ", docW)}
+	row := func(left, right string) {
+		lines = append(lines, rowWithRight("   "+left, pick(right != "", right+" ", ""), docW))
 	}
-	var action, actionKind string
+	textW := func(right string) int { return max(8, inner-3-ansi.StringWidth(right)-2) }
+
+	ended := runCardEnded(v.State)
 	switch {
-	case v.CanUndo:
-		action, actionKind = displayKey(opts.Keys.First("block_undo"))+" undo", "run_card_undo"
-	case v.CanDeliver:
-		action, actionKind = displayKey(opts.Keys.First("block_deliver"))+" deliver", "run_card_deliver"
-	}
-	statusLine := "   " + statusStyle.Render(clipText(status, max(8, contentW-ansi.StringWidth(action)-2)))
-	if action != "" {
-		statusLine = rowWithRight(statusLine, theme.KeyCap.Render(action)+" ", docW)
-		zones = append(zones, LineRange{1, 2, 0, -1, actionKind, v.RunID})
-	} else {
-		zones = append(zones, LineRange{1, 2, 0, -1, "run_card", v.RunID})
-	}
-	lines = append(lines, statusLine)
-
-	for _, f := range v.Forks {
-		state := f.State
-		if state == "" && ended {
-			state = pick(v.State == "delivered" || v.State == "ready", "done", "stopped")
-		}
-		var mark string
-		switch state {
-		case "":
-			mark = theme.CyanPill.Render(defaultIfEmpty(opts.Pulse, "»") + " working")
-		case "delivered", "ready", "done":
-			mark = theme.BadgeOK.Render("✓ done")
-		case "failed":
-			mark = theme.BadgeErr.Render("✕ failed")
-		default:
-			mark = theme.MetaText.Render("stopped")
-		}
+	case v.State == "started":
 		model := ""
-		if f.Model != "" && opts.ModelName != nil {
-			model = opts.ModelName(f.Model)
+		if !narrow && v.Model != "" && opts.ModelName != nil {
+			model = theme.MetaText.Render(opts.ModelName(v.Model))
 		}
-		what := strings.TrimRight(defaultIfEmpty(f.Text, "Another agent joined."), ".")
-		name := ""
-		if f.Name != "" {
-			name = theme.AsstLabel.Render(clipText(f.Name, 20))
+		now := v.Now
+		if v.Steps > 0 && !narrow {
+			now += fmt.Sprintf(" · step %d", v.Steps)
 		}
-		left := "     " + theme.MetaText.Render("↳") + " " + strings.Join(appendNonEmpty(nil, name, pick(model != "", theme.AsstLabel.Render(model), ""), theme.TextStyle.Render(clipText(what, max(8, contentW-ansi.StringWidth(model)-ansi.StringWidth(name)-18)))), "  ")
-		lines = append(lines, rowWithRight(left, mark+" ", docW))
+		row(theme.TextStyle.Render(clipText(now, textW(model))), model)
+		if v.Facts != "" {
+			row(theme.MetaText.Render(clipText(v.Facts, textW(""))), "")
+		}
+	case v.State == "waiting":
+		row(theme.AmberPill.Render(clipText(v.Now, textW(""))), "")
+	case v.State == "failed":
+		row(theme.BadgeErr.Render(clipText(runCardEndLine(v), textW(""))), "")
+	case v.Facts != "":
+		row(theme.MetaText.Render(clipText(v.Facts, textW(""))), "")
+	default:
+		row(theme.MetaText.Render(clipText(runCardEndLine(v), textW(""))), "")
 	}
-	if expanded {
-		for _, dl := range v.Detail {
-			lines = append(lines, "     "+dl)
+	for _, c := range v.Failed {
+		why := strings.Join(appendNonEmpty(nil, checkWord(c.Name), c.Reason), ": ")
+		row(theme.BadgeErr.Render("× ")+theme.TextStyle.Render(clipText(why, textW("")-2)), "")
+	}
+	if v.PreviewURL != "" && (ended || v.State == "ready") {
+		for _, l := range wrapPlainLines("→ "+v.PreviewURL, inner-3) {
+			row(theme.CyanPill.Render(l), "")
 		}
 	}
+	var tail []string
+	if n := len(v.Forks); n > 0 {
+		tail = append(tail, pluralize(n, "helper", "helpers"))
+	}
+	if focused {
+		keys := []string{"Enter watch"}
+		switch {
+		case v.CanUndo:
+			keys = append(keys, displayKey(opts.Keys.First("block_undo"))+" undo")
+		case v.CanDeliver:
+			keys = append(keys, displayKey(opts.Keys.First("block_deliver"))+" land")
+		}
+		tail = append(tail, theme.KeyCap.Render(strings.Join(keys, "   ")))
+	}
+	if len(tail) > 0 {
+		last := len(lines) - 1
+		if lw := ansi.StringWidth(lines[last]); last == 0 || lw+ansi.StringWidth(strings.Join(tail, "   "))+4 > docW || strings.TrimSpace(ansi.Strip(lines[last])) == "" {
+			lines = append(lines, "")
+			last++
+		}
+		lines[last] = rowWithRight(strings.TrimRight(lines[last], " "), theme.MetaText.Render(strings.Join(tail, "   "))+" ", docW)
+	}
+	zones := []LineRange{{0, len(lines), 0, -1, "run_card", v.RunID}}
 	return markFocus(theme, strings.Join(lines, "\n"), focused), zones
 }
 
-// runCardItemIdx finds the item of a run card by run ID.
-func (m Model) runCardItemIdx(runID string) int {
-	for i, it := range m.items {
-		if it.RunCard != nil && it.RunCard.RunID == runID {
-			return i
-		}
-	}
-	return -1
-}
-
-// hasRunCard reports whether a run already has a card in the conversation.
-func (m Model) hasRunCard(runID string) bool { return runID != "" && m.runCardItemIdx(runID) >= 0 }
-
-// toggleRunCard folds or unfolds a card and loads what its body shows.
-func (m *Model) toggleRunCard(runID string) tea.Cmd {
-	if m.expandedRunCards == nil {
-		m.expandedRunCards = map[string]bool{}
-	}
-	m.expandedRunCards[runID] = !m.expandedRunCards[runID]
-	m.refreshViewportContent()
-	if !m.expandedRunCards[runID] {
-		return nil
-	}
-	idx := m.runCardItemIdx(runID)
-	if idx < 0 {
-		return nil
-	}
-	v := m.resolveRunCard(*m.items[idx].RunCard, false, 0)
-	return batchNonNil(m.cmdFetchForgeDetail(v.ChangeID), m.cmdFetchForgeRunSteps(runID), m.cmdFetchDeliveryEvents(v.ChangeID))
-}
-
-// runCardAction runs Undo or Deliver on the card of a run.
+// runCardAction runs undo or land on the card of a run.
 func (m Model) runCardAction(runID, action string) (tea.Model, tea.Cmd) {
 	idx := m.runCardItemIdx(runID)
 	if idx < 0 {
 		return m, nil
 	}
-	v := m.resolveRunCard(*m.items[idx].RunCard, false, 0)
+	v := m.resolveRunCard(*m.items[idx].RunCard)
 	switch {
 	case action == "undo" && v.CanUndo:
 		m.forgeActionPending = "Undoing " + v.DisplayID
 		return m, batchNonNil(m.cmdUndoForgeChange(v.ChangeID), m.ensureAnimTick())
 	case action == "deliver" && v.CanDeliver:
-		m.forgeActionPending = "Delivering " + v.DisplayID
+		m.forgeActionPending = "Landing " + v.DisplayID
 		return m, batchNonNil(m.cmdLandForgeChange(v.ChangeID), m.ensureAnimTick())
 	case action == "undo":
-		return m, m.setNotice("This change can no longer be undone here, open /changes", noticeTTL)
+		return m, m.setNotice("This work has not landed, so there is nothing to undo", noticeTTL)
 	}
-	return m, m.setNotice("This change is not waiting for delivery", noticeTTL)
-}
-
-type deliveryEventsMsg struct {
-	changeID string
-	events   []brain.DeliveryEvent
-	err      error
-}
-
-func (m Model) cmdFetchDeliveryEvents(changeID string) tea.Cmd {
-	if m.client == nil || changeID == "" {
-		return nil
-	}
-	client := m.client
-	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
-		evs, err := apiKey[[]brain.DeliveryEvent](client, ctx, http.MethodGet, "/api/v1/forge/changes/"+url.PathEscape(changeID)+"/delivery-events", nil, "events")
-		return deliveryEventsMsg{changeID: changeID, events: evs, err: err}
-	})
-}
-
-// hasLiveRunCard reports whether a card in the conversation still works, so its timer ticks.
-func (m Model) hasLiveRunCard() bool {
-	for _, it := range m.items {
-		if it.RunCard != nil && !runCardEnded(it.RunCard.State) {
-			return true
-		}
-	}
-	return false
-}
-
-// refreshRunCards redraws the conversation when a card shows the data that just arrived.
-func (m *Model) refreshRunCards() {
-	if m.activeTab == TabStream && len(m.expandedRunCards) > 0 {
-		m.refreshViewportContent()
-	}
+	return m, m.setNotice("This work is not waiting to land", noticeTTL)
 }

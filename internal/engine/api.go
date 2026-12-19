@@ -438,7 +438,7 @@ func (a *APIAdapter) dispatchTool(ctx context.Context, req TurnRequest, tc ToolC
 		if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
 			return fmt.Sprintf("invalid execute_code arguments: %v", err), true
 		}
-		out, err := a.CodeMode.ExecuteCode(ctx, codemode.ExecRequest{Code: args.Code, TimeoutMs: args.TimeoutMs, ProjectID: req.ProjectID, RunID: req.RunID})
+		out, err := a.CodeMode.ExecuteCode(ctx, codemode.ExecRequest{Code: args.Code, TimeoutMs: args.TimeoutMs, ProjectID: req.ProjectID, RunID: req.RunID, Model: req.Model})
 		if err != nil {
 			return err.Error(), true
 		}

@@ -197,7 +197,7 @@ func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base st
 			if in.MCPRoutePolicy != nil {
 				ctx = codemode.WithMCPRoutePolicy(ctx, in.MCPRoutePolicy)
 			}
-			res, err := m.CodeMode.ExecuteCode(ctx, codemode.ExecRequest{Code: script, ProjectID: in.ProjectID, RunID: in.RunID})
+			res, err := m.CodeMode.ExecuteCode(ctx, codemode.ExecRequest{Code: script, ProjectID: in.ProjectID, RunID: in.RunID, Model: in.Model})
 			if err != nil {
 				return "", err
 			}

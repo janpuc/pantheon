@@ -95,6 +95,9 @@ func (s *Store) searchClaimsRRF(ctx context.Context, scope, query string, queryV
 	if err != nil {
 		return nil, err
 	}
+	if board, berr := s.ListBoard(ctx, scope, 50); berr == nil {
+		claims = append(claims, board...)
+	}
 	if len(claims) == 0 {
 		return []Claim{}, nil
 	}

@@ -858,6 +858,14 @@ type ChatOptions struct {
 	Fork, Peek                bool
 	Attachments               []string
 	LocalCtx                  *LocalContext
+	Trail                     *ChatTrail
+}
+
+// ChatTrail is a pane's last exchange in the place it just left.
+type ChatTrail struct {
+	From      string `json:"from"`
+	User      string `json:"user"`
+	Assistant string `json:"assistant"`
 }
 
 // StreamChatWithContext opens an SSE stream to POST /api/v1/stream/chat with optional local_context metadata.
@@ -885,6 +893,9 @@ func (c *Client) StreamChatOpts(ctx context.Context, opts ChatOptions) <-chan SS
 		}
 		if localCtx != nil {
 			payload["local_context"] = localCtx
+		}
+		if opts.Trail != nil {
+			payload["trail"] = opts.Trail
 		}
 		body, _ := json.Marshal(payload)
 		backoffs := pick(c.StreamRetryBackoffs != nil, c.StreamRetryBackoffs, defaultClientStreamBackoffs)

@@ -213,7 +213,14 @@ func (e *Engine) Reflect(ctx context.Context, projectID string) (*CompiledContex
 	if claims, _ := e.Store.ListClaims(ctx, scope, true); len(claims) > 0 {
 		b.WriteString("## Active Claims\n")
 		for _, c := range claims[:min(len(claims), 40)] {
-			fmt.Fprintf(&b, "- (%s, %.2f) %s\n", c.Layer, c.Confidence, c.Statement)
+			fmt.Fprintf(&b, "- (%s, %.2f) %s\n", c.Layer, c.Confidence, c.Line(scope))
+		}
+		b.WriteByte('\n')
+	}
+	if board, _ := e.Store.ListBoard(ctx, scope, boardLimit); len(board) > 0 {
+		b.WriteString("## Notes left for this Space by other Spaces\n")
+		for _, c := range board {
+			fmt.Fprintf(&b, "- %s\n", c.Line(scope))
 		}
 		b.WriteByte('\n')
 	}

@@ -437,10 +437,17 @@ type Claim struct {
 	Confidence   float64         `json:"confidence"`
 	VerifyCmd    string          `json:"verify_cmd,omitempty"`
 	ExpiresAt    *time.Time      `json:"expires_at,omitempty"`
-	Embedding    []float32       `json:"-"`
-	Score        float64         `json:"score,omitempty"`
-	CreatedAt    time.Time       `json:"created_at"`
-	UpdatedAt    time.Time       `json:"updated_at"`
+	// Author says who left the note: "chat" or an agent name. About lists other Spaces the
+	// note is addressed to, so their next run reads it. Nothing is delivered, nothing wakes.
+	Author string `json:"author,omitempty"`
+	// Model is the exact model that wrote the note, kept so later audits can judge whether
+	// notes help and which models write good ones.
+	Model     string    `json:"model,omitempty"`
+	About     []string  `json:"about,omitempty"`
+	Embedding []float32 `json:"-"`
+	Score     float64   `json:"score,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type CompiledContext struct {

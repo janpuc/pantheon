@@ -2,13 +2,14 @@ package tui
 
 import (
 	"context"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/janpuc/pantheon/internal/brain"
-	"github.com/janpuc/pantheon/internal/localai"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/localai"
 )
 
 func TestNextStepChipEmptyComposerAndTabAccept(t *testing.T) {
@@ -30,14 +31,11 @@ func TestNextStepChipEmptyComposerAndTabAccept(t *testing.T) {
 		t.Fatalf("empty composer dock should render next-step chip, got:\n%s", dock)
 	}
 
-	// Tab always accepts 1 word even on empty-composer next-step chips; Right Arrow / Shift+Tab accepts all.
+	// Tab leaves the composer and takes nothing. Right Arrow accepts the whole suggestion.
 	nextModel, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
 	m = nextModel.(Model)
-	if m.composer.Value() != "Run" {
-		t.Fatalf("Tab should accept 1 word from empty-composer chip, got %q", m.composer.Value())
-	}
-	if m.ghostSuffix != " the unit tests" {
-		t.Fatalf("remaining ghostSuffix after 1-word Tab = %q, want %q", m.ghostSuffix, " the unit tests")
+	if m.composer.Value() != "" || m.ghostSuffix != "Run the unit tests" {
+		t.Fatalf("Tab must not accept the suggestion, got %q and %q", m.composer.Value(), m.ghostSuffix)
 	}
 
 	nextModel, _ = m.Update(tea.KeyMsg{Type: tea.KeyRight})
@@ -111,7 +109,6 @@ func TestFailedLocalCmdTriageRenderedOnHeader(t *testing.T) {
 
 func TestSemanticTabTitleUpdateAndReset(t *testing.T) {
 	m := NewModel(nil, "")
-	m.activeTab = TabStream
 	if got := m.terminalTitleContext(); got != "Φ Pantheon" {
 		t.Fatalf("initial title = %q, want Φ Pantheon", got)
 	}

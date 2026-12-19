@@ -2,12 +2,13 @@ package tui
 
 import (
 	"bytes"
+	"strings"
+	"testing"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/config"
-	"strings"
-	"testing"
 )
 
 func TestSupportsSyncOutputAndWriter(t *testing.T) {
@@ -254,7 +255,7 @@ func TestOSC99FormatParseFallbackAndModelFocus(t *testing.T) {
 	notifyBuf.Reset()
 	updated, _ = m.Update(forgeChangesMsg{rows: []ForgeRow{
 		{ForgeChange: brain.ForgeChange{ID: "c1", SpaceID: "demo", Title: "Initial change", Status: brain.ForgeStatusReady}},
-		{ForgeChange: brain.ForgeChange{ID: "c2", SpaceID: "payments", Number: 12, Title: "Ship payments v2", Status: brain.ForgeStatusReady}},
+		{ForgeChange: brain.ForgeChange{ID: "c2", RunID: "r2", SpaceID: "payments", Number: 12, Title: "Ship payments v2", Status: brain.ForgeStatusReady}},
 		{ForgeChange: brain.ForgeChange{ID: "c3", SpaceID: "billing", Number: 12, Title: "Approve Stripe migration", Status: brain.ForgeStatusGate}},
 	}})
 	m = updated.(Model)
@@ -266,19 +267,13 @@ func TestOSC99FormatParseFallbackAndModelFocus(t *testing.T) {
 		t.Fatalf("expected explicit gate OSC 99 notification, got %q", out99)
 	}
 
-	// Incoming OSC 99 activation for Forge focuses the corresponding change and switches to TabChanges.
+	// Incoming OSC 99 activation for a change opens the view of its agent.
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("]99;i=pantheon-forge-c2;")})
 	m = updated.(Model)
-	if m.activeTab != TabChanges || m.forgeSel != "c2" {
-		t.Fatalf("expected OSC 99 activation to focus Forge change c2, got tab=%v sel=%q", m.activeTab, m.forgeSel)
+	if m.focusedAgentID == "" {
+		t.Fatalf("expected OSC 99 activation to open the agent of change c2")
 	}
-
-	// Incoming OSC 99 activation for a run opens the Forge on that run.
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("]99;i=pantheon-run-r42;Inspect")})
-	m = updated.(Model)
-	if m.activeTab != TabChanges {
-		t.Fatalf("expected OSC 99 run activation to open the Forge, got tab=%v", m.activeTab)
-	}
+	m.clearAgentFocus()
 
 	// Focus restores focused=true; OSC 9 fallback fires when osc99=false, osc9=true in Sanctuary.
 	updated, _ = m.Update(tea.FocusMsg{})

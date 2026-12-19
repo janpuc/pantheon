@@ -101,14 +101,13 @@ func TestNoRenderedLineIsWiderThanTheTerminal(t *testing.T) {
 
 		for _, status := range states {
 			fm := m
-			fm.activeTab = TabChanges
-			fm.forgeChanges = testForgeChanges()
 			fm.applyForgeRows(testForgeRows())
 			for i := range fm.forgeChanges {
 				if fm.forgeChanges[i].Status == status {
-					fm.forgeSel = fm.forgeChanges[i].ID
+					fm.items = append(fm.items, ChatItem{Role: "run_card", RunCard: &RunCardView{RunID: fm.forgeChanges[i].RunID, ChangeID: fm.forgeChanges[i].ID, State: "started"}})
 				}
 			}
+			fm.refreshViewportContent()
 			assertFrameFits(t, fm, w, h)
 		}
 	}
@@ -154,7 +153,7 @@ func TestHeaderCountersAppearOnlyWhenNotZero(t *testing.T) {
 	m := testModel(t, 120, 36)
 	m.project = "demo"
 	header := ansi.Strip(viewLines(m)[0])
-	for _, word := range []string{"running", "needs you", "ready"} {
+	for _, word := range []string{"working", "waiting"} {
 		if strings.Contains(header, word) {
 			t.Fatalf("expected no %q counter on an idle header, got %q", word, header)
 		}
@@ -166,27 +165,22 @@ func TestHeaderCountersAppearOnlyWhenNotZero(t *testing.T) {
 		{ID: "ch-ready", Status: brain.ForgeStatusReady},
 	}
 	header = ansi.Strip(viewLines(m)[0])
-	for _, word := range []string{"running", "needs you", "ready"} {
+	for _, word := range []string{"working", "waiting"} {
 		if !strings.Contains(header, word) {
 			t.Fatalf("expected the %q counter on the header, got %q", word, header)
 		}
 	}
 }
 
-func TestHeaderKeepsTheMountedSpaceOnTheRight(t *testing.T) {
+func TestHeaderNamesTheMountedSpaceOrTheStream(t *testing.T) {
 	m := testModel(t, 120, 36)
+	if header := ansi.Strip(viewLines(m)[0]); !strings.Contains(header, "Stream") {
+		t.Fatalf("expected the global header to say Stream, got %q", header)
+	}
 	m.project = "demo"
 	header := ansi.Strip(viewLines(m)[0])
-	stream := strings.Index(header, "Stream")
-	space := strings.Index(header, "demo")
-	if stream < 0 || space < 0 {
-		t.Fatalf("expected both the Stream title and the mounted Space on the header, got %q", header)
-	}
-	if strings.Contains(header, "Forge") {
-		t.Fatalf("expected no Forge destination on the header, got %q", header)
-	}
-	if space < stream {
-		t.Fatalf("expected the mounted Space on the right of the header, got %q", header)
+	if !strings.Contains(header, "demo") || strings.Contains(header, "Stream") || strings.Contains(header, "Forge") {
+		t.Fatalf("expected the header to name only the mounted Space, got %q", header)
 	}
 }
 

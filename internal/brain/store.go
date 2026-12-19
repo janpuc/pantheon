@@ -343,6 +343,9 @@ func (s *Store) migrate(ctx context.Context) error {
 		}
 	}
 	for _, alter := range []string{
+		`ALTER TABLE claims ADD COLUMN author TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE claims ADD COLUMN model TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE claims ADD COLUMN about_json TEXT NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE artifacts ADD COLUMN project_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE artifacts ADD COLUMN filename TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE projects ADD COLUMN resume_json TEXT NOT NULL DEFAULT ''`,
@@ -919,18 +922,19 @@ func cosineSimilarity(a, b []float32) float64 {
 	return dot / (math.Sqrt(normA) * math.Sqrt(normB))
 }
 
-const claimCols = `id, scope, layer, statement, provenance_json, status, superseded_by, confidence, verify_cmd, expires_at, embedding, created_at, updated_at`
+const claimCols = `id, scope, layer, statement, provenance_json, status, superseded_by, confidence, verify_cmd, expires_at, embedding, created_at, updated_at, author, about_json, model`
 
 func scanClaim(r rowScanner) (Claim, error) {
 	var c Claim
-	var layer, prov, status string
+	var layer, prov, status, about string
 	var emb []byte
-	if err := r.Scan(&c.ID, &c.Scope, &layer, &c.Statement, &prov, &status, &c.SupersededBy, &c.Confidence, &c.VerifyCmd, &c.ExpiresAt, &emb, &c.CreatedAt, &c.UpdatedAt); err != nil {
+	if err := r.Scan(&c.ID, &c.Scope, &layer, &c.Statement, &prov, &status, &c.SupersededBy, &c.Confidence, &c.VerifyCmd, &c.ExpiresAt, &emb, &c.CreatedAt, &c.UpdatedAt, &c.Author, &about, &c.Model); err != nil {
 		return c, err
 	}
 	c.Scope = canonicalClaimScope(c.Scope)
 	c.Layer, c.Status, c.Embedding = ClaimLayer(layer), ClaimStatus(status), decodeVector(emb)
 	unmarshalInto(prov, &c.Provenance)
+	unmarshalInto(about, &c.About)
 	return c, nil
 }
 
@@ -944,8 +948,9 @@ func (s *Store) CreateClaim(ctx context.Context, c *Claim) error {
 		c.Confidence = 0.8
 	}
 	c.Statement, c.CreatedAt, c.UpdatedAt = c.Statement[:min(len(c.Statement), 500)], now, now
-	return s.execErr(ctx, `INSERT INTO claims (`+claimCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.ID, c.Scope, string(c.Layer), c.Statement, marshalJSON(c.Provenance), string(c.Status), c.SupersededBy, c.Confidence, c.VerifyCmd, c.ExpiresAt, encodeVector(c.Embedding), c.CreatedAt, c.UpdatedAt)
+	c.About = cleanAbout(c.About, c.Scope)
+	return s.execErr(ctx, `INSERT INTO claims (`+claimCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.ID, c.Scope, string(c.Layer), c.Statement, marshalJSON(c.Provenance), string(c.Status), c.SupersededBy, c.Confidence, c.VerifyCmd, c.ExpiresAt, encodeVector(c.Embedding), c.CreatedAt, c.UpdatedAt, c.Author, marshalJSON(c.About), c.Model)
 }
 
 func (s *Store) ListClaims(ctx context.Context, scope string, activeOnly bool) ([]Claim, error) {

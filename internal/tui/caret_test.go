@@ -94,32 +94,6 @@ func TestTrackedCaretSitsAtTheStartOfAnEmptyDraft(t *testing.T) {
 	}
 }
 
-// TestTrackedCaretFollowsTheForgePrompt checks the inline prompt of the Forge.
-func TestTrackedCaretFollowsTheForgePrompt(t *testing.T) {
-	m := testModel(t, 120, 36)
-	m.activeTab = TabChanges
-	m.forgeChanges = testForgeChanges()
-	m.forgeLoadedOnce = true
-	m.forgeSel = m.forgeChanges[0].ID
-	m.forgePrompt = forgePrompt{kind: "ask", input: "why did it fail"}
-	m.refreshViewportContent()
-	row, col, visible := trackedCaret(m)
-	if !visible {
-		t.Fatal("expected the caret to be visible")
-	}
-	line := composerRow(m)
-	idx := cellIndex(line, ghostCaretGlyph)
-	if idx < 0 {
-		t.Fatalf("expected the caret glyph in the prompt row %q", line)
-	}
-	if col != idx {
-		t.Fatalf("expected the caret at column %d, got %d in %q", idx, col, line)
-	}
-	if row != m.height-1-m.layout().statusH {
-		t.Fatalf("expected the caret on the prompt row %d, got %d", m.height-1-m.layout().statusH, row)
-	}
-}
-
 // TestTrackedCaretIsHiddenWhileAnOverlayIsOpen checks that an overlay owns the keyboard.
 func TestTrackedCaretIsHiddenWhileAnOverlayIsOpen(t *testing.T) {
 	for _, overlay := range []string{"usage", "settings"} {

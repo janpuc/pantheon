@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
-	"github.com/janpuc/pantheon/internal/brain"
-	"github.com/janpuc/pantheon/internal/engine"
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/engine"
 )
 
 func TestFormatProgramStatusExactWireFormat(t *testing.T) {
@@ -215,15 +216,8 @@ func TestStatusReporterTransitionsAndExitReset(t *testing.T) {
 	}
 
 	// Verify dynamic tab titles with waiting inbox card (N=1) and zero waiting (N=0).
-	buf.Reset()
 	m.project = ""
-	m.activeTab = TabChanges
-	m.syncProgramStatus()
-	if !strings.Contains(buf.String(), "\x1b]0;Φ (1) Pantheon › Changes\x1b\\") {
-		t.Fatalf("expected OSC 0 title for Φ (1) Pantheon › Changes, got %q", buf.String())
-	}
 	buf.Reset()
-	m.activeTab = TabStream
 	m.syncProgramStatus()
 	if !strings.Contains(buf.String(), "\x1b]0;Φ (1) Pantheon\x1b\\") {
 		t.Fatalf("expected OSC 0 title for Φ (1) Pantheon, got %q", buf.String())
@@ -232,7 +226,6 @@ func TestStatusReporterTransitionsAndExitReset(t *testing.T) {
 	// Clear open Forge changes (e.g. landed) -> zero-count titles even if legacy inbox cards remain.
 	m.forgeChanges = []brain.ForgeChange{{ID: "chg-1", SpaceID: "todo-demo", Title: "Add SQLite store", Status: brain.ForgeStatusLanded}}
 	buf.Reset()
-	m.activeTab = TabStream
 	m.syncProgramStatus()
 	if !strings.Contains(buf.String(), "\x1b]0;Φ Pantheon\x1b\\") {
 		t.Fatalf("expected OSC 0 title for Φ Pantheon, got %q", buf.String())
@@ -243,15 +236,8 @@ func TestStatusReporterTransitionsAndExitReset(t *testing.T) {
 	if !strings.Contains(buf.String(), "\x1b]0;Φ Pantheon › payments-api\x1b\\") {
 		t.Fatalf("expected OSC 0 title for Φ Pantheon › payments-api, got %q", buf.String())
 	}
-	buf.Reset()
 	m.project = ""
-	m.activeTab = TabChanges
-	m.syncProgramStatus()
-	if !strings.Contains(buf.String(), "\x1b]0;Φ Pantheon › Changes\x1b\\") {
-		t.Fatalf("expected OSC 0 title for Φ Pantheon › Changes, got %q", buf.String())
-	}
 	buf.Reset()
-	m.activeTab = TabStream
 	m.syncProgramStatus()
 	if !strings.Contains(buf.String(), "\x1b]0;Φ Pantheon\x1b\\") {
 		t.Fatalf("expected OSC 0 title for Φ Pantheon › Projects, got %q", buf.String())

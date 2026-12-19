@@ -85,7 +85,7 @@ func TestShortcutLabelsFitTheTwoColumnLayout(t *testing.T) {
 			continue
 		}
 		switch r.spec.Surface {
-		case config.SurfaceGlobal, config.SurfaceStream, config.SurfaceForge:
+		case config.SurfaceGlobal, config.SurfaceStream:
 			if n := lipgloss.Width(r.spec.Label); n > labelW {
 				t.Errorf("the label %q of %s needs %d cells, the column has %d", r.spec.Label, r.spec.Action, n, labelW)
 			}

@@ -3,14 +3,15 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
-	"strings"
-	"testing"
-	"time"
 )
 
 func TestUnifiedMotionChevronPulseAndInlineUploadTokens(t *testing.T) {
@@ -105,8 +106,8 @@ func TestV125SevenPolishItems(t *testing.T) {
 	m.pinnedDir = "/tmp/my-repo"
 	headerGlobal, _ := m.headerLayout(110)
 	headerGlobal = ansi.Strip(headerGlobal)
-	if !strings.Contains(headerGlobal, "global") {
-		t.Fatalf("header must name the global scope when no Space is mounted, got:\n%s", headerGlobal)
+	if !strings.Contains(headerGlobal, "Stream") {
+		t.Fatalf("header must say Stream when no Space is mounted, got:\n%s", headerGlobal)
 	}
 	m.project = "pantheon-core"
 	headerMounted, _ := m.headerLayout(110)
@@ -178,16 +179,17 @@ func TestV125SevenPolishItems(t *testing.T) {
 	if strings.Contains(ansi.Strip(header), "⇧Tab") {
 		t.Fatalf("the header must omit the ⇧Tab hint, got %q", ansi.Strip(header))
 	}
-	if len(zones) < 2 {
+	if len(zones) < 1 {
 		t.Fatalf("expected the header to carry hitzones, got %d", len(zones))
 	}
 	m.width, m.height = 110, 30
 	m.ghostSuffix = ""
 	m.composer.Reset()
 	m.resizeLayout()
-	statusRow := ansi.Strip(m.renderStatusRow(110))
-	if !strings.Contains(statusRow, "^B") {
-		t.Fatalf("the status row must reflect the remapped key, got %q", statusRow)
+	m.items = nil
+	m.refreshViewportContent()
+	if view := ansi.Strip(m.View()); !strings.Contains(view, "^B switch") {
+		t.Fatalf("the empty Stream line must reflect the remapped key, got %q", view)
 	}
 
 	// 6. Inline atomic attachment 2-step double-Backspace delete + positional LLM expansion.
