@@ -559,8 +559,9 @@ func (m Model) streamHints() []keyHint {
 		return []keyHint{{id: "hint:interrupt", key: "^C", label: "stop command"}}
 	case m.ghostSuffix != "":
 		return []keyHint{{id: "hint:complete", key: "Tab", label: "word"}, {id: "hint:complete_all", key: "→", label: "all"}, {id: "hint:close", key: "Esc", label: "dismiss"}}
-	case m.emptyCanvasVisible():
-		// The line under the basilica already teaches the keys, so the row stays quiet.
+	case m.emptyCanvasVisible(), m.anyOverlayOpen():
+		// The line under the basilica already teaches the keys, and an overlay names its own
+		// keys in its header, so the row stays quiet.
 		return nil
 	default:
 		hints, help := []keyHint{m.hintFor("palette", "picker")}, m.hintFor("help", "")
@@ -580,7 +581,7 @@ func (m Model) statusIdentity(maxW int) string {
 	if m.status == nil {
 		return m.theme.MetaText.Render(pick(m.client != nil && m.client.BaseURL != "", "connecting", "offline"))
 	}
-	model := m.displayModelName(m.status.ForegroundModel)
+	model := defaultIfEmpty(m.displayModelName(m.status.ForegroundModel), "no model set")
 	tank, pool, window := m.activePool()
 	var poolPlain, resetPlain string
 	poolStyle := m.theme.MetaText
