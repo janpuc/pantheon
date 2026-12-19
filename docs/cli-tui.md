@@ -137,16 +137,20 @@ Running `pantheon` (or `pantheon in <space>`) opens the full-screen terminal wor
 The workspace uses three pieces of chrome, and every piece is generated from the same tables the handlers use.
 
 - **Header row**: the brand glyph and `Stream`, or `Changes  Esc close` while the change history is open, then the live counters on the right (`» N running`, `◆ N needs you`, `◇ N ready`) and the mounted Space with its branch. A click on the Space opens the Space picker. Zero counters are not drawn.
-- **Rail**: one full width rule above the composer. It carries the live activity on the left (`Streaming`, `Running command`, `Uploading files`, `? peek`, `! shell on this machine`), one animated beam and one timer while something runs, and the live annotation on the right (lines below, queued messages, or the low pool warning).
-- **Status row**: one line at the bottom. On the left it shows the chat model, the pool it draws on with what is left and when it resets, and the context share of the last turn. On the right it shows the keys that act right now, so the row changes with the focused surface and the running state.
+- **Rail**: one full width rule above the composer. It carries the live activity on the left (`Streaming`, `Running command`, `Uploading files`, `? side question`, `! shell on this machine`), one animated beam and one timer while something runs, and the live annotation on the right (lines below, queued messages, or the low pool warning).
+- **Status row**: one line at the bottom. On the left it shows the chat model, the pool it draws on with what is left and when it resets, and the context share of the last turn. On the right it shows the keys that act right now, so the row changes with the focused surface and the running state. It stays empty on the empty Stream, where the line under the basilica teaches the keys, and while an overlay is open, because the overlay names its own keys. Each key hint shows once per frame.
 
 ### One Pane
 
 There are no surfaces to switch. Switch Spaces with `/in <space>` or the Space picker on the header. `/changes`, the `Change history` action of the Picker (`Ctrl+P`) or `o` on a run card open the change history over the Stream. `Esc` closes it.
 
+### Tool calls
+
+A finished turn folds its tool calls into one meta row, for example `deepseek-v4.1-flash  6.2s  412 tok  3 tools, 1 failed ▸`. A failed call stays visible under a folded turn, one line with the tool, what it was given and how long it took, then one `↳` line with the reason. Up to three failed calls are drawn, and `+N more failed` counts the rest. `Ctrl+O` unfolds every call in the same one line plus one result line form. Code Mode calls keep a short preview of their code.
+
 ### Run Cards
 
-A run chat starts for you renders in place in the conversation as one card.
+A run that chat starts for you renders in place in the conversation as one card.
 
 - The first row is the title of the change, with its number on the right.
 - The second row says what happens now in plain words, such as `Writing the change` or `Checking the change`, with a timer. When the run ends it says `Delivered #13, +117 -18, verified` or `Could not finish:` and one sentence.
@@ -384,7 +388,7 @@ A change must be ready before it can land. Verified builds normally land automat
 
 `F1` or `Ctrl+/` opens the Shortcuts overlay. It has two tabs, **Keys** and **Settings**.
 
-- **Keys** starts with the keys that act on the current screen, then the full table by surface. Type to filter. `Ctrl+R` remaps the highlighted action, and `Backspace` restores the default.
+- **Keys** starts with the keys that act on the current screen, then the keys of that screen by surface. The change history keys show only while the change history is open. Type to filter, and a filter searches every key. `Ctrl+R` remaps the highlighted action, and `Backspace` restores the default.
 - **Settings** holds the toggles for ghost text suggestions, the next step chip, command risk checks, command triage, the terminal tab title, screenshot text recognition, the local intelligence provider, Force Touch haptics, inline images, the boot splash and the idle screen. Every change is written to `~/.config/pantheon/config.toml`.
 
 ### Side question
