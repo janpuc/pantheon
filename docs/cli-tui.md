@@ -138,7 +138,7 @@ The workspace uses three pieces of chrome, and every piece is generated from the
 
 - **Header row**: the brand glyph and `Stream`, or `Changes  Esc close` while the change history is open, then the live counters on the right (`» N running`, `◆ N needs you`, `◇ N ready`) and the mounted Space with its branch. A click on the Space opens the Space picker. Zero counters are not drawn.
 - **Rail**: one full width rule above the composer. It carries the live activity on the left (`Streaming`, `Running command`, `Uploading files`, `? peek`, `! shell on this machine`), one animated beam and one timer while something runs, and the live annotation on the right (lines below, queued messages, or the low pool warning).
-- **Status row**: one line at the bottom. On the left it shows the Mouth model, the pool it draws on with what is left and when it resets, and the context share of the last turn. On the right it shows the keys that act right now, so the row changes with the focused surface and the running state.
+- **Status row**: one line at the bottom. On the left it shows the chat model, the pool it draws on with what is left and when it resets, and the context share of the last turn. On the right it shows the keys that act right now, so the row changes with the focused surface and the running state.
 
 ### One Pane
 
@@ -146,7 +146,7 @@ There are no surfaces to switch. Switch Spaces with `/in <space>` or the Space p
 
 ### Run Cards
 
-A run the Mouth starts for you renders in place in the conversation as one card.
+A run chat starts for you renders in place in the conversation as one card.
 
 - The first row is the title of the change, with its number on the right.
 - The second row says what happens now in plain words, such as `Writing the change` or `Checking the change`, with a timer. When the run ends it says `Delivered #13, +117 -18, verified` or `Could not finish:` and one sentence.
@@ -279,7 +279,7 @@ These keys act only while the change history is open. `Esc` closes it once nothi
 - Nothing asks for a confirmation. Delivered work offers `u` on its card. In the change history, landing and abandoning offer `u` to undo for 8 seconds, and cancelling offers `r` to retry the change.
 - `Esc` closes the innermost layer first and only then interrupts the running turn.
 - `Enter` while a turn runs queues the message. `Alt+Enter` or `Ctrl+Enter` interrupts the turn and sends now.
-- On macOS the Option key sends Alt. The actions that list a second key work without holding Option: the Quotas cockpit (`Ctrl+G`), send now (`Ctrl+Enter`), the word jumps (`Ctrl+Left` and `Ctrl+Right`) and the transcript blocks (`Tab`).
+- On macOS the Option key sends Alt. The actions that list a second key work without holding Option: the quotas view (`Ctrl+G`), send now (`Ctrl+Enter`), the word jumps (`Ctrl+Left` and `Ctrl+Right`) and the transcript blocks (`Tab`).
 
 ---
 
@@ -291,9 +291,9 @@ The slash menu is grouped. It lists 19 commands in five groups: Space, Model, St
 | --- | --- | --- |
 | Space | `/in <space>` | Mount or create a Space. With no argument it opens the Picker on Spaces |
 | Space | `/out` | Back to the global Stream |
-| Space | `/local [path\|off]` | Let the Mouth and the `!` shell touch files on this machine |
-| Space | `/revert [path]` | Restore a local file from before the Mouth edited it |
-| Model | `/model <model>` | Change the model of the Mouth. With no argument it opens the Picker on models |
+| Space | `/local [path\|off]` | Let chat and the `!` shell use files on this machine |
+| Space | `/revert [path]` | Restore a local file from before chat edited it |
+| Model | `/model <model>` | Change the chat model. With no argument it opens the Picker on models |
 | Model | `/deep <prompt>` | One Frontier answer for this prompt |
 | Model | `/compare <a> <b> <prompt>` | Answer with two models side by side |
 | Stream | `/attach <path>` | Attach a local file to the next message |
@@ -370,11 +370,11 @@ A change must be ready before it can land. Verified builds normally land automat
 
 ### The Picker
 
-`Ctrl+P` opens the Picker. It lists Spaces recent first, then the models for the Mouth with their tier and pool, then actions. `Tab` cycles the scope between All, Spaces, Models and Actions. `Enter` selects.
+`Ctrl+P` opens the Picker. It lists Spaces recent first, then the chat models with their tier and pool, then actions. `Tab` cycles the scope between All, Spaces, Models and Actions. `Enter` selects.
 
 ### The Quotas Cockpit
 
-`Alt+U` or `Ctrl+G` opens the Quotas cockpit. It has three tabs: **Quotas**, **Routing** and **Scoreboard**.
+`Alt+U` or `Ctrl+G` opens the quotas view. It has three tabs: **Quotas**, **Routing** and **Scoreboard**.
 
 - **Quotas** lists every pool with its windows, the share left in each window, the reset time in your local time zone, the roles that draw from the pool and the burn rate. `r` refreshes.
 - **Routing** lists the effective policy of every role and marks a live override, with the configured value next to it.
@@ -399,7 +399,7 @@ Side-Peek is a quick question that never pollutes the Stream. Open it with `Alt+
 
 ## Sending While a Turn Runs
 
-- `Enter` while the Mouth is working queues the message. The queued text shows above the composer and is sent when the turn ends.
+- `Enter` while chat is working queues the message. The queued text shows above the composer and is sent when the turn ends.
 - `Alt+Up` pulls the queued message back into the composer.
 - `Alt+Enter` or `Ctrl+Enter` interrupts the running turn and sends the text now.
 - `Esc` closes the innermost layer first. When nothing is open it interrupts the turn.
@@ -413,7 +413,7 @@ Pantheon is remote first. Local access is opt in.
 - `/local` with no argument enables the current directory. `/local <path>` enables another directory. `/local off` revokes it for the session.
 - While local access is on, `!` as the first character of an empty composer runs a shell command on this machine. Without `/local` the composer refuses it and says so.
 - `local.exec` commands outside the allowlist pause on an inline confirmation bar.
-- `/revert [path]` restores a local file from before the Mouth edited it.
+- `/revert [path]` restores a local file from before chat edited it.
 
 ---
 
