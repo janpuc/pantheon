@@ -46,6 +46,10 @@ func (f *fakeLLM) Query(_ context.Context, role, prompt, text string) (string, e
 	return fmt.Sprintf("[%s] %s -> %s", role, prompt, text), nil
 }
 
+func (f *fakeLLM) Ask(_ context.Context, model, prompt, text string) (string, error) {
+	return fmt.Sprintf("<%s> %s -> %s", model, prompt, text), nil
+}
+
 func TestCodeModeSandboxMCPAndRLMAndOverflow(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()

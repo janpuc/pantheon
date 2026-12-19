@@ -169,7 +169,7 @@ func TestPiRPCAdapterMultimodalPayload(t *testing.T) {
 	capturePath := filepath.Join(tmp, "pi-stdin.json")
 	script := filepath.Join(tmp, "mock-pi-img.sh")
 	body := `#!/bin/sh
-read line
+read -r line
 printf '%s' "$line" > "` + capturePath + `"
 echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"red"}}'
 echo '{"type":"agent_end","messages":[{"role":"assistant","content":[{"type":"text","text":"red"}]}]}'

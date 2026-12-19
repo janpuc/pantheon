@@ -59,10 +59,10 @@ func TestClusterFirstLawInWorkspaceSystemPrompt(t *testing.T) {
 		t.Fatalf("expected empty LocalSystemPrompt when no local bridge is connected, got %q", capEng.lastReq.LocalSystemPrompt)
 	}
 	for _, want := range []string{
-		"Remote-First & Cluster-First Law",
-		"100% remote-first, device-agnostic Kubernetes-native workspace",
+		"message board",
 		"pantheon.createProject",
 		"pantheon.startRun",
+		"pantheon.post(note, about?)",
 	} {
 		if !strings.Contains(capEng.lastReq.SystemPrompt, want) {
 			t.Fatalf("base workspace system prompt missing %q:\n%s", want, capEng.lastReq.SystemPrompt)
@@ -79,9 +79,9 @@ func TestClusterFirstLawInWorkspaceSystemPrompt(t *testing.T) {
 		GitBranch: "main",
 	})
 	for _, want := range []string{
-		"Remote-First & Cluster-First Law",
-		"ephemeral session staging shelf",
-		"never the project's canonical home",
+		"turned local access on",
+		"local.readFile",
+		"never see this folder",
 		"pantheon.startRun",
 	} {
 		if !strings.Contains(pinnedPrompt, want) {

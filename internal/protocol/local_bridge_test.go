@@ -164,11 +164,11 @@ func TestLocalBridgeWSRoundtripIsolationAndLocalCmdEndpoint(t *testing.T) {
 	if !strings.Contains(eng.lastDiscoverDTS, "declare const local:") {
 		t.Fatalf("expected declare const local in discover_apis when bridge active, got:\n%s", eng.lastDiscoverDTS)
 	}
-	if !strings.Contains(eng.lastSysPrompt, "Remote-vs-Local Boundary") || !strings.Contains(eng.lastSysPrompt, "/Users/dev/demo") {
-		t.Fatalf("expected Remote-vs-Local system prompt block, got:\n%s", eng.lastSysPrompt)
+	if !strings.Contains(eng.lastSysPrompt, "turned local access on") || !strings.Contains(eng.lastSysPrompt, "/Users/dev/demo") {
+		t.Fatalf("expected the local access system prompt block, got:\n%s", eng.lastSysPrompt)
 	}
-	if !strings.Contains(eng.lastSysPrompt, "Never mention 'local bridge'") {
-		t.Fatalf("expected strict prohibition on mentioning local bridge plumbing, got:\n%s", eng.lastSysPrompt)
+	if !strings.Contains(eng.lastSysPrompt, "Do not mention bridges") {
+		t.Fatalf("expected the prohibition on mentioning bridge plumbing, got:\n%s", eng.lastSysPrompt)
 	}
 	fishPrompt := buildRemoteVsLocalSystemPrompt(&localContext{
 		OS:        "darwin",

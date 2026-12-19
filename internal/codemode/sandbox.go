@@ -69,6 +69,8 @@ func resolveQJSCacheDir() string {
 
 type LLMCaller interface {
 	Query(ctx context.Context, role, prompt, text string) (string, error)
+	// Ask puts one question to one exact configured model, for comparing models.
+	Ask(ctx context.Context, model, prompt, text string) (string, error)
 }
 
 // Reject only single, clearly informational questions. Ambiguous requests stay with the Mouth policy.
@@ -281,6 +283,11 @@ type ForkRunStarter interface {
 
 type RunCanceller interface {
 	CancelRun(ctx context.Context, runID, reason string) (*brain.Run, error)
+}
+
+// RunSteerer sends a note to a running agent. It reads the note at its next step, or at once.
+type RunSteerer interface {
+	SteerRunImmediate(ctx context.Context, runID, message string, immediate bool) (*brain.RunSteer, error)
 }
 
 type ForgeController interface {
@@ -523,6 +530,8 @@ func (e *Engine) acquireIsolate(runCtx context.Context, timeoutMs int) (*pooledI
 const baseAPIDecls = `// Pantheon Code Mode API declarations
 declare const llm: {
   query(prompt: string, text?: string, role?: 'fast' | 'code' | 'deep' | 'chat'): string;
+  // Ask one exact configured model. Use it twice to compare two models.
+  ask(model: string, prompt: string, text?: string): string;
   map(items: any[], prompt: string, opts?: { role?: 'fast' | 'code' | 'deep' | 'chat'; concurrency?: number }): string[];
 };
 declare const artifacts: {
@@ -544,6 +553,8 @@ declare const pantheon: {
   // Start a worker only when the user asks to change files in a Space. Answer questions, planning, reviews and research in the conversation.
   startRun(projectId: string, prompt: string, repoUrl?: string, budget?: { max_steps?: number; max_wall_sec?: number; max_tokens?: number; max_input_tokens?: number; max_cost_usd?: number }): { id: string; project_id: string; status: string; model?: string; budget: any };
   cancelRun(runId: string, reason?: string): { id: string; status: string; status_reason?: string };
+  // Send a note to a running agent. It is read at the next step, or at once when immediate is true.
+  steerRun(runId: string, note: string, immediate?: boolean): any;
   getRun(runId: string): { run: any; steps: any[]; steers: any[] } | null;
   listDecisions(): Array<{ id: string; project_id: string; title: string; status: string; card?: any }>;
   gitLog(spaceId: string, limit?: number): string;
@@ -568,6 +579,8 @@ declare const pantheon: {
   startCook(spaceId: string, goal: string, opts?: { until_at?: string; max_pool_used_pct?: number; max_runs?: number }): any;
   makeSpaceLive(spaceId: string, opts?: { slug?: string; dry_run?: boolean }): any;
   addCheckedRule(spaceId: string, title: string, kind: 'regex_forbid' | 'regex_require' | 'path_forbid' | 'command', spec: { pattern?: string; patterns?: string[]; paths?: string[]; command?: string; message?: string }): { rule: any };
+  listRules(spaceId?: string): Array<{ id: string; title: string; kind: string; enabled: boolean }>;
+  setRule(ruleId: string, enabled: boolean): any;
   listWatchers(spaceId?: string): Array<any>;
   addWatcher(spaceId: string, kind: 'ci' | 'live' | 'schedule' | 'deps' | 'logs' | 'upstream', opts?: { config?: any; every_sec?: number; next_at?: string; cooldown_sec?: number; max_attempts?: number; enabled?: boolean }): { watcher: any };
   whereWeAre(spaceId: string): any;
@@ -1128,6 +1141,12 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			}
 			return e.LLM.Query(ctx, a.trimStr(2, "fast"), a.str(0, ""), a.str(1, ""))
 		}},
+		"ask": {minArgs: 2, rawStr: true, redact: true, fn: func(a hostArgs) (any, error) {
+			if e.LLM == nil {
+				return nil, fmt.Errorf("llm caller not configured")
+			}
+			return e.LLM.Ask(ctx, a.trimStr(0, ""), a.str(1, ""), a.str(2, ""))
+		}},
 		"map": bindHostMethod(2, false, func(a hostArgs) (any, error) { return e.runLLMMap(ctx, a) }),
 	})
 
@@ -1390,6 +1409,18 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			}
 			return runs.CancelRun(ctx, id, router.RedactSecrets(a.trimStr(1, "")))
 		}),
+		"steerRun": bindHostMethod(2, false, func(a hostArgs) (any, error) {
+			id, note := a.trimStr(0, ""), router.RedactSecrets(a.trimStr(1, ""))
+			if id == "" || note == "" {
+				return nil, fmt.Errorf("pantheon.steerRun requires a run ID and a note")
+			}
+			runs, ok := e.Runs.(RunSteerer)
+			if !ok {
+				return nil, fmt.Errorf("steering runs is not configured")
+			}
+			immediate := a.has(2) && a[2].Bool()
+			return runs.SteerRunImmediate(ctx, id, note, immediate)
+		}),
 		"getRun": {minArgs: 1, softBrain: true, fn: func(a hostArgs) (any, error) {
 			runID := a.trimStr(0, "")
 			if runID == "" {
@@ -1614,6 +1645,16 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 				return nil, err
 			}
 			return map[string]any{"rule": rule}, nil
+		}),
+		"listRules": {softBrain: true, emptyList: true, fn: func(a hostArgs) (any, error) {
+			return e.Brain.Store.ListCheckedRules(ctx, firstStr(a.trimStr(0, ""), req.ProjectID))
+		}},
+		"setRule": bindHostMethod(2, true, func(a hostArgs) (any, error) {
+			id := a.trimStr(0, "")
+			if id == "" {
+				return nil, fmt.Errorf("pantheon.setRule requires a rule ID")
+			}
+			return e.Brain.Store.SetCheckedRuleEnabled(ctx, id, a[1].Bool())
 		}),
 		"listWatchers": {softBrain: true, emptyList: true, fn: func(a hostArgs) (any, error) {
 			return e.Brain.Store.ListWatchers(ctx, a.trimStr(0, ""))
