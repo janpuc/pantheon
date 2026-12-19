@@ -278,6 +278,23 @@ func (m *Manager) ListCommitFiles(ctx context.Context, spaceID, commit string) (
 	return ParseTrackedFiles(string(out)), err
 }
 
+// TreesEqualOutside reports whether two commits have identical content outside dir.
+func (m *Manager) TreesEqualOutside(ctx context.Context, spaceID, from, to, dir string) (bool, error) {
+	repo, err := m.RepoPath(spaceID)
+	if err != nil {
+		return false, err
+	}
+	dir, ok := sanitizeRelPath(dir)
+	if !isCommitID(from) || !isCommitID(to) || !ok {
+		return false, errors.New("Invalid Forge commit or path")
+	}
+	out, err := runGit(ctx, "", nil, "--git-dir", repo, "diff", "--name-only", "-z", "--no-renames", from, to, "--", ":(top,exclude)"+dir)
+	if err != nil {
+		return false, err
+	}
+	return len(out) == 0, nil
+}
+
 // ReadCommitFiles reads a bounded snapshot of the worker base for the model prompt.
 func (m *Manager) ReadCommitFiles(ctx context.Context, spaceID, commit string) (map[string]string, error) {
 	return m.readCommitFiles(ctx, spaceID, commit, nil)

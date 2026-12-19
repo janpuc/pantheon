@@ -47,11 +47,13 @@ Play supports throwaway Sketches, multi-family Arenas, and living static or dyna
 
 #### Spark-to-Live
 
-Set `liveApps.enabled=true` to let Pantheon run landed Space web apps at `https://<slug>.apps.pantheon.janpuc.com`. A successful Spark build deploys automatically if its delivery policy lands the change during that run. A change awaiting review still needs to land before it can be deployed. For other Spaces, use the make-live action or `POST /api/v1/spaces/{id}/make-live`. Pass `dry_run: true` to render without deploying or committing.
+Set `liveApps.enabled=true` to let Pantheon run landed Space web apps at `https://<slug>.<appsDomain>`, for example `https://todo.apps.example.org`. A successful Spark build deploys automatically if its delivery policy lands the change during that run. A change awaiting review still needs to land before it can be deployed. For other Spaces, use the make-live action or `POST /api/v1/spaces/{id}/make-live`. Pass `dry_run: true` to render without deploying or committing.
 
 Pantheon uses its configured worker image. The init container checks out the exact landed source commit over in-cluster Git HTTP with a read-only deploy credential for that Space. It builds Go when the root contains `go.mod`, installs Node dependencies and runs an optional build script when the root contains `package.json`, or serves static content when the root contains only `index.html` as a stack marker. Node apps must support `npm start`. Apps listen on `$PORT` (8080) on all interfaces and write persistent data under `$DATA_DIR` (`/data`). No image build, image publication, Flux source, or shared auth filter is needed. The route has no application auth by default. Apps that need authentication must provide it.
 
-The deploy applies a Deployment, Service, PVC and HTTPRoute. The Space records those manifests in `deploy/pantheon-app` without the credential. Pantheon waits up to six minutes for the Deployment and checks the in-cluster Service. It marks the Space live and starts its watcher only after verification. A public URL check failure is a warning, for example when DNS is still propagating. An auto-deploy failure appears in the build steps without failing the build. Inspect the app pod and its `source` init container logs in the apps namespace for build errors.
+The deploy applies a Deployment, Service, PVC and HTTPRoute. The Space records those manifests in `deploy/pantheon-app` without the credential. Pantheon waits up to six minutes for the Deployment and checks the in-cluster Service. The whole deploy is bounded at eight minutes and keeps running when the requesting client disconnects. A repeat make-live on the same source commits nothing and does not restart the app. It marks the Space live and starts its watcher only after verification. A public URL check failure is a warning, for example when DNS is still propagating. An auto-deploy failure appears in the build steps without failing the build. Inspect the app pod and its `source` init container logs in the apps namespace for build errors. The build runs with up to 2 CPU and 2Gi of memory, the app with 1 CPU and 512Mi. Go module and build caches live on the app's PVC, so a restart does not rebuild from a cold cache.
+
+Apps run untrusted code. The chart labels a namespace it creates with the `restricted` Pod Security level, and a NetworkPolicy lets app pods accept traffic only from the Gateway namespace and the Pantheon server, and reach only DNS, the Pantheon Git HTTP port and public HTTP or HTTPS. Restate, metrics, the LAN and other pods stay unreachable. The policy needs a CNI that enforces NetworkPolicy, such as Cilium or Calico.
 
 The Gateway listener must allow routes from the apps namespace and serve a certificate for the chosen wildcard domain. DNS must resolve the app hostnames to that Gateway. An ExternalDNS instance that watches HTTPRoutes can create those records automatically. The chart values are:
 
@@ -60,11 +62,13 @@ The Gateway listener must allow routes from the apps namespace and serve a certi
 | `liveApps.enabled` | `false` |
 | `liveApps.namespace` | `pantheon-apps` |
 | `liveApps.createNamespace` | `true` |
-| `liveApps.appsDomain` | `apps.pantheon.janpuc.com` |
+| `liveApps.appsDomain` | Empty, required when enabled |
 | `liveApps.gatewayName` | `envoy-internal` |
 | `liveApps.gatewayNamespace` | `network` |
+| `liveApps.gatewaySectionName` | Empty, attaches to every listener the route is allowed on |
 | `liveApps.storageClass` | Cluster default |
-| `liveApps.storageSize` | `1Gi` |
+| `liveApps.storageSize` | `1Gi`, used when the claim is first created |
+| `liveApps.networkPolicy.enabled` | `true` |
 
 `DELETE /api/v1/spaces/{id}/live` removes the app, deploy Secret and PVC while keeping the Space and its deploy record. Deleting the Space removes the same resources. Back up app data first if you need to keep it.
 

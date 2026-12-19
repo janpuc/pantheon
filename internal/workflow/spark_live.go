@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"reflect"
 	"strings"
 	"time"
 
@@ -20,7 +21,10 @@ import (
 const (
 	liveDeployPath       = "deploy/pantheon-app"
 	liveAppBuildGuidance = "Web apps listen on $PORT (default 8080) and keep data under $DATA_DIR when set."
+	liveDeployTimeout    = 8 * time.Minute
 )
+
+var liveManifestFiles = []string{"pvc.yaml", "service.yaml", "deployment.yaml", "httproute.yaml"}
 
 var errLiveStack = errors.New("no runnable app at the repository root: add go.mod for a Go main package, package.json with an npm start command, or index.html for a static site")
 
@@ -30,11 +34,13 @@ type LiveAppsConfig struct {
 	AppsDomain       string
 	GatewayName      string
 	GatewayNamespace string
-	StorageClass     string
-	StorageSize      string
-	GitBaseURL       string
-	Client           dynamic.Interface
-	Credentials      *auth.DeployCredentials
+	// GatewaySectionName pins the HTTPRoute to one Gateway listener when set.
+	GatewaySectionName string
+	StorageClass       string
+	StorageSize        string
+	GitBaseURL         string
+	Client             dynamic.Interface
+	Credentials        *auth.DeployCredentials
 
 	httpClient  *http.Client
 	waitTimeout time.Duration
@@ -42,7 +48,6 @@ type LiveAppsConfig struct {
 
 func (c LiveAppsConfig) withDefaults() LiveAppsConfig {
 	c.Namespace = firstNonEmpty(c.Namespace, "pantheon-apps")
-	c.AppsDomain = firstNonEmpty(c.AppsDomain, "apps.pantheon.janpuc.com")
 	c.GatewayName = firstNonEmpty(c.GatewayName, "envoy-internal")
 	c.GatewayNamespace = firstNonEmpty(c.GatewayNamespace, "network")
 	c.StorageSize = firstNonEmpty(c.StorageSize, "1Gi")
@@ -79,12 +84,16 @@ type MakeLiveResult struct {
 }
 
 type liveSource struct {
+	// head is the landed main commit. commit is the source the app runs, which
+	// stays at the recorded commit when only the deploy manifests changed since.
+	head     string
 	commit   string
 	stack    string
 	command  []string
 	build    string
 	workDir  string
 	obsolete []string
+	recorded map[string]string
 }
 
 func (m *Manager) detectLiveSource(ctx context.Context, spaceID string) (liveSource, error) {
@@ -107,11 +116,26 @@ func (m *Manager) detectLiveSource(ctx context.Context, spaceID string) (liveSou
 		limits[path] = 1
 	}
 	limits["package.json"] = 256 << 10
+	for _, name := range liveManifestFiles {
+		limits[liveDeployPath+"/"+name] = 256 << 10
+	}
 	files, err := m.Forge.ReadCommitPreviews(ctx, spaceID, commit, limits)
 	if err != nil {
 		return liveSource{}, err
 	}
-	source := liveSource{commit: commit, workDir: "/app"}
+	source := liveSource{head: commit, commit: commit, workDir: "/app", recorded: make(map[string]string)}
+	for _, name := range liveManifestFiles {
+		if content, ok := files[liveDeployPath+"/"+name]; ok {
+			source.recorded[name] = content
+		}
+	}
+	// A previous make-live recorded its source commit. Reuse it when nothing
+	// outside the deploy manifests changed so a repeat is not a new rollout.
+	if previous := recordedLiveCommit(source.recorded["deployment.yaml"]); previous != "" && previous != commit {
+		if same, err := m.Forge.TreesEqualOutside(ctx, spaceID, previous, commit, liveDeployPath); err == nil && same {
+			source.commit = previous
+		}
+	}
 	for _, path := range legacy {
 		if _, ok := files[path]; ok {
 			source.obsolete = append(source.obsolete, path)
@@ -156,7 +180,11 @@ func hasLiveFile(files map[string]string, name string) bool {
 }
 
 // MakeSpaceLive deploys the current landed source and records the manifests in Forge.
+// It runs detached from the caller with its own bound so a client disconnect
+// cannot strand an app between the manifest commit and the live stage.
 func (m *Manager) MakeSpaceLive(ctx context.Context, in MakeLiveInput) (*MakeLiveResult, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), liveDeployTimeout)
+	defer cancel()
 	in.SpaceID = strings.TrimSpace(in.SpaceID)
 	if !forge.ValidSpaceID(in.SpaceID) {
 		return nil, errors.New("a valid space_id is required")
@@ -184,22 +212,25 @@ func (m *Manager) MakeSpaceLive(ctx context.Context, in MakeLiveInput) (*MakeLiv
 		return nil, errors.New("live apps require a Kubernetes client and deploy credentials")
 	}
 
-	files := make(map[string]string, len(result.Manifests))
-	for name, content := range result.Manifests {
-		files[liveDeployPath+"/"+name] = content
+	result.Commit = source.head
+	if !reflect.DeepEqual(result.Manifests, source.recorded) || len(source.obsolete) > 0 {
+		files := make(map[string]string, len(result.Manifests))
+		for name, content := range result.Manifests {
+			files[liveDeployPath+"/"+name] = content
+		}
+		change, err := m.Forge.SyncChange(ctx, &brain.ForgeChange{
+			SpaceID: in.SpaceID, Title: "Make " + in.Slug + " live", Summary: "Record live app manifests for " + result.URL,
+			Status: brain.ForgeStatusReady, Files: files, DeletedFiles: source.obsolete, ParentIDs: []string{source.head},
+		})
+		if err != nil {
+			return result, err
+		}
+		landed, err := m.Forge.AutoLandChange(ctx, change.ID, "", "")
+		if err != nil {
+			return result, err
+		}
+		result.Commit = firstNonEmpty(landed.Change.PostLandOpID, landed.Change.CommitID)
 	}
-	change, err := m.Forge.SyncChange(ctx, &brain.ForgeChange{
-		SpaceID: in.SpaceID, Title: "Make " + in.Slug + " live", Summary: "Record live app manifests for " + result.URL,
-		Status: brain.ForgeStatusReady, Files: files, DeletedFiles: source.obsolete, ParentIDs: []string{source.commit},
-	})
-	if err != nil {
-		return result, err
-	}
-	landed, err := m.Forge.AutoLandChange(ctx, change.ID, "", "")
-	if err != nil {
-		return result, err
-	}
-	result.Commit = firstNonEmpty(landed.Change.PostLandOpID, landed.Change.CommitID)
 
 	generation, err := cfg.applyLiveApp(ctx, in, objects)
 	if err != nil {
@@ -305,10 +336,30 @@ func (m *Manager) isLiveSparkBuild(ctx context.Context, in RunInput) bool {
 	return err == nil && task.Kind == brain.TaskKindSpark && task.ProjectID == in.ProjectID
 }
 
+// sparkToLiveStep runs the durable spark_to_live step for runs journaled at
+// sparkLiveJournalVersion or later. Older runs replay without the step.
+func (m *Manager) sparkToLiveStep(in RunInput, step stepRunner) {
+	if in.JournalVersion < sparkLiveJournalVersion || in.TaskID == "" {
+		return
+	}
+	_, _ = step("spark_to_live", func(sctx context.Context) ([]byte, error) {
+		m.autoLiveSparkBuild(sctx, in)
+		return nil, nil
+	})
+}
+
+// autoLiveSparkBuild deploys a landed Spark build. recordRunOutcome skips the
+// Shipping stage for these runs, so every exit that does not end Live sets it.
 func (m *Manager) autoLiveSparkBuild(ctx context.Context, in RunInput) {
 	if !m.isLiveSparkBuild(ctx, in) {
 		return
 	}
+	live := false
+	defer func() {
+		if !live {
+			_ = m.Brain.Store.UpdateProjectStage(ctx, in.ProjectID, brain.StageShipping, "")
+		}
+	}()
 	change, err := m.Brain.Store.GetForgeChangeByRun(ctx, in.RunID)
 	if err != nil || change.Status != brain.ForgeStatusLanded {
 		return
@@ -324,6 +375,8 @@ func (m *Manager) autoLiveSparkBuild(ctx context.Context, in RunInput) {
 	for _, st := range steps {
 		if st.StepName == "spark_to_live" {
 			if st.Status == "done" {
+				project, err := m.Brain.Store.GetProject(ctx, in.ProjectID)
+				live = err == nil && project.Stage == brain.StageLive
 				return
 			}
 			seq = st.Seq
@@ -333,6 +386,7 @@ func (m *Manager) autoLiveSparkBuild(ctx context.Context, in RunInput) {
 	}
 	step := m.beginVisibleStep(ctx, in.RunID, in.ProjectID, seq, "spark_to_live", "deploy", in.Role, in.Model, in.RouteReason, "Deploying the landed Spark build")
 	result, err := m.MakeSpaceLive(ctx, MakeLiveInput{SpaceID: in.ProjectID})
+	live = err == nil && result.Stage == brain.StageLive
 	summary := "Spark-to-Live warning: "
 	switch {
 	case err != nil:

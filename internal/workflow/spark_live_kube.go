@@ -30,9 +30,10 @@ import (
 )
 
 const (
-	livePort       = 8080
-	liveOwnerLabel = "pantheon.io/space"
-	liveSecretKey  = "credential"
+	livePort         = 8080
+	liveOwnerLabel   = "pantheon.io/space"
+	liveSecretKey    = "credential"
+	liveFieldManager = "pantheon"
 )
 
 var (
@@ -54,21 +55,30 @@ func liveOwner(spaceID string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-func liveContainer(image, name string) corev1.Container {
+// liveContainer keeps the Go caches on the data claim so a restart does not
+// rebuild from a cold cache. The ephemeral storage limit covers the sized
+// emptyDir volumes because the kubelet counts them against the pod.
+func liveContainer(image, name, cpuRequest, memoryRequest, cpuLimit, memoryLimit string) corev1.Container {
 	return corev1.Container{
 		Name: name, Image: image, ImagePullPolicy: corev1.PullIfNotPresent,
 		Env: []corev1.EnvVar{
 			{Name: "PORT", Value: "8080"}, {Name: "DATA_DIR", Value: "/data"}, {Name: "HOME", Value: "/tmp"},
-			{Name: "GOCACHE", Value: "/tmp/gocache"}, {Name: "GOPATH", Value: "/tmp/gopath"},
-			{Name: "GOMODCACHE", Value: "/tmp/gomodcache"}, {Name: "NPM_CONFIG_CACHE", Value: "/tmp/.npm"},
+			{Name: "GOCACHE", Value: "/data/.cache/go/build"}, {Name: "GOPATH", Value: "/tmp/gopath"},
+			{Name: "GOMODCACHE", Value: "/data/.cache/go/mod"}, {Name: "NPM_CONFIG_CACHE", Value: "/tmp/.npm"},
 		},
 		SecurityContext: &corev1.SecurityContext{
 			AllowPrivilegeEscalation: new(false), ReadOnlyRootFilesystem: new(true),
 			Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 		},
 		Resources: corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("25m"), corev1.ResourceMemory: resource.MustParse("64Mi")},
-			Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("512Mi")},
+			Requests: corev1.ResourceList{
+				corev1.ResourceCPU: resource.MustParse(cpuRequest), corev1.ResourceMemory: resource.MustParse(memoryRequest),
+				corev1.ResourceEphemeralStorage: resource.MustParse("256Mi"),
+			},
+			Limits: corev1.ResourceList{
+				corev1.ResourceCPU: resource.MustParse(cpuLimit), corev1.ResourceMemory: resource.MustParse(memoryLimit),
+				corev1.ResourceEphemeralStorage: resource.MustParse("4Gi"),
+			},
 		},
 		VolumeMounts: []corev1.VolumeMount{{Name: "app", MountPath: "/app"}, {Name: "tmp", MountPath: "/tmp"}, {Name: "data", MountPath: "/data"}},
 	}
@@ -89,11 +99,15 @@ exec sh -ec "$LIVE_BUILD"
 `
 
 func renderLiveApp(cfg LiveAppsConfig, in MakeLiveInput, image string, source liveSource) ([]liveObject, *MakeLiveResult, error) {
+	if cfg.AppsDomain == "" {
+		return nil, nil, errors.New("live apps require an apps domain")
+	}
 	host := in.Slug + "." + cfg.AppsDomain
 	if len(validation.IsDNS1123Subdomain(host)) != 0 || !strings.Contains(cfg.AppsDomain, ".") {
 		return nil, nil, errors.New("live apps domain must be a DNS subdomain")
 	}
-	if len(validation.IsDNS1123Label(cfg.Namespace)) != 0 || len(validation.IsDNS1123Label(cfg.GatewayNamespace)) != 0 || len(validation.IsDNS1123Subdomain(cfg.GatewayName)) != 0 {
+	if len(validation.IsDNS1123Label(cfg.Namespace)) != 0 || len(validation.IsDNS1123Label(cfg.GatewayNamespace)) != 0 || len(validation.IsDNS1123Subdomain(cfg.GatewayName)) != 0 ||
+		(cfg.GatewaySectionName != "" && len(validation.IsDNS1123Subdomain(cfg.GatewaySectionName)) != 0) {
 		return nil, nil, errors.New("invalid live apps namespace or Gateway reference")
 	}
 	qty, err := resource.ParseQuantity(cfg.StorageSize)
@@ -113,7 +127,7 @@ func renderLiveApp(cfg LiveAppsConfig, in MakeLiveInput, image string, source li
 	appLabels := map[string]string{"app.kubernetes.io/name": in.Slug, "app.kubernetes.io/managed-by": "pantheon", liveOwnerLabel: owner}
 	meta := metav1.ObjectMeta{Name: in.Slug, Namespace: cfg.Namespace, Labels: appLabels}
 
-	init := liveContainer(image, "source")
+	init := liveContainer(image, "source", "100m", "256Mi", "2", "2Gi")
 	init.WorkingDir, init.Command = "/app", []string{"sh", "-ec", liveCloneScript}
 	init.Env = append(init.Env,
 		corev1.EnvVar{Name: "LIVE_GIT_URL", Value: gitURL}, corev1.EnvVar{Name: "LIVE_COMMIT", Value: source.commit},
@@ -122,7 +136,7 @@ func renderLiveApp(cfg LiveAppsConfig, in MakeLiveInput, image string, source li
 			LocalObjectReference: corev1.LocalObjectReference{Name: in.Slug}, Key: liveSecretKey,
 		}}},
 	)
-	app := liveContainer(image, "app")
+	app := liveContainer(image, "app", "25m", "64Mi", "1", "512Mi")
 	app.WorkingDir, app.Command = source.workDir, source.command
 	app.Ports = []corev1.ContainerPort{{Name: "http", ContainerPort: livePort, Protocol: corev1.ProtocolTCP}}
 	tcpProbe := corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt(livePort)}}
@@ -136,15 +150,15 @@ func renderLiveApp(cfg LiveAppsConfig, in MakeLiveInput, image string, source li
 			Selector: &metav1.LabelSelector{MatchLabels: selector}, Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: appLabels},
 				Spec: corev1.PodSpec{
-					AutomountServiceAccountToken: new(false),
+					AutomountServiceAccountToken: new(false), EnableServiceLinks: new(false),
 					SecurityContext: &corev1.PodSecurityContext{
 						RunAsNonRoot: new(true), RunAsUser: new(int64(1000)), RunAsGroup: new(int64(1000)), FSGroup: new(int64(1000)),
 						SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 					},
 					InitContainers: []corev1.Container{init}, Containers: []corev1.Container{app},
 					Volumes: []corev1.Volume{
-						{Name: "app", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
-						{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+						{Name: "app", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: new(resource.MustParse("2Gi"))}}},
+						{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: new(resource.MustParse("1Gi"))}}},
 						{Name: "data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: in.Slug}}},
 					},
 				},
@@ -165,10 +179,14 @@ func renderLiveApp(cfg LiveAppsConfig, in MakeLiveInput, image string, source li
 	if cfg.StorageClass != "" {
 		claim.Spec.StorageClassName = &cfg.StorageClass
 	}
+	parentRef := map[string]any{"name": cfg.GatewayName, "namespace": cfg.GatewayNamespace}
+	if cfg.GatewaySectionName != "" {
+		parentRef["sectionName"] = cfg.GatewaySectionName
+	}
 	route := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": liveRoutes.GroupVersion().String(), "kind": "HTTPRoute",
 		"spec": map[string]any{
-			"parentRefs": []any{map[string]any{"name": cfg.GatewayName, "namespace": cfg.GatewayNamespace}},
+			"parentRefs": []any{parentRef},
 			"hostnames":  []any{host},
 			"rules":      []any{map[string]any{"backendRefs": []any{map[string]any{"name": in.Slug, "port": int64(80)}}}},
 		},
@@ -228,7 +246,7 @@ func (cfg LiveAppsConfig) applyLiveApp(ctx context.Context, in MakeLiveInput, ob
 	secret.Object["data"] = map[string]any{liveSecretKey: base64.StdEncoding.EncodeToString([]byte(cfg.Credentials.ForSpace(in.SpaceID)))}
 	secrets := cfg.Client.Resource(liveSecrets).Namespace(cfg.Namespace)
 	// Creating the Secret claims the slug before any applies can change a workload.
-	existing, err := secrets.Create(ctx, secret, metav1.CreateOptions{FieldManager: "pantheon"})
+	existing, err := secrets.Create(ctx, secret, metav1.CreateOptions{FieldManager: liveFieldManager})
 	if apierrors.IsAlreadyExists(err) {
 		existing, err = secrets.Get(ctx, in.Slug, metav1.GetOptions{})
 	}
@@ -238,12 +256,24 @@ func (cfg LiveAppsConfig) applyLiveApp(ctx context.Context, in MakeLiveInput, ob
 	if existing.GetLabels()[liveOwnerLabel] != owner {
 		return 0, fmt.Errorf("live apps slug %q is already in use by another owner", in.Slug)
 	}
-	if _, err := secrets.Apply(ctx, in.Slug, secret, metav1.ApplyOptions{FieldManager: "pantheon"}); err != nil {
+	// Pantheon is the sole owner of these objects, so Force takes back fields
+	// another manager touched, for example a manual kubectl scale.
+	applyOptions := metav1.ApplyOptions{FieldManager: liveFieldManager, Force: true}
+	if _, err := secrets.Apply(ctx, in.Slug, secret, applyOptions); err != nil {
 		return 0, fmt.Errorf("apply live app deploy Secret: %s", apierrors.ReasonForError(err))
 	}
 	var generation int64
 	for _, obj := range objects {
-		applied, err := cfg.Client.Resource(obj.resource).Namespace(cfg.Namespace).Apply(ctx, in.Slug, obj.object, metav1.ApplyOptions{FieldManager: "pantheon"})
+		client := cfg.Client.Resource(obj.resource).Namespace(cfg.Namespace)
+		if obj.resource == liveClaims {
+			// Claim storage class and size are immutable or cannot shrink, so the
+			// claim is created once and later config changes leave it alone.
+			if _, err := client.Create(ctx, obj.object, metav1.CreateOptions{FieldManager: liveFieldManager}); err != nil && !apierrors.IsAlreadyExists(err) {
+				return 0, fmt.Errorf("create live app %s: %w", obj.object.GetKind(), err)
+			}
+			continue
+		}
+		applied, err := client.Apply(ctx, in.Slug, obj.object, applyOptions)
 		if err != nil {
 			return 0, fmt.Errorf("apply live app %s: %w", obj.object.GetKind(), err)
 		}
@@ -318,4 +348,21 @@ func (cfg LiveAppsConfig) deleteLiveApp(ctx context.Context, spaceID string) err
 		}
 	}
 	return nil
+}
+
+// recordedLiveCommit returns the source commit recorded in a committed
+// Deployment manifest, or an empty string when none can be read.
+func recordedLiveCommit(manifest string) string {
+	var deployment appsv1.Deployment
+	if manifest == "" || yaml.Unmarshal([]byte(manifest), &deployment) != nil {
+		return ""
+	}
+	for _, container := range deployment.Spec.Template.Spec.InitContainers {
+		for _, env := range container.Env {
+			if container.Name == "source" && env.Name == "LIVE_COMMIT" {
+				return env.Value
+			}
+		}
+	}
+	return ""
 }

@@ -919,7 +919,7 @@ func TestGlassFlowCommandsCookLiveRuleRulesWatchReveal(t *testing.T) {
 			liveBody = body
 			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(MakeLiveResult{
-				SpaceID: "demo", Slug: "demo-app", URL: "https://demo-app.apps.pantheon.janpuc.com", Stage: brain.StageLive,
+				SpaceID: "demo", Slug: "demo-app", URL: "https://demo-app.apps.example.org", Stage: brain.StageLive,
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/rules":
 			var body struct {
@@ -1025,7 +1025,7 @@ func TestGlassFlowCommandsCookLiveRuleRulesWatchReveal(t *testing.T) {
 		t.Fatalf("make-live body = %v", gotLive)
 	}
 	plain = stripOSCAndCSI(m.View())
-	for _, want := range []string{"Live at https://demo-app.apps.pantheon.janpuc.com"} {
+	for _, want := range []string{"Live at https://demo-app.apps.example.org"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("expected %q after /live, got:\n%s", want, plain)
 		}

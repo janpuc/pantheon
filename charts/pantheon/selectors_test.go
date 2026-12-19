@@ -76,7 +76,7 @@ func TestLiveAppsNamespaceAndRBAC(t *testing.T) {
 	if _, ok := off["Role/pantheon-live-apps"]; ok {
 		t.Fatal("disabled live apps granted app permissions")
 	}
-	on := renderChart(t, "liveApps.enabled=true")
+	on := renderChart(t, "liveApps.enabled=true,liveApps.appsDomain=apps.example.org")
 	if _, ok := on["Namespace/pantheon-apps"]; !ok {
 		t.Fatal("live apps namespace missing")
 	}
@@ -85,7 +85,7 @@ func TestLiveAppsNamespaceAndRBAC(t *testing.T) {
 		len(binding.Subjects) != 1 || binding.Subjects[0].Kind != "ServiceAccount" || binding.Subjects[0].Name != "pantheon" || binding.Subjects[0].Namespace != "default" {
 		t.Fatalf("unexpected live apps RBAC: %+v", binding)
 	}
-	custom := renderChart(t, "liveApps.enabled=true,liveApps.namespace=existing-apps,liveApps.createNamespace=false")
+	custom := renderChart(t, "liveApps.enabled=true,liveApps.appsDomain=apps.example.org,liveApps.namespace=existing-apps,liveApps.createNamespace=false")
 	if _, ok := custom["Namespace/existing-apps"]; ok || custom["Role/pantheon-live-apps"].Metadata.Namespace != "existing-apps" {
 		t.Fatal("existing apps namespace was not reused")
 	}

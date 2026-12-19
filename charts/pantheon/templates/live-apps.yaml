@@ -1,10 +1,13 @@
 {{- if .Values.liveApps.enabled }}
+{{- $_ := required "liveApps.appsDomain is required when liveApps.enabled is true" .Values.liveApps.appsDomain }}
 {{- $name := printf "%s-live-apps" (include "pantheon.fullname" .) }}
 {{- if and .Values.liveApps.createNamespace (ne .Values.liveApps.namespace .Release.Namespace) }}
 apiVersion: v1
 kind: Namespace
 metadata:
   name: {{ .Values.liveApps.namespace }}
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
 ---
 {{- end }}
 apiVersion: rbac.authorization.k8s.io/v1
@@ -39,4 +42,73 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: {{ $name }}
+{{- if .Values.liveApps.networkPolicy.enabled }}
+---
+# Apps run untrusted code. They accept traffic only from the Gateway and the
+# Pantheon server check, and reach only DNS, the Pantheon Git HTTP port and
+# public HTTP(S). Restate, metrics and private ranges stay unreachable.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Values.liveApps.namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/managed-by: pantheon
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.liveApps.gatewayNamespace }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+          podSelector:
+            matchLabels:
+              {{- include "pantheon.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: server
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+          podSelector:
+            matchLabels:
+              {{- include "pantheon.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: server
+      ports:
+        - protocol: TCP
+          port: 8080
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+      ports:
+        - protocol: TCP
+          port: 80
+        - protocol: TCP
+          port: 443
+{{- end }}
 {{- end }}

@@ -92,6 +92,8 @@ spec:
               value: {{ .Values.liveApps.gatewayName | quote }}
             - name: PANTHEON_LIVE_APPS_GATEWAY_NAMESPACE
               value: {{ .Values.liveApps.gatewayNamespace | quote }}
+            - name: PANTHEON_LIVE_APPS_GATEWAY_SECTION_NAME
+              value: {{ .Values.liveApps.gatewaySectionName | quote }}
             - name: PANTHEON_LIVE_APPS_STORAGE_CLASS
               value: {{ .Values.liveApps.storageClass | quote }}
             - name: PANTHEON_LIVE_APPS_STORAGE_SIZE

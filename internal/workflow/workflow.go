@@ -307,12 +307,7 @@ func (m *Manager) BuildRestateServer() *restateserver.Restate {
 			restate.Set(ctx, "status", RunStatus{RunID: in.RunID, ProjectID: in.ProjectID, Status: finalStatus, ArtifactID: artID, Verdict: verdict})
 			if err == nil && verdict != nil && verdict.Success && in.JournalVersion >= deliveryJournalVersion {
 				step := durableRunStep(ctx)
-				if in.JournalVersion >= sparkLiveJournalVersion && in.TaskID != "" {
-					_, _ = step("spark_to_live", func(sctx context.Context) ([]byte, error) {
-						m.autoLiveSparkBuild(sctx, in)
-						return nil, nil
-					})
-				}
+				m.sparkToLiveStep(in, step)
 				err = m.followDeliveryCI(in, step, func(delay time.Duration) error { return restate.Sleep(ctx, delay) })
 			}
 			return verdict, durableRunError(err)

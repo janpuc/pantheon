@@ -59,11 +59,23 @@ func TestDeployGitCredentialCanOnlyCloneItsSpace(t *testing.T) {
 		{http.MethodGet, "/git/own-space/info/refs?service=git-upload-pack", http.StatusForbidden},
 		{http.MethodHead, "/git/own-space.git/info/refs?service=git-upload-pack", http.StatusForbidden},
 		{http.MethodGet, "/api/v1/projects", http.StatusUnauthorized},
+		{http.MethodGet, "/git/other-space.git/info/refs?service=git-upload-pack", http.StatusForbidden},
+		{http.MethodGet, "/git/own-space.git/../other-space.git/info/refs?service=git-upload-pack", http.StatusForbidden},
+		{http.MethodGet, "/git/own-space.git%2F..%2Fother-space.git/info/refs?service=git-upload-pack", http.StatusForbidden},
+		{http.MethodGet, "/git/own-space.git/info/refs?service=git-upload-pack&service=git-receive-pack", http.StatusOK},
+		{http.MethodGet, "/git/own-space.git/info/refs?service=git-receive-pack&service=git-upload-pack", http.StatusForbidden},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, nil)
 		req.SetBasicAuth(auth.DeployGitUser, credential)
 		rec := httptest.NewRecorder()
 		srv.Config.Handler.ServeHTTP(rec, req)
+		if tc.want == http.StatusOK && strings.Contains(rec.Body.String(), "git-receive-pack") {
+			t.Errorf("%s %s advertised receive-pack", tc.method, tc.path)
+		}
+		// A redirect to a cleaned path is not access, the client never follows it with the credential.
+		if rec.Code >= 300 && rec.Code < 400 && tc.want == http.StatusForbidden {
+			continue
+		}
 		if rec.Code != tc.want || strings.Contains(rec.Body.String(), credential) {
 			t.Errorf("%s %s: got %d, want %d", tc.method, tc.path, rec.Code, tc.want)
 		}

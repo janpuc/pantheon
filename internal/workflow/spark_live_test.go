@@ -1,6 +1,8 @@
 package workflow
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,7 +39,7 @@ func newSparkLiveManager(t *testing.T) (*Manager, *brain.Store) {
 	m.Forge = forge.NewManager(store, filepath.Join(t.TempDir(), "repos"), "", nil)
 	m.WorkerImage = "registry.example.org/worker:cached"
 	m.LiveApps = LiveAppsConfig{
-		Enabled: true, GitBaseURL: "http://pantheon.example.svc.cluster.local:8080",
+		Enabled: true, GitBaseURL: "http://pantheon.example.svc.cluster.local:8080", AppsDomain: "apps.example.org",
 		Credentials: auth.NewDeployCredentials([]byte("fixture-" + t.Name())),
 	}
 	if err := store.UpsertProject(t.Context(), &brain.Project{ID: "space-a", Name: "Space A", Stage: brain.StageBuilding}); err != nil {
@@ -98,10 +100,21 @@ func TestMakeSpaceLiveManifestRenderingPerStack(t *testing.T) {
 				app.ReadinessProbe.TCPSocket == nil || app.LivenessProbe.TCPSocket == nil {
 				t.Fatalf("container commands or probes: %+v", app)
 			}
-			for _, c := range []corev1.Container{init, app} {
+			for c, memory := range map[*corev1.Container]string{&init: "2Gi", &app: "512Mi"} {
 				if c.Image != m.WorkerImage || !*c.SecurityContext.ReadOnlyRootFilesystem || *c.SecurityContext.AllowPrivilegeEscalation ||
-					len(c.VolumeMounts) != 3 || c.VolumeMounts[2].MountPath != "/data" || c.Resources.Limits.Memory().String() != "512Mi" {
-					t.Fatalf("container isolation: %+v", c)
+					!reflect.DeepEqual(c.SecurityContext.Capabilities.Drop, []corev1.Capability{"ALL"}) ||
+					len(c.VolumeMounts) != 3 || c.VolumeMounts[2].MountPath != "/data" || c.Resources.Limits.Memory().String() != memory ||
+					c.Resources.Limits.StorageEphemeral().IsZero() {
+					t.Fatalf("container isolation: %+v", *c)
+				}
+			}
+			if p.EnableServiceLinks == nil || *p.EnableServiceLinks || p.AutomountServiceAccountToken == nil || *p.AutomountServiceAccountToken ||
+				p.SecurityContext.SeccompProfile == nil || p.SecurityContext.RunAsNonRoot == nil || !*p.SecurityContext.RunAsNonRoot {
+				t.Fatalf("pod isolation: %+v", p)
+			}
+			for _, v := range p.Volumes {
+				if v.EmptyDir != nil && v.EmptyDir.SizeLimit == nil {
+					t.Fatalf("emptyDir %s has no size limit", v.Name)
 				}
 			}
 			initEnv := map[string]corev1.EnvVar{}
@@ -123,7 +136,7 @@ func TestMakeSpaceLiveManifestRenderingPerStack(t *testing.T) {
 				t.Fatalf("claim: %+v, %v", pvc, err)
 			}
 			route := result.Manifests["httproute.yaml"]
-			for _, want := range []string{"hello-app.apps.pantheon.janpuc.com", "name: envoy-internal", "namespace: network", "port: 80"} {
+			for _, want := range []string{"hello-app.apps.example.org", "name: envoy-internal", "namespace: network", "port: 80"} {
 				if !strings.Contains(route, want) {
 					t.Fatalf("HTTPRoute missing %q", want)
 				}
@@ -149,8 +162,13 @@ func fakeLiveApps(t *testing.T, m *Manager, availableAfter int) *fake.FakeDynami
 	m.LiveApps.Client = client
 	client.PrependReactor("patch", "*", func(action kubetest.Action) (bool, runtime.Object, error) {
 		patch := action.(kubetest.PatchActionImpl)
-		if patch.GetPatchType() != types.ApplyPatchType || patch.GetPatchOptions().FieldManager != "pantheon" || patch.GetNamespace() != m.LiveApps.withDefaults().Namespace {
+		opts := patch.GetPatchOptions()
+		if patch.GetPatchType() != types.ApplyPatchType || opts.FieldManager != "pantheon" || patch.GetNamespace() != m.LiveApps.withDefaults().Namespace {
 			return true, nil, errors.New("expected server-side apply in apps namespace as pantheon")
+		}
+		// Model a field another manager owns: a non-forced apply conflicts.
+		if opts.Force == nil || !*opts.Force {
+			return true, nil, apierrors.NewConflict(action.GetResource().GroupResource(), patch.GetName(), errors.New("spec.replicas is owned by kubectl"))
 		}
 		obj := &unstructured.Unstructured{}
 		if err := obj.UnmarshalJSON(patch.GetPatch()); err != nil {
@@ -324,7 +342,7 @@ func TestAutoLiveSparkBuildLeavesBuildSuccessfulOnDeploymentFailure(t *testing.T
 	m := buildTestManager(t, srv)
 	m.Runtime = &freshLocalRuntime{root: t.TempDir()}
 	m.WorkerImage = "registry.example.org/worker:cached"
-	m.LiveApps = LiveAppsConfig{Enabled: true, GitBaseURL: "http://pantheon.example.svc.cluster.local:8080"}
+	m.LiveApps = LiveAppsConfig{Enabled: true, GitBaseURL: "http://pantheon.example.svc.cluster.local:8080", AppsDomain: "apps.example.org"}
 	if _, err := m.Brain.Store.SetProjectDelivery(t.Context(), "test-space", brain.DeliveryLand); err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +369,65 @@ func TestAutoLiveSparkBuildLeavesBuildSuccessfulOnDeploymentFailure(t *testing.T
 	last := steps[len(steps)-1]
 	run, _ := m.Brain.Store.GetRun(t.Context(), in.RunID)
 	project, _ := m.Brain.Store.GetProject(t.Context(), in.ProjectID)
-	if last.StepName != "spark_to_live" || !strings.Contains(last.Summary, "Spark-to-Live warning:") || run.Status != "succeeded" || project.Stage == brain.StageLive {
+	if last.StepName != "spark_to_live" || !strings.Contains(last.Summary, "Spark-to-Live warning:") || run.Status != "succeeded" || project.Stage != brain.StageShipping {
 		t.Fatalf("step=%+v run=%s stage=%s", last, run.Status, project.Stage)
+	}
+}
+
+func TestSparkToLiveStepIsGatedByJournalVersion(t *testing.T) {
+	m, _ := newSparkLiveManager(t)
+	var names []string
+	step := func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+		names = append(names, name)
+		return nil, nil
+	}
+	m.sparkToLiveStep(RunInput{ProjectID: "space-a", TaskID: "task", JournalVersion: deliveryJournalVersion}, step)
+	if len(names) != 0 {
+		t.Fatalf("journal version %d replayed a new step: %v", deliveryJournalVersion, names)
+	}
+	m.sparkToLiveStep(RunInput{ProjectID: "space-a", JournalVersion: sparkLiveJournalVersion}, step)
+	if len(names) != 0 {
+		t.Fatalf("a run without a Spark task ran the step: %v", names)
+	}
+	m.sparkToLiveStep(RunInput{ProjectID: "space-a", TaskID: "task", JournalVersion: sparkLiveJournalVersion}, step)
+	if !reflect.DeepEqual(names, []string{"spark_to_live"}) {
+		t.Fatalf("steps %v", names)
+	}
+}
+
+func TestMakeSpaceLiveRepeatIsIdempotent(t *testing.T) {
+	m, _ := newSparkLiveManager(t)
+	landLiveSource(t, m, "space-a", map[string]string{"index.html": "Hello"})
+	fake := fakeLiveApps(t, m, 1)
+	m.LiveApps.httpClient = &http.Client{Transport: liveHTTPFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
+	})}
+	first, err := m.MakeSpaceLive(t.Context(), MakeLiveInput{SpaceID: "space-a", Slug: "hello-app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, _ := m.Forge.HeadCommit(t.Context(), "space-a")
+	deployment, err := fake.Resource(liveDeployments).Namespace(m.LiveApps.withDefaults().Namespace).Get(t.Context(), "hello-app", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstSpec, _ := json.Marshal(deployment.Object["spec"])
+	second, err := m.MakeSpaceLive(t.Context(), MakeLiveInput{SpaceID: "space-a", Slug: "hello-app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := m.Forge.HeadCommit(t.Context(), "space-a"); again != head {
+		t.Fatalf("a repeat make-live made a commit: %s then %s", head, again)
+	}
+	deployment, _ = fake.Resource(liveDeployments).Namespace(m.LiveApps.withDefaults().Namespace).Get(t.Context(), "hello-app", metav1.GetOptions{})
+	secondSpec, _ := json.Marshal(deployment.Object["spec"])
+	if !bytes.Equal(firstSpec, secondSpec) || first.SourceCommit != second.SourceCommit {
+		t.Fatalf("a repeat make-live changed the pod template, which would roll out again")
+	}
+	// A source change after the record is a new rollout.
+	landLiveSource(t, m, "space-a", map[string]string{"index.html": "Hello again"})
+	third, err := m.MakeSpaceLive(t.Context(), MakeLiveInput{SpaceID: "space-a", Slug: "hello-app"})
+	if err != nil || third.SourceCommit == second.SourceCommit {
+		t.Fatalf("a new source commit must deploy: %+v %v", third, err)
 	}
 }

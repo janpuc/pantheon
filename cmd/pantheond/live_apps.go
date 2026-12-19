@@ -18,17 +18,21 @@ import (
 
 func initLiveApps(ctx context.Context, store *brain.Store, gitBaseURL string) (workflow.LiveAppsConfig, error) {
 	cfg := workflow.LiveAppsConfig{
-		Enabled:          strings.EqualFold(envTrim("PANTHEON_LIVE_APPS_ENABLED"), "true"),
-		Namespace:        envTrim("PANTHEON_LIVE_APPS_NAMESPACE"),
-		AppsDomain:       envTrim("PANTHEON_LIVE_APPS_DOMAIN"),
-		GatewayName:      envTrim("PANTHEON_LIVE_APPS_GATEWAY_NAME"),
-		GatewayNamespace: envTrim("PANTHEON_LIVE_APPS_GATEWAY_NAMESPACE"),
-		StorageClass:     envTrim("PANTHEON_LIVE_APPS_STORAGE_CLASS"),
-		StorageSize:      envTrim("PANTHEON_LIVE_APPS_STORAGE_SIZE"),
-		GitBaseURL:       envOr("PANTHEON_LIVE_APPS_GIT_URL", gitBaseURL),
+		Enabled:            strings.EqualFold(envTrim("PANTHEON_LIVE_APPS_ENABLED"), "true"),
+		Namespace:          envTrim("PANTHEON_LIVE_APPS_NAMESPACE"),
+		AppsDomain:         envTrim("PANTHEON_LIVE_APPS_DOMAIN"),
+		GatewayName:        envTrim("PANTHEON_LIVE_APPS_GATEWAY_NAME"),
+		GatewayNamespace:   envTrim("PANTHEON_LIVE_APPS_GATEWAY_NAMESPACE"),
+		GatewaySectionName: envTrim("PANTHEON_LIVE_APPS_GATEWAY_SECTION_NAME"),
+		StorageClass:       envTrim("PANTHEON_LIVE_APPS_STORAGE_CLASS"),
+		StorageSize:        envTrim("PANTHEON_LIVE_APPS_STORAGE_SIZE"),
+		GitBaseURL:         envOr("PANTHEON_LIVE_APPS_GIT_URL", gitBaseURL),
 	}
 	if !cfg.Enabled {
 		return cfg, nil
+	}
+	if cfg.AppsDomain == "" {
+		return cfg, errors.New("live apps require PANTHEON_LIVE_APPS_DOMAIN")
 	}
 	kube, err := rest.InClusterConfig()
 	if err != nil {

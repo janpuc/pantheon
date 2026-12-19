@@ -102,6 +102,7 @@ func TestFlowRoutesResumeMakeLiveRulesWatchersIncidentsCookRevealSnapshot(t *tes
 	// 2. Spark-to-Live make-live dry run and validation.
 	srv.Workflows.WorkerImage = "registry.example.org/worker:cached"
 	srv.Workflows.LiveApps.GitBaseURL = "http://pantheon.example.svc.cluster.local:8080"
+	srv.Workflows.LiveApps.AppsDomain = "apps.example.org"
 	change, err := srv.Forge.SyncChange(ctx, &brain.ForgeChange{SpaceID: "space-a", Title: "App source", Files: map[string]string{"index.html": "Hello"}, Status: brain.ForgeStatusReady})
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +118,7 @@ func TestFlowRoutesResumeMakeLiveRulesWatchersIncidentsCookRevealSnapshot(t *tes
 	if err := json.Unmarshal(rec.Body.Bytes(), &live); err != nil {
 		t.Fatal(err)
 	}
-	if live.URL != "https://hello-app.apps.pantheon.janpuc.com" || live.Manifests["deployment.yaml"] == "" || live.Manifests["httproute.yaml"] == "" || live.Manifests["pvc.yaml"] == "" {
+	if live.URL != "https://hello-app.apps.example.org" || live.Manifests["deployment.yaml"] == "" || live.Manifests["httproute.yaml"] == "" || live.Manifests["pvc.yaml"] == "" {
 		t.Fatalf("make-live result = %+v", live)
 	}
 	if !strings.Contains(live.Manifests["deployment.yaml"], "readOnlyRootFilesystem: true") {

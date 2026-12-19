@@ -179,11 +179,19 @@
         "enabled": { "type": "boolean" },
         "namespace": { "type": "string", "minLength": 1 },
         "createNamespace": { "type": "boolean" },
-        "appsDomain": { "type": "string", "minLength": 1 },
+        "appsDomain": { "type": "string" },
         "gatewayName": { "type": "string", "minLength": 1 },
         "gatewayNamespace": { "type": "string", "minLength": 1 },
+        "gatewaySectionName": { "type": "string" },
         "storageClass": { "type": "string" },
-        "storageSize": { "type": "string", "minLength": 1 }
+        "storageSize": { "type": "string", "minLength": 1 },
+        "networkPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" }
+          }
+        }
       }
     },
     "sandboxWarmPool": {
