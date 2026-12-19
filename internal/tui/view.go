@@ -122,7 +122,7 @@ func (m *Model) refreshViewportContent() {
 		Width: w, Height: h, FocusedIdx: pick(m.transcriptFocus, m.blockIdx, -1), Compact: h < 24,
 		DefaultExpanded: m.toolsExpanded, ExpandedTools: m.expandedTools, ExpandedLiveTools: m.expandedLiveTools,
 		ExpandedThinking: m.expandedThinking, ExpandedMemories: m.expandedMemories, SpinnerView: OculusArcSpinner(m.animFrame),
-		Project: m.project, Pulse: m.pulse(), Frame: m.animFrame, BaseURL: baseURL, PinnedDir: m.pinnedDir, HoveredTarget: m.hoveredTarget,
+		Project: m.project, Pulse: m.pulse(), Frame: m.animFrame, BaseURL: baseURL, PinnedDir: m.pinnedDir, HereDir: m.hereDir(), HoveredTarget: m.hoveredTarget,
 		DefaultModel: m.foregroundModel(), Now: m.now(), Keys: m.keys, Cache: m.streamCache, KittyCache: m.kittyCache,
 		InlineImagesEnabled: m.inlineImagesEnabled, ModelName: m.displayModelName, IsFrontier: isFrontier,
 		ResolveRunCard: m.resolveRunCard, Questions: m.cardQuestionLines,

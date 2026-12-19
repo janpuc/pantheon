@@ -299,6 +299,7 @@ func (e *Engine) AutoCompact(ctx context.Context, threshold int) (*AutoCompactRe
 				Scope: scope, Layer: LayerExperience, Confidence: 0.75,
 				Statement:  fmt.Sprintf("Auto-compacted %d WAL events (%s).", len(events), strings.Join(highlights, " / ")),
 				Provenance: ClaimProvenance{EventID: events[len(events)-1].ID},
+				Author:     "compaction",
 			})
 		}
 		if _, err := e.Reflect(ctx, pid); err == nil {

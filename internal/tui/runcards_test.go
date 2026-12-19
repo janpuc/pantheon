@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/janpuc/pantheon/internal/brain"
 )
 
@@ -213,5 +215,24 @@ func TestUndoKeepsTheCardBelowTheReply(t *testing.T) {
 	m.popLastTurnLocally()
 	if len(m.items) != 1 || m.items[0].RunCard == nil {
 		t.Fatalf("expected only the card to remain, got %+v", m.items)
+	}
+}
+
+// A finished card with files tells the pane that has a folder how to get them, once, on the card in focus.
+func TestFocusedReadyCardOffersPutItHereOnlyWithAFolder(t *testing.T) {
+	theme := DefaultTheme()
+	v := RunCardView{RunID: "run-1", SpaceID: "clock", State: "ready", Title: "Add a theme switch", DiffStat: "3 files", StartedAt: testClock}
+	render := func(here string, focused bool) string {
+		out, _ := renderRunCard(theme, v, 80, focused, false, StreamRenderOptions{HereDir: here, Now: testClock})
+		return ansi.Strip(out)
+	}
+	if got := render("/tmp/work", true); !strings.Contains(got, `ready, say "put it here"`) {
+		t.Fatalf("focused ready card with a folder lacks the hint:\n%s", got)
+	}
+	if got := render("", true); strings.Contains(got, "put it here") {
+		t.Fatalf("a pane without a folder must not offer it:\n%s", got)
+	}
+	if got := render("/tmp/work", false); strings.Contains(got, "put it here") {
+		t.Fatalf("only the focused card offers it:\n%s", got)
 	}
 }

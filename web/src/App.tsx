@@ -1341,7 +1341,7 @@ export default function App() {
     { label: "Refresh Subscription and Flat-Rate Quotas", group: "Actions", run: () => void handleRefreshQuotas() },
     { label: "Switch light or dark theme", group: "Actions", run: () => setDark((d) => !d) },
     { label: `Toggle Autocomplete (${autocompleteEnabled ? "on" : "off"})`, group: "Actions", run: toggleAutocomplete },
-    { label: "Refresh project memory", group: "Brain", run: () => void apiFetch("/api/v1/brain/reflect", { method: "POST", json: { project_id: mountedProject } }) },
+    { label: "Refresh project notes", group: "Brain", run: () => void apiFetch("/api/v1/brain/reflect", { method: "POST", json: { project_id: mountedProject } }) },
     ...distinctModels.map((m) => ({ label: `Switch Foreground Model -> ${m}`, group: "Models", run: () => handleSelectModel(m) })),
   ], [autocompleteEnabled, distinctModels, mountedProject, toggleAutocomplete, openAgentHistory, openChanges]);
 

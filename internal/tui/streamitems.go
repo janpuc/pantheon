@@ -24,16 +24,18 @@ type StreamRenderOptions struct {
 	ExpandedLiveTools                                 map[string]bool
 	SpinnerView, LiveStats, Project, Pulse            string
 	BaseURL, PinnedDir, HoveredTarget, DefaultModel   string
-	Now                                               time.Time
-	Frame                                             int
-	Keys                                              config.KeyMap
-	Cache                                             *streamItemCache
-	KittyCache                                        *kittyImgCache
-	InlineImagesEnabled                               bool
-	ModelName                                         func(string) string
-	IsFrontier                                        func(string) bool
-	ResolveRunCard                                    func(card RunCardView) RunCardView
-	Questions                                         func(agentID string, width int) []string
+	// HereDir is the folder the pane runs in, where "put it here" delivers an agent's files.
+	HereDir             string
+	Now                 time.Time
+	Frame               int
+	Keys                config.KeyMap
+	Cache               *streamItemCache
+	KittyCache          *kittyImgCache
+	InlineImagesEnabled bool
+	ModelName           func(string) string
+	IsFrontier          func(string) bool
+	ResolveRunCard      func(card RunCardView) RunCardView
+	Questions           func(agentID string, width int) []string
 	// cardRuns lists the runs that have a card, so their dispatch rows are not drawn twice.
 	cardRuns map[string]bool
 }

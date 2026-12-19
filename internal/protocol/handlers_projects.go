@@ -463,7 +463,7 @@ func (b *protocolWorkspaceBackend) Retain(ctx context.Context, scope, layer, sta
 	if !validBrainClaimLayers[cl] {
 		return nil, fmt.Errorf("invalid layer %q (valid layers: world_fact, experience, preference, decision, constraint, procedure, mental_model)", layer)
 	}
-	c := &brain.Claim{Scope: firstNonEmptyStr(scope, "global"), Layer: cl, Statement: statement, Confidence: confidence}
+	c := &brain.Claim{Scope: firstNonEmptyStr(scope, "global"), Layer: cl, Statement: statement, Confidence: confidence, Author: "mcp client"}
 	return c, b.srv.Brain.Retain(ctx, c)
 }
 

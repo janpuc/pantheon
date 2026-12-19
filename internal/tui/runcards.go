@@ -468,6 +468,9 @@ func renderRunCard(theme Theme, v RunCardView, docW int, focused, hovered bool, 
 			row(theme.CyanPill.Render(l), "")
 		}
 	}
+	if focused && opts.HereDir != "" && v.DiffStat != "" && (v.State == "ready" || v.State == "delivered") {
+		row(theme.CyanPill.Render(clipText("⇄ ready, say \"put it here\"", textW(""))), "")
+	}
 	var tail []string
 	if n := len(v.Forks); n > 0 {
 		tail = append(tail, pluralize(n, "helper", "helpers"))

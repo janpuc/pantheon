@@ -51,7 +51,7 @@ export interface ScoreboardResponse { rows: ScoreboardRow[]; totals: { actual_sp
 export interface SubCLIStatus { name: string; installed: boolean; version?: string; authenticated: boolean; login_command: string; }
 export interface SubRunnerStatus { enabled: boolean; reachable: boolean; endpoint?: string; clis?: SubCLIStatus[]; error?: string; }
 export interface ArtifactBundle { run_id?: string; project_id?: string; branch?: string; summary?: string; diff_patch?: string; files?: Record<string, string>; sensors?: SensorVerdict[]; }
-export interface ClaimItem { id: string; scope: string; layer: string; statement: string; status: string; confidence: number; score?: number; created_at: string; }
+export interface ClaimItem { id: string; scope: string; layer: string; statement: string; status: string; confidence: number; score?: number; created_at: string; author?: string; about?: string[]; model?: string; }
 export interface CompareSide { model: string; text: string; duration_ms: number; tokens: number; cost_usd: number; tool_traces?: ToolTrace[]; error?: string; }
 export interface CompareResponse { prompt: string; a: CompareSide; b: CompareSide; }
 export interface StatusResponse {

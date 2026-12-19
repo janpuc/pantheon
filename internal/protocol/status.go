@@ -241,7 +241,7 @@ func (s *Server) baseStatusSnapshot(probes *statusProbeResults) *statusSnapshot 
 	return &statusSnapshot{generated: time.Now().UTC(), payload: map[string]any{
 		"version": s.Version, "namespace": firstNonEmptyStr(s.Namespace, "pantheon"), "database_driver": driver,
 		"worker_driver": workerDriver,
-		"buildkit": probeValue(br, runtime.BuildKitStatus{Enabled: s.BuildKitHost != ""}), "brain_engines": searchEngines,
+		"buildkit":      probeValue(br, runtime.BuildKitStatus{Enabled: s.BuildKitHost != ""}), "brain_engines": searchEngines,
 		"mcp_servers": mcpServers, "foreground_model": fg, "display_name": display,
 		"project_count": 0, "inbox_open_count": 0, "active_runs": 0, "counters": brain.AttentionCounters{},
 		"warming": br == nil || sr == nil, "low_pool_warning": nil,
