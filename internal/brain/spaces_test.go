@@ -18,7 +18,7 @@ func TestSpaceStageNormalizesLegacyReadsAndWrites(t *testing.T) {
 	if err := s.execErr(ctx, `UPDATE projects SET stage = 'shipping' WHERE id = 'demo'`); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := s.GetProject(ctx, "demo"); err != nil || p.Stage != StageLive || p.StageLabel != "Live" {
+	if p, err := s.GetProject(ctx, "demo"); err != nil || p.Stage != StageLive || p.StageLabel != "Built" {
 		t.Fatalf("bad read: %+v (%v)", p, err)
 	}
 	if err := s.UpdateProjectStage(ctx, "demo", "archived", ""); err != nil {

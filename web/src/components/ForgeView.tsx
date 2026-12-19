@@ -271,7 +271,7 @@ function XRayTelemetryPanel({
           </span>
         )}
       </div>
-      <div className="min-w-[560px] divide-y divide-[var(--hairline)] tabular-nums text-xs">
+      <div className="min-w-[560px] divide-y divide-[var(--hairline)] font-mono text-xs">
         <div className="grid grid-cols-[72px_92px_76px_minmax(110px,1fr)_minmax(140px,1.4fr)_minmax(120px,1.4fr)] gap-2 px-3 py-1.5 bg-[var(--stone-1)]/60 text-xs text-[var(--ink-muted)]">
           <span>Time</span>
           <span>Kind</span>
@@ -587,7 +587,7 @@ function TraceWaterfallPanel({
                     {attrEntries.map(([k, v]) => (
                       <div key={k} className="flex items-baseline gap-2 min-w-0">
                         <span className="text-[var(--oculus)] shrink-0">{k}:</span>
-                        <span className="text-[var(--ink-secondary)] break-all">{formatAttrValue(v)}</span>
+                        <span className="font-mono text-[var(--ink-secondary)] break-all">{formatAttrValue(v)}</span>
                       </div>
                     ))}
                   </div>
@@ -1784,7 +1784,7 @@ export function ForgeView({
 
                       {(ch.model || (ch.step_total || 0) > 0) && (
                         <div className="flex items-center gap-2 tabular-nums text-xs text-[var(--ink-muted)]">
-                          {ch.model && <span className="truncate">{modelLabel(ch.model)}</span>}
+                          {ch.model && <span className="truncate font-mono">{modelLabel(ch.model)}</span>}
                           {(ch.step_total || 0) > 0 && (
                             <span className="shrink-0">step {Math.min((ch.step_done || 0) + 1, ch.step_total || 1)} of {ch.step_total}</span>
                           )}
@@ -2067,7 +2067,7 @@ export function ForgeView({
                         {changeLabel(selectedChange, spaceFilter)}
                       </span>
                       {selectedChange.commit_id && (
-                        <span className="px-2 py-0.5 text-xs tabular-nums border border-[var(--hairline)] bg-[var(--stone-0)] text-[var(--ink-muted)]">
+                        <span className="px-2 py-0.5 text-xs font-mono border border-[var(--hairline)] bg-[var(--stone-0)] text-[var(--ink-muted)]">
                           {selectedChange.commit_id.slice(0, 8)}
                         </span>
                       )}

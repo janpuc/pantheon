@@ -161,7 +161,7 @@ export default function StepRailModal({
                   {st.files_touched && st.files_touched.length > 0 && (
                     <div className="flex flex-wrap gap-1 pt-0.5">
                       {st.files_touched.map((f) => (
-                        <span key={f} className="tabular-nums text-xs px-1.5 py-0.5 border border-[var(--hairline)] bg-[var(--stone-2)] text-[var(--ink-primary)]">{f}</span>
+                        <span key={f} className="font-mono text-xs px-1.5 py-0.5 border border-[var(--hairline)] bg-[var(--stone-2)] text-[var(--ink-primary)]">{f}</span>
                       ))}
                     </div>
                   )}
