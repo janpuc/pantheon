@@ -410,8 +410,7 @@ export default function StreamView({
         e.preventDefault();
         (e.key === "Escape" ? composerInputRef.current : stops[current + (e.shiftKey ? -1 : 1)] || composerInputRef.current)?.focus();
       }}>
-        {reveal ? <MorningRevealCard reveal={reveal} onDismiss={onDismissReveal} /> : null}
-        {messages.length === 0 && !mountedProject && !reveal && (
+        {messages.length === 0 && !mountedProject && (
           <div className="grid min-h-full place-content-center text-[var(--oculus)]">
             <OculusBeam variant="shaft" tone="oculus" label="Pantheon" />
           </div>
