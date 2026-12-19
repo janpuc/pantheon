@@ -73,6 +73,55 @@ Every registered route carries an `operationId` (`<resource>.<action>`):
 | `system` | `health`, `ready`, `endpoints`, `openapi` | Health, readiness, flat endpoint catalog, and OpenAPI 3.1 spec |
 | `acp` | `call`, `ws` | Agent Client Protocol over HTTP and WebSocket |
 
+## Live Spaces and Stream events
+
+Space objects from the projects API, snapshot and events include `live_url`. It is an empty
+string until the Space has a verified app. The ordered `space.stage` event keeps `data.url`
+and carries the updated Space in `data.project`.
+
+`POST /api/v1/spaces/{id}/make-live` and `pantheon.makeSpaceLive(spaceId, opts?)` return
+the same compact result. `warning` is an empty string on success without a warning.
+
+```json
+{"space_id":"timer","stage":"live","url":"https://timer.apps.example.org","warning":""}
+```
+
+On the transition to a verified app, Stream history from `GET /api/v1/stream/events`
+contains a `run_card` event with this payload:
+
+```json
+{"state":"live","space_id":"timer","url":"https://timer.apps.example.org","text":"Timer is live"}
+```
+
+This card is not a run milestone and has no `run_id`. It appears once in the Space.
+If a chat in another place started the work, that conversation gets a copy with
+`turn_id` set to the originating turn. Repeat deploys do not create another card.
+
+A chat turn can call `pantheon.navigate({space_id})` or `pantheon.navigate({run_id})`.
+The server validates the target and delivers the following event on the initiating
+`POST /api/v1/stream/chat` SSE connection only. It is not stored in history or broadcast.
+
+```text
+event: navigate
+data: {"space_id":"timer"}
+
+event: navigate
+data: {"run_id":"run-id"}
+
+```
+
+Each event contains exactly one target. A Space target switches the chat. A run target
+opens that Agent over the current chat.
+
+When the user asks for a build to go live, chat passes `{live: true}` as the fourth
+argument to `pantheon.startRun`. The REST run start accepts the corresponding `live`
+boolean. The deploy runs after landing in the durable `spark_to_live` step, even if chat
+disconnects. If a change needs review, the intent waits until it lands. Later landings
+to a live Space update the app at the same URL.
+
+`POST /api/v1/stream/suggest` completes nonempty composer text. The empty composer does
+not request a next step.
+
 ## Run Outcome Card
 
 `GET /api/v1/runs/{id}/outcome` returns a compact JSON outcome card computed from existing `runs`, `run_steps`, `forge_changes`, and `tool_calls` rows without adding a new table.

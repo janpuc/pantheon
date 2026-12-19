@@ -61,9 +61,10 @@ func setProjectStage(p *Project, stage ProjectStage) {
 	}
 	label := string(p.Stage)
 	p.StageLabel = strings.ToUpper(label[:1]) + label[1:]
-	// A working result is Built. Live is kept for a Space whose app answers at a URL, which
-	// the server knows from its live watcher and sets on top of this label.
-	if p.Stage == StageLive {
+	// A working result is Built. Only a deployed app with a URL is labeled Live.
+	if p.Stage != StageLive {
+		p.LiveURL = ""
+	} else if p.LiveURL == "" {
 		p.StageLabel = "Built"
 	}
 }
@@ -260,6 +261,7 @@ type Project struct {
 	Name                 string          `json:"name"`
 	Stage                ProjectStage    `json:"stage"`
 	StageLabel           string          `json:"stage_label"`
+	LiveURL              string          `json:"live_url"`
 	RepoURL              string          `json:"repo_url,omitempty"`
 	DefaultBranch        string          `json:"default_branch"`
 	Manifest             ProjectManifest `json:"manifest"`

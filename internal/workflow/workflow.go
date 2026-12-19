@@ -42,6 +42,7 @@ const (
 	sparkLiveJournalVersion     = 7
 	// agentFocusJournalVersion adds the finish nudge after the official checks pass.
 	agentFocusJournalVersion = 8
+	liveIntentJournalVersion = 9
 )
 
 var ErrInvalidWorkerMode = errors.New("mode must be auto, agent or bundle")
@@ -60,6 +61,7 @@ type RunInput struct {
 	RouteReason     string                  `json:"route_reason,omitempty"`
 	RequestAudit    bool                    `json:"request_audit,omitempty"`
 	RepoURL         string                  `json:"repo_url,omitempty"`
+	Live            bool                    `json:"live,omitempty"`
 	Branch          string                  `json:"branch,omitempty"`
 	BaseCommit      string                  `json:"base_commit,omitempty"`
 	RetryOf         string                  `json:"retry_of,omitempty"`
@@ -136,6 +138,7 @@ type Manager struct {
 	RunExecutor func(RunInput)
 
 	live         *sync.Map // runs this process is executing, by run ID
+	liveDeploys  *sync.Map // deploy locks, by Space ID
 	inflight     *inflightRegistry
 	agentMCP     *agentMCPRegistry
 	previewState *previewState
@@ -168,6 +171,7 @@ func NewManager(m Manager) *Manager {
 	if m.live == nil {
 		m.live = &sync.Map{}
 	}
+	m.liveDeploys = &sync.Map{}
 	if m.cookMu == nil {
 		m.cookMu = &sync.Mutex{}
 	}
@@ -240,7 +244,7 @@ func (m *Manager) recordModelTelemetry(ctx context.Context, role, model string, 
 // StartRun reserves a run, stores its input with the dispatch and executes it. A restart resumes
 // it from its journal.
 func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error) {
-	in.JournalVersion = agentFocusJournalVersion
+	in.JournalVersion = liveIntentJournalVersion
 	in.AutoAgentBudget = nil
 	if in.Mode == "" {
 		in.Mode = m.WorkerMode
@@ -268,9 +272,9 @@ func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error)
 	}
 	in.Role, in.Model, in.RouteReason = string(dec.Role), dec.Model, firstNonEmpty(in.RouteReason, dec.Reason)
 	runEngine, tankID := m.resolveEngineForModel(ctx, dec.Role, in.ProjectID, in.Model)
-	if _, err := m.Brain.Store.GetProject(ctx, in.ProjectID); err != nil {
+	if project, err := m.Brain.Store.GetProject(ctx, in.ProjectID); err != nil {
 		_ = m.Brain.Store.UpsertProject(ctx, &brain.Project{ID: in.ProjectID, Name: in.ProjectID, Stage: brain.StageBuilding})
-	} else {
+	} else if project.LiveURL == "" {
 		_ = m.Brain.Store.UpdateProjectStage(ctx, in.ProjectID, brain.StageBuilding, "")
 	}
 

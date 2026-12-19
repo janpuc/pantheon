@@ -364,12 +364,14 @@ func TestAutoLiveSparkBuildLeavesBuildSuccessfulOnDeploymentFailure(t *testing.T
 	if err != nil || !verdict.Success {
 		t.Fatalf("build: %+v, %v", verdict, err)
 	}
-	m.autoLiveSparkBuild(t.Context(), in)
+	if err := m.deployLandedRun(t.Context(), in); err != nil {
+		t.Fatal(err)
+	}
 	steps, _ := m.Brain.Store.ListRunSteps(t.Context(), in.RunID)
 	last := steps[len(steps)-1]
 	run, _ := m.Brain.Store.GetRun(t.Context(), in.RunID)
 	project, _ := m.Brain.Store.GetProject(t.Context(), in.ProjectID)
-	if last.StepName != "spark_to_live" || !strings.Contains(last.Summary, "Spark-to-Live warning:") || run.Status != "succeeded" || project.Stage != brain.StageShipping {
+	if last.StepName != "spark_to_live" || !strings.Contains(last.Summary, "Could not go live:") || run.Status != "succeeded" || project.Stage != brain.StageShipping {
 		t.Fatalf("step=%+v run=%s stage=%s", last, run.Status, project.Stage)
 	}
 }
@@ -407,7 +409,9 @@ func TestAutoLiveRemovesAFirstDeployThatNeverBecomesHealthy(t *testing.T) {
 	if err != nil || !verdict.Success {
 		t.Fatalf("build: %+v, %v", verdict, err)
 	}
-	m.autoLiveSparkBuild(t.Context(), in)
+	if err := m.deployLandedRun(t.Context(), in); err != nil {
+		t.Fatal(err)
+	}
 	steps, _ := m.Brain.Store.ListRunSteps(t.Context(), in.RunID)
 	last := steps[len(steps)-1]
 	project, _ := m.Brain.Store.GetProject(t.Context(), in.ProjectID)

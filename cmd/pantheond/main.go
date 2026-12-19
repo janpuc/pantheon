@@ -143,22 +143,13 @@ type workflowRunStarter struct {
 	wf *workflow.Manager
 }
 
-func (w *workflowRunStarter) StartRun(ctx context.Context, projectID, prompt, repoURL string, budget brain.RunBudget) (*brain.Run, error) {
-	return w.wf.StartRun(ctx, workflow.RunInput{
-		ProjectID: projectID,
-		Brief:     prompt,
-		RepoURL:   repoURL,
-		Budget:    budget,
-		Origin:    codemode.RunOriginFromContext(ctx),
-	})
-}
-
-func (w *workflowRunStarter) StartForkRun(ctx context.Context, req codemode.ForkRunRequest) (*brain.Run, error) {
+func (w *workflowRunStarter) StartRun(ctx context.Context, req codemode.StartRunRequest) (*brain.Run, error) {
 	in := workflow.RunInput{
 		ProjectID:      req.ProjectID,
 		Brief:          req.Prompt,
 		RepoURL:        req.RepoURL,
 		Budget:         req.Budget,
+		Live:           req.Live,
 		Origin:         codemode.RunOriginFromContext(ctx),
 		ParentID:       req.ParentRunID,
 		MCPRoutePolicy: req.MCPRoutePolicy,
@@ -211,7 +202,7 @@ func (a *workflowFlowAdapter) StartOvernightCook(ctx context.Context, in codemod
 
 func (a *workflowFlowAdapter) MakeSpaceLive(ctx context.Context, in codemode.MakeLiveInput) (any, error) {
 	return a.wf.MakeSpaceLive(ctx, workflow.MakeLiveInput{
-		SpaceID: in.SpaceID, Slug: in.Slug, DryRun: in.DryRun,
+		SpaceID: in.SpaceID, Slug: in.Slug, DryRun: in.DryRun, Origin: codemode.RunOriginFromContext(ctx),
 	})
 }
 

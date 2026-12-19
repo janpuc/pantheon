@@ -47,7 +47,7 @@ Play supports throwaway Sketches, multi-family Arenas, and living static or dyna
 
 #### Spark-to-Live
 
-Set `liveApps.enabled=true` to let Pantheon run landed Space web apps at `https://<slug>.<appsDomain>`, for example `https://todo.apps.example.org`. A successful Spark build deploys automatically if its delivery policy lands the change during that run. A change awaiting review still needs to land before it can be deployed. For other Spaces, use the make-live action or `POST /api/v1/spaces/{id}/make-live`. Pass `dry_run: true` to render without deploying or committing.
+Set `liveApps.enabled=true` to let Pantheon run landed Space web apps at `https://<slug>.<appsDomain>`. A successful Spark build deploys automatically if its delivery policy lands the change during that run. Chat can request deployment on a worker run without waiting for it. If the change needs review, its intent waits until landing. An already live Space redeploys after a later landing. Run delivery uses the journaled deploy step and the live watcher catches up with landings made outside a run. For existing landed code, use `POST /api/v1/spaces/{id}/make-live`. Pass `dry_run: true` to check the source and return its proposed URL without deploying or committing. See [the Stream API contract](api.md#live-spaces-and-stream-events).
 
 Pantheon uses its configured worker image. The init container checks out the exact landed source commit over in-cluster Git HTTP with a read-only deploy credential for that Space. It builds Go when the root contains `go.mod`, installs Node dependencies and runs an optional build script when the root contains `package.json`, or serves static content when the root contains only `index.html` as a stack marker. Node apps must support `npm start`. Apps listen on `$PORT` (8080) on all interfaces and write persistent data under `$DATA_DIR` (`/data`). No image build, image publication, Flux source, or shared auth filter is needed. The route has no application auth by default. Apps that need authentication must provide it.
 
@@ -134,12 +134,9 @@ Pantheon improves itself through its own Forge on the `pantheon` Space. Self-wor
 | `web/src/main.tsx`, `App.tsx`, `index.css` | Boot, top-level Stream shell, overlays, theme, and global styles. |
 | `web/src/api.ts` | Typed API client, SSE and realtime subscriptions, token storage. |
 | `web/src/agents.ts`, `runCards.ts`, `suggest.ts`, `utils.ts` | Agent rendering and names, run card models, ghost-text suggestions, formatting helpers. |
-| `web/src/components/StreamView.tsx`, `StepRail.tsx`, `ActionRail.tsx`, `NowRunningBar.tsx`, `Markdown.tsx` | Stream conversation, live Step Rail, actions, running status, markdown rendering. |
-| `web/src/components/ForgeView.tsx` | Forge change graph, Diff/Steps/X-Ray tabs, symbols search, Land, Undo, Freeze, Fork, delivery history. |
-| `web/src/components/QuotasDrawer.tsx`, `PolicyDrawer.tsx`, `SettingsDrawer.tsx` | Quota pools with local 429 tracking note, role policies, settings, Passkeys, Push, agents. |
-| `web/src/components/BrainDrawer.tsx`, `ProjectDrawer.tsx`, `ProjectsView.tsx`, `AgentDiveView.tsx`, `ArtifactDrawer.tsx`, `CompareDrawer.tsx`, `PeekDialog.tsx` | Spaces, Brain claims, Agent dive, artifact inspect, model compare, side peek. |
-| `web/src/components/MorningRevealCard.tsx`, `ProjectsView.tsx`, `LivingPreviewCard.tsx`, `ArenaCard.tsx`, `Play` views | Cook reveal, Space management, previews, Arenas and Sketches. |
-| `web/src/components/BlockedBanner.tsx`, `AppDialogs.tsx`, `SignInScreen.tsx`, `RunCardRow.tsx` | Blocked decisions, dialogs, auth, run cards. |
+| `web/src/components/StreamView.tsx`, `RunCardRow.tsx`, `QuestionDock.tsx`, `web/src/Markdown.tsx` | One chat pane with work cards, live links and docked questions. |
+| `web/src/components/AgentDiveView.tsx`, `LivingPreviewCard.tsx` | Agent outcomes, previews, steps and helpers. |
+| `web/src/components/QuotasDrawer.tsx`, `PeekDialog.tsx`, `MorningRevealCard.tsx`, `SignInScreen.tsx` | Quotas, side questions, overnight results and sign in. |
 | `web/src/sync/localStore.ts`, `auth/passkey.ts` | IndexedDB offline sync store and WebAuthn Passkey PRF client helper. |
 
 ### Chart templates

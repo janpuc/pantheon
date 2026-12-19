@@ -16,7 +16,7 @@ import (
 	"github.com/janpuc/pantheon/internal/router"
 )
 
-func TestMicroEndpointsAndNextStepSuggest(t *testing.T) {
+func TestMicroEndpoints(t *testing.T) {
 	ctx := context.Background()
 	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -116,13 +116,13 @@ func TestMicroEndpointsAndNextStepSuggest(t *testing.T) {
 		t.Fatalf("unexpected tab title: %+v", r4)
 	}
 
-	// 5. Next-step suggest works cleanly with empty prefix.
-	r5 := post("/api/v1/stream/suggest", map[string]any{
-		"mode":           "next_step",
-		"prefix":         "Fixed auth.go handler",
-		"last_local_cmd": "git status (exit 0)",
-	})
-	if r5["suffix"] != "run go test" {
-		t.Fatalf("unexpected next_step suffix: %+v", r5)
+}
+
+func TestStreamSuggestRejectsRemovedNextStepMode(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", strings.NewReader(`{"mode":"next_step"}`))
+	w := httptest.NewRecorder()
+	(&Server{}).handleSuggestStream()(w, r)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("next step mode status = %d, body = %s", w.Code, w.Body)
 	}
 }

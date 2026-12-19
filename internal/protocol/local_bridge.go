@@ -275,7 +275,8 @@ func buildCodeModeBatchPrompt(hasLocalBridge bool) string {
 	var b strings.Builder
 	b.WriteString("Built-in APIs inside execute_code, no discover_apis needed:\n")
 	b.WriteString("- Spaces: pantheon.createProject({id?, name, repo_url?, default_branch?, stage?}), listProjects(), getProject(id), deleteProject(id), readState(project?), whereWeAre(spaceId)\n")
-	b.WriteString("- Work: pantheon.startRun(projectId, prompt, repoUrl?) changes files in a Space. getRun(runId), steerRun(runId, note, immediate?), cancelRun(runId, reason?), listChanges(opts?), landChange(ref), undoChange(ref), listDecisions()\n")
+	b.WriteString("- Work: pantheon.startRun(projectId, prompt, repoUrl?, opts?) changes files in a Space. When asked to build and go live, pass {live: true} in opts. The Agent deploys after landing and an already live Space updates after each landing. For existing landed code, call makeSpaceLive directly and report its URL. Once work is started, acknowledge it and end the turn. Do not schedule follow-ups or poll getRun. Cards update on their own. Use getRun(runId) only for an explicit status request. steerRun(runId, note, immediate?), cancelRun(runId, reason?), listChanges(opts?), landChange(ref), undoChange(ref), listDecisions()\n")
+	b.WriteString("- Navigation: when the user asks to go to a Space or see an Agent, call pantheon.navigate({space_id}) or pantheon.navigate({run_id}) with the resolved ID.\n")
 	b.WriteString("- Space git, read only: pantheon.gitLog(spaceId, limit?), pantheon.gitShow(spaceId, ref), pantheon.gitRead(spaceId, path, ref?)\n")
 	b.WriteString("- Play: pantheon.startSketch(prompt, opts?), promoteSketch(id, opts?), startArena(prompt, opts?), pickArena(id, opts?)\n")
 	b.WriteString("- Flow: pantheon.startCook(spaceId, goal, opts?), makeSpaceLive(spaceId, opts?), addCheckedRule(spaceId, title, kind, spec), listRules(spaceId?), setRule(ruleId, enabled), addWatcher(spaceId, kind, opts?), listWatchers(spaceId?)\n")

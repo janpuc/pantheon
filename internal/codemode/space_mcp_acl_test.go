@@ -168,14 +168,10 @@ func TestCodeModeBoundSpaceMCPLookupFailsClosed(t *testing.T) {
 
 type recordingForkStarter struct {
 	forkCalls int
-	last      ForkRunRequest
+	last      StartRunRequest
 }
 
-func (r *recordingForkStarter) StartRun(_ context.Context, projectID, prompt, _ string, budget brain.RunBudget) (*brain.Run, error) {
-	return &brain.Run{ID: "run-old", ProjectID: projectID, Status: "queued", Brief: prompt, Budget: budget}, nil
-}
-
-func (r *recordingForkStarter) StartForkRun(_ context.Context, req ForkRunRequest) (*brain.Run, error) {
+func (r *recordingForkStarter) StartRun(_ context.Context, req StartRunRequest) (*brain.Run, error) {
 	r.forkCalls++
 	r.last = req
 	return &brain.Run{ID: "run-fork", ProjectID: req.ProjectID, Status: "queued", Brief: req.Prompt, Budget: req.Budget}, nil

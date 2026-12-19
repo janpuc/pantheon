@@ -251,6 +251,23 @@ func (s *Server) turnCandidates(ctx context.Context, workRole router.Role, req c
 	return cands
 }
 
+// ACP can report a generated MCP wrapper file as a tool call. Use the same
+// action names as direct Code Mode calls instead of showing the runner path.
+func normalizeChatToolTitle(title string) string {
+	name := strings.ToLower(strings.ReplaceAll(title, "\\", "/"))
+	if !strings.Contains(name, ".gemini/antigravity-cli/") {
+		return title
+	}
+	switch {
+	case strings.Contains(name, "execute code"), strings.Contains(name, "execute_code"):
+		return "execute_code"
+	case strings.Contains(name, "discover apis"), strings.Contains(name, "discover_apis"):
+		return "discover_apis"
+	default:
+		return "Code Mode"
+	}
+}
+
 func calcTurnSpeed(turnStart, firstTokenAt time.Time, tokens int, minSec float64) (ttftMs int64, tokSec float64) {
 	total := time.Since(turnStart)
 	const maxRealisticTokSec = 500.0
@@ -487,12 +504,21 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 					}
 					emit("delta", map[string]any{"text": ev.Text, "ttft_ms": ttftMs, "elapsed_ms": time.Since(turnStart).Milliseconds(), "approx_tokens": approxTok, "tok_per_sec": tokSec})
 				}
-			case "tool_start":
+			case "tool_start", "tool_result":
 				emittedAnyOutput = true
-				fanOut("TOOL_CALL_START", "tool_start", map[string]any{"tool_call_id": ev.ToolCallID, "tool_name": ev.ToolName, "args": ev.ToolArgs})
-			case "tool_result":
-				emittedAnyOutput = true
-				fanOut("TOOL_CALL_RESULT", "tool_result", map[string]any{"tool_call_id": ev.ToolCallID, "tool_name": ev.ToolName, "result": ev.ToolResult})
+				title := normalizeChatToolTitle(ev.ToolName)
+				payload := map[string]any{"tool_call_id": ev.ToolCallID, "tool_name": title}
+				if ev.Type == "tool_start" {
+					if !strings.Contains(ev.ToolArgs, ".gemini/antigravity-cli/") {
+						payload["args"] = ev.ToolArgs
+					}
+					fanOut("TOOL_CALL_START", ev.Type, payload)
+				} else {
+					if !strings.Contains(ev.ToolResult, ".gemini/antigravity-cli/") {
+						payload["result"] = ev.ToolResult
+					}
+					fanOut("TOOL_CALL_RESULT", ev.Type, payload)
+				}
 			}
 		})
 		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) || err != nil && engine.ClassifyError(err, 0).Code == engine.ErrCodeCancelled {
@@ -553,6 +579,16 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 		return &engine.TurnResult{Dispatches: finishedDispatches}, ee
 	}
 	res.Dispatches = finishedDispatches
+	for i := range res.ToolTraces {
+		trace := &res.ToolTraces[i]
+		trace.Name = normalizeChatToolTitle(trace.Name)
+		if strings.Contains(string(trace.Arguments), ".gemini/antigravity-cli/") {
+			trace.Arguments = nil
+		}
+		if strings.Contains(trace.Output, ".gemini/antigravity-cli/") {
+			trace.Output = ""
+		}
+	}
 	s.finalizeMouthTurn(ctx, req, dec, res, turnID, msgID, model, fallbackFrom, packet, history, recalledClaims, streamedThinking.String(), turnStart, firstTokenAt)
 	turnSpan.SetAttr("model", model)
 	turnSpan.SetAttr("in_tok", res.InputTokens)

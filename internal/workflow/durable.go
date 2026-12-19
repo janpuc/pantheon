@@ -58,10 +58,18 @@ func (m *Manager) runDurably(ctx context.Context, in RunInput) {
 	}
 	followErr := error(nil)
 	if err == nil && verdict != nil && verdict.Success {
-		m.sparkToLiveStep(in, step)
-		if cerr := m.followDeliveryCI(in, step, ctxSleep(ctx)); cerr != nil && ctx.Err() == nil {
-			followErr = cerr
-			m.Logger.Warn("CI follow-up stopped", "run_id", in.RunID, "err", cerr)
+		followErr = m.sparkToLiveStep(in, step)
+		if errors.Is(followErr, errLiveAwaitingLand) {
+			if err := m.Brain.Store.WaitRunDispatchForLand(ctx, in.RunID); err != nil && ctx.Err() == nil {
+				m.Logger.Warn("could not save pending live intent", "run_id", in.RunID, "err", err)
+			}
+			return
+		}
+		if followErr == nil {
+			followErr = m.followDeliveryCI(in, step, ctxSleep(ctx))
+		}
+		if followErr != nil && ctx.Err() == nil {
+			m.Logger.Warn("delivery follow-up stopped", "run_id", in.RunID, "err", followErr)
 		}
 	}
 	cleanCtx := context.WithoutCancel(ctx)

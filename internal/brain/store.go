@@ -433,6 +433,9 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.addColumn(ctx, "projects", "live_check_json", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
+	if err := s.addColumn(ctx, "projects", "live_url", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 	for column, definition := range map[string]string{
 		"command":        "TEXT NOT NULL DEFAULT ''",
 		"rule":           "TEXT NOT NULL DEFAULT ''",
@@ -450,6 +453,9 @@ func (s *Store) migrate(ctx context.Context) error {
 		return err
 	}
 	if err := s.addColumn(ctx, "run_dispatches", "completed_at", "TIMESTAMP NULL"); err != nil {
+		return err
+	}
+	if err := s.addColumn(ctx, "run_dispatches", "awaiting_land", "BOOLEAN NOT NULL DEFAULT FALSE"); err != nil {
 		return err
 	}
 	for column, definition := range map[string]string{
@@ -485,12 +491,12 @@ func (s *Store) migrate(ctx context.Context) error {
 
 // --- Projects ---
 
-const projectCols = `id, name, stage, repo_url, default_branch, manifest_json, resume_json, wake_condition, last_touched_at, created_at, updated_at, delivery, delivery_exclude_paths_json, live_check_json`
+const projectCols = `id, name, stage, repo_url, default_branch, manifest_json, resume_json, wake_condition, last_touched_at, created_at, updated_at, delivery, delivery_exclude_paths_json, live_check_json, live_url`
 
 func scanProject(r rowScanner) (Project, error) {
 	var p Project
 	var stage, manifestJSON, resumeJSON, excludeJSON, liveCheckJSON string
-	if err := r.Scan(&p.ID, &p.Name, &stage, &p.RepoURL, &p.DefaultBranch, &manifestJSON, &resumeJSON, &p.WakeCondition, &p.LastTouchedAt, &p.CreatedAt, &p.UpdatedAt, &p.Delivery, &excludeJSON, &liveCheckJSON); err != nil {
+	if err := r.Scan(&p.ID, &p.Name, &stage, &p.RepoURL, &p.DefaultBranch, &manifestJSON, &resumeJSON, &p.WakeCondition, &p.LastTouchedAt, &p.CreatedAt, &p.UpdatedAt, &p.Delivery, &excludeJSON, &liveCheckJSON, &p.LiveURL); err != nil {
 		return p, err
 	}
 	setProjectStage(&p, ProjectStage(stage))
@@ -549,15 +555,15 @@ func upsertProjectTx(ctx context.Context, tx *sql.Tx, s *Store, p *Project) erro
 	if p.LiveCheck != nil {
 		liveCheckJSON = marshalJSON(p.LiveCheck)
 	}
-	_, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(NULLIF(?, ''), 'auto'), ?, ?)
-		ON CONFLICT(id) DO UPDATE SET name=excluded.name, stage=excluded.stage, repo_url=excluded.repo_url,
+	_, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(NULLIF(?, ''), 'auto'), ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET name=excluded.name, stage=excluded.stage, repo_url=excluded.repo_url, live_url=excluded.live_url,
 		default_branch=excluded.default_branch, manifest_json=excluded.manifest_json,
 		delivery=COALESCE(NULLIF(?, ''), projects.delivery),
 		delivery_exclude_paths_json=CASE WHEN excluded.delivery_exclude_paths_json != '[]' THEN excluded.delivery_exclude_paths_json ELSE projects.delivery_exclude_paths_json END,
 		live_check_json=CASE WHEN excluded.live_check_json != '' THEN excluded.live_check_json ELSE projects.live_check_json END,
 		resume_json=CASE WHEN excluded.resume_json != '' THEN excluded.resume_json ELSE projects.resume_json END,
 		wake_condition=excluded.wake_condition, last_touched_at=excluded.last_touched_at, updated_at=excluded.updated_at`),
-		p.ID, p.Name, string(p.Stage), p.RepoURL, p.DefaultBranch, marshalJSON(p.Manifest), marshalJSON(p.Resume), p.WakeCondition, p.LastTouchedAt, p.CreatedAt, p.UpdatedAt, p.Delivery, marshalStringSlice(p.DeliveryExcludePaths), liveCheckJSON, p.Delivery)
+		p.ID, p.Name, string(p.Stage), p.RepoURL, p.DefaultBranch, marshalJSON(p.Manifest), marshalJSON(p.Resume), p.WakeCondition, p.LastTouchedAt, p.CreatedAt, p.UpdatedAt, p.Delivery, marshalStringSlice(p.DeliveryExcludePaths), liveCheckJSON, p.LiveURL, p.Delivery)
 	return err
 }
 
@@ -594,9 +600,9 @@ func (s *Store) CreateProject(ctx context.Context, p *Project) error {
 	if p.LiveCheck != nil {
 		liveCheckJSON = marshalJSON(p.LiveCheck)
 	}
-	res, err := s.exec(ctx, `INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+	res, err := s.exec(ctx, `INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
 		p.ID, p.Name, string(p.Stage), p.RepoURL, p.DefaultBranch, marshalJSON(p.Manifest), marshalJSON(p.Resume), p.WakeCondition,
-		p.LastTouchedAt, p.CreatedAt, p.UpdatedAt, delivery, marshalStringSlice(p.DeliveryExcludePaths), liveCheckJSON)
+		p.LastTouchedAt, p.CreatedAt, p.UpdatedAt, delivery, marshalStringSlice(p.DeliveryExcludePaths), liveCheckJSON, p.LiveURL)
 	if err != nil {
 		return err
 	}
@@ -613,12 +619,51 @@ func (s *Store) CreateProject(ctx context.Context, p *Project) error {
 
 // UpsertProjectWithOrderedEvents writes a Space and its ordered events in one transaction.
 func (s *Store) UpsertProjectWithOrderedEvents(ctx context.Context, p *Project, events []OrderedEventInput) ([]OrderedEvent, error) {
+	return s.upsertProjectWithEvents(ctx, p, events, nil)
+}
+
+// SaveLiveApp commits the stage and the Stream card together. Only the transition from
+// no URL to a live URL produces a card, so deploy retries and redeploys do not add noise.
+func (s *Store) SaveLiveApp(ctx context.Context, p *Project, event OrderedEventInput, origin *RunOrigin) error {
+	var cards []runCardEntry
+	if p.LiveURL != "" {
+		cards = runCardEntries(origin, NewID(), RunCard{SpaceID: p.ID, State: "live", URL: p.LiveURL, Text: p.Name + " is live"})
+	}
+	_, err := s.upsertProjectWithEvents(ctx, p, []OrderedEventInput{event}, cards)
+	return err
+}
+
+func (s *Store) upsertProjectWithEvents(ctx context.Context, p *Project, events []OrderedEventInput, cards []runCardEntry) ([]OrderedEvent, error) {
 	now := time.Now().UTC()
 	if err := normalizeProject(p, now); err != nil {
 		return nil, err
 	}
 	var appended []OrderedEvent
+	var inserted []runCardEntry
 	if err := s.writeTx(ctx, func(tx *sql.Tx) error {
+		if len(cards) != 0 {
+			res, err := tx.ExecContext(ctx, s.rebind(`UPDATE projects SET live_url = ? WHERE id = ? AND live_url = ''`), p.LiveURL, p.ID)
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				for _, card := range cards {
+					added, err := card.insert(ctx, func(ctx context.Context, query string, args ...any) (sql.Result, error) {
+						return tx.ExecContext(ctx, s.rebind(query), args...)
+					})
+					if err != nil {
+						return err
+					}
+					if added {
+						inserted = append(inserted, card)
+					}
+				}
+			}
+		}
 		if err := upsertProjectTx(ctx, tx, s, p); err != nil {
 			return err
 		}
@@ -648,6 +693,9 @@ func (s *Store) UpsertProjectWithOrderedEvents(ctx context.Context, p *Project, 
 	}
 	for _, ev := range appended {
 		s.emitOrderedPulse(ev)
+	}
+	for _, card := range inserted {
+		s.notify(ctx, PulseStreamEvent, card.project, card.id)
 	}
 	s.notify(ctx, PulseProjectUpdated, p.ID, p.ID)
 	return appended, nil
@@ -703,7 +751,7 @@ func (s *Store) UpdateProjectStage(ctx context.Context, id string, stage Project
 	}
 	stage = normalizeProjectStage(stage)
 	now := time.Now().UTC()
-	if err := s.execErr(ctx, `UPDATE projects SET stage = ?, wake_condition = ?, last_touched_at = ?, updated_at = ? WHERE id = ?`, string(stage), wakeCondition, now, now, id); err != nil {
+	if err := s.execErr(ctx, `UPDATE projects SET stage = ?, live_url = CASE WHEN ? = 'live' THEN live_url ELSE '' END, wake_condition = ?, last_touched_at = ?, updated_at = ? WHERE id = ?`, string(stage), string(stage), wakeCondition, now, now, id); err != nil {
 		return err
 	}
 	s.notify(ctx, PulseProjectUpdated, id, id)
@@ -1739,7 +1787,7 @@ func (s *Store) SplitProject(ctx context.Context, sourceID string, req SplitProj
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		srcResume := marshalJSON(ProjectResume{CurrentState: fmt.Sprintf("Split %s into dedicated project %s.", newName, newID), NextSuggestedAction: "Continue work on remaining tasks or open /in " + newID + ".", UpdatedAt: now})
 		newResume := marshalJSON(ProjectResume{CurrentState: fmt.Sprintf("Split from project %s (%d repo(s), %d task(s), %d claim(s)).", sourceID, len(movedRepos), len(req.TaskIDs), len(req.ClaimIDs)), NextSuggestedAction: "Mount /in " + newID + " in Stream or trigger a focused build.", UpdatedAt: now})
-		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, 'auto', '[]', '')`), newID, newName, string(src.Stage), newRepoURL, newBranch, marshalJSON(newManifest), newResume, now, now, now); err != nil {
+		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, 'auto', '[]', '', '')`), newID, newName, string(src.Stage), newRepoURL, newBranch, marshalJSON(newManifest), newResume, now, now, now); err != nil {
 			return fmt.Errorf("create split project %s: %w", newID, err)
 		}
 		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE projects SET repo_url=?, manifest_json=?, resume_json=?, updated_at=?, last_touched_at=? WHERE id=?`), src.RepoURL, marshalJSON(src.Manifest), srcResume, now, now, sourceID); err != nil {

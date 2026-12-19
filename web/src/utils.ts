@@ -34,6 +34,7 @@ export interface ChatMessage {
   role: "user" | "assistant" | "run";
   text: string;
   run?: RunCard;
+  liveURL?: string;
   dispatches?: DispatchRef[];
   thinking?: string;
   think_duration_ms?: number;

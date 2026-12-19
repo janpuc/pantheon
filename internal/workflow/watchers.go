@@ -197,6 +197,26 @@ func (m *Manager) runWatcher(ctx context.Context, w brain.Watcher, now time.Time
 		}
 		return m.handleWatcherFinding(ctx, w, cfg, fingerprint, finding)
 	case "live":
+		if m.LiveApps.Enabled && strings.HasPrefix(w.ID, liveWatcherPrefix) {
+			project, err := m.Brain.Store.GetProject(ctx, w.SpaceID)
+			if err != nil {
+				return result, err
+			}
+			if project.LiveURL != "" {
+				source, err := m.detectLiveSource(ctx, w.SpaceID)
+				if err != nil {
+					return result, err
+				}
+				if source.commit != cfg.Commit {
+					live, err := m.MakeSpaceLive(ctx, MakeLiveInput{SpaceID: w.SpaceID})
+					if err != nil {
+						return result, err
+					}
+					result.Detail = live.Warning
+					return result, nil
+				}
+			}
+		}
 		return m.runCheckWatcher(ctx, w, cfg)
 	case "schedule":
 		slot := scheduleSlot(w, now)

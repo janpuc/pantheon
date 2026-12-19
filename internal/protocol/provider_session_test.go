@@ -40,7 +40,7 @@ func TestStreamAndSuggestUseDistinctProviderSessions(t *testing.T) {
 		{"chat", `{"message":"Build a sample"}`, chat},
 		{"chat", `{"message":"What changed?","peek":true}`, fast},
 		{"suggest", `{"prefix":"check the "}`, micro},
-		{"suggest", `{"prefix":"check the ","mode":"next_step"}`, micro},
+		{"suggest", `{"prefix":"check the ","mode":"normal"}`, micro},
 	} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/"+tc.path, strings.NewReader(tc.body)))

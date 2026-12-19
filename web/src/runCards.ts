@@ -164,40 +164,35 @@ export function runPhaseWords(phase?: string): string {
   return "Working on it";
 }
 
-// runCardNow is what a live card shows while its run works.
-export function runCardNow(change: ForgeChange | undefined, step: RunStep | undefined): string {
-  switch (change?.status) {
-    case "gate":
-      return "Waiting for a decision in the history";
-    case "conflict":
-      return "Hit a conflict, open the history to resolve it";
-    case "frozen":
-      return "Paused";
-    case undefined:
-    case "forging":
-      return runPhaseWords(step?.phase || change?.current_step);
+// runStepWords uses the tool name and primary argument, never the recorded output.
+export function runStepWords(step?: RunStep): string {
+  if (!step || step.phase !== "tool") return runPhaseWords(step?.phase);
+  const [tool, ...words] = (step.summary || "").split(/\s+/);
+  const arg = words.join(" ");
+  const file = (arg.split("/").pop() || "").slice(0, 60);
+  switch (tool) {
+    case "edit_file":
+    case "write_file": return file ? `Editing ${file}` : "Editing files";
+    case "read_file": return file ? `Reading ${file}` : "Reading files";
+    case "list_files": return "Listing files";
+    case "search": return "Searching files";
+    case "run_sensors": return "Running tests";
+    case "run": return /\b(test|vitest|pytest)\b/.test(arg) ? "Running tests" : "Running a command";
+    case "preview":
+    case "check_page": return "Checking the page";
+    case "git_diff": return "Reviewing edits";
+    case "query_logs": return "Checking logs";
+    case "query_metrics": return "Checking metrics";
+    case "finish": return "Wrapping up";
+    default: return "Working on it";
   }
-  return "Finishing up";
 }
 
-// deliveryEventWords says what a delivery event of a change means.
-export function deliveryEventWords(kind: string, detail?: string): string {
-  const words: Record<string, string> = {
-    landed: "Landed on main",
-    mirror_failed: "Could not push to the remote",
-    delivery_failed: "Could not deliver",
-    ci_watching: "Watching CI",
-    ci_passed: "CI passed",
-    ci_failed: "CI failed",
-    ci_unknown: "CI did not finish in time",
-    ci_repair_started: "Started a repair",
-    ci_repair_passed: "The repair passed CI",
-    ci_repair_failed: "The repair failed CI",
-    ci_repair_unknown: "The repair CI did not finish in time",
-    ci_reverted: "Reverted because CI still failed",
-    ci_revert_failed: "Could not revert",
-  };
-  const base = words[kind] || kind.replace(/_/g, " ");
-  const d = (detail || "").split(/\s+/).filter(Boolean).join(" ");
-  return d ? `${base}: ${d}` : base;
+export function runCardNow(change: ForgeChange | undefined, step: RunStep | undefined): string {
+  switch (change?.status) {
+    case "gate": return "Waiting for a decision";
+    case "conflict": return "Needs a conflict resolved";
+    case "frozen": return "Paused";
+  }
+  return step ? runStepWords(step) : runPhaseWords(change?.current_step);
 }

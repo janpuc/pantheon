@@ -372,7 +372,7 @@ func (s *Server) Handler() http.Handler {
 		}), ps("project_id|Space ID, empty for the global Stream", "limit|integer|Maximum events to return"), nil},
 		{"stream.chat", "POST /api/v1/stream/chat", "Send a Stream prompt or quick question", s.handleChat, nil, ps("message*|Prompt text", "project_id|Optional project context", "model|Optional explicit model override", "timezone|IANA time zone for this session", "fork|boolean|Run as quick question without saving to thread", "local_context|object|Optional local workspace metadata and @referenced files")},
 		{"stream.undo", "POST /api/v1/stream/undo", "Undo the last Stream turn", s.handleUndoLastTurn(), nil, ps("session_id|Session ID", "project_id|Optional project ID")},
-		{"stream.suggest", "POST /api/v1/stream/suggest", "Suggest inline ghost-text completion for the Stream composer", s.handleSuggestStream(), nil, ps("project_id|Optional mounted project ID for hot context", "prefix*|Current composer text before the cursor", "local_dir|Optional short path or basename of pinned local workspace", "git_branch|Optional active git branch in the pinned local workspace", "recent_files|array|Optional list of up to 6 recently referenced or edited filenames", "last_local_cmd|Optional summary of the most recent local command, exit code, and output snippet", "mode|Optional composer mode: normal, question, command, or next_step")},
+		{"stream.suggest", "POST /api/v1/stream/suggest", "Suggest inline ghost-text completion for the Stream composer", s.handleSuggestStream(), nil, ps("project_id|Optional mounted project ID for hot context", "prefix*|Current composer text before the cursor", "local_dir|Optional short path or basename of pinned local workspace", "git_branch|Optional active git branch in the pinned local workspace", "recent_files|array|Optional list of up to 6 recently referenced or edited filenames", "last_local_cmd|Optional summary of the most recent local command, exit code, and output snippet", "mode|Optional composer mode: normal, question, or command")},
 		{"micro.classify_cmd", "POST /api/v1/micro/classify-cmd", "Classify shell command risk level and produce a concise human gloss", s.handleMicroClassifyCmd(), nil, ps("command*|Shell command to classify", "cwd|Optional working directory")},
 		{"micro.triage_output", "POST /api/v1/micro/triage-output", "Summarize the root cause of a failed local command in 12 words or fewer", s.handleMicroTriageOutput(), nil, ps("command*|Shell command that failed", "exit_code|integer|Non-zero exit code", "output*|Combined command output")},
 		{"micro.tab_title", "POST /api/v1/micro/tab-title", "Generate a concise 2 to 4 word semantic terminal tab title", s.handleMicroTabTitle(), nil, ps("prompt|User prompt", "reply_snippet|Assistant reply snippet", "project|Optional mounted project ID")},
@@ -386,7 +386,7 @@ func (s *Server) Handler() http.Handler {
 		{"runs.list", "GET /api/v1/runs", "List worker runs", listEP("runs", func(r *http.Request) ([]brain.Run, error) {
 			return s.Brain.Store.ListRuns(r.Context(), r.URL.Query().Get("project_id"), 30)
 		}), ps("project_id|Optional project ID filter", "limit|integer|Maximum runs to return"), nil},
-		{"runs.start", "POST /api/v1/runs", "Start a durable worker run", s.handleStartRun(), nil, ps("project_id*|Target project slug", "brief*|Build brief and acceptance criteria", "role|Work role (code or deep)", "model|Optional explicit model override", "request_audit|boolean|Run opt-in cross-family blocker audit after checks", "repo_url|Optional Git repository URL to clone", "branch|Optional Git branch name", "mode|Worker mode override (auto, agent or bundle)", "budget|object|Per-run overrides: max_steps, max_wall_sec, max_tokens, max_input_tokens, max_cost_usd")},
+		{"runs.start", "POST /api/v1/runs", "Start a durable worker run", s.handleStartRun(), nil, ps("project_id*|Target project slug", "brief*|Build brief and acceptance criteria", "role|Work role (code or deep)", "model|Optional explicit model override", "request_audit|boolean|Run opt-in cross-family blocker audit after checks", "repo_url|Optional Git repository URL to clone", "branch|Optional Git branch name", "mode|Worker mode override (auto, agent or bundle)", "live|boolean|Deploy the Space after the change lands", "budget|object|Per-run overrides: max_steps, max_wall_sec, max_tokens, max_input_tokens, max_cost_usd")},
 		{"runs.race", "POST /api/v1/runs/race", "Race two models in parallel worker runs", s.handleStartRace(), nil, ps("project_id*|Target project slug", "brief*|Build brief", "title|Optional race title", "model_a|First model ID", "model_b|Second model ID", "repo_url|Optional Git repository URL", "branch|Optional Git branch")},
 		{"runs.get", "GET /api/v1/runs/{id}", "Get worker run status and verdict", s.handleGetRun(), nil, nil},
 		{"runs.outcome", "GET /api/v1/runs/{id}/outcome", "Get a compact run outcome card computed from existing run, step, Forge, and tool-call rows", s.handleGetRunOutcome(), nil, nil},
@@ -687,8 +687,10 @@ func (s *Server) wrapMiddleware(next http.Handler) http.Handler {
 			r.URL.Path != "/api/v1/realtime" && r.URL.Path != "/api/v1/agui/stream" && r.URL.Path != "/api/v1/events" {
 			if rw.status >= 500 {
 				s.Logger.Error("http_request", "trace_id", tc.TraceID, "method", r.Method, "path", redact.RedactText(r.URL.Path), "status", rw.status, "duration_ms", dur.Milliseconds())
-			} else if rw.status >= 400 || dur >= time.Second {
+			} else if rw.status >= 400 {
 				s.Logger.Warn("http_request", "trace_id", tc.TraceID, "method", r.Method, "path", redact.RedactText(r.URL.Path), "status", rw.status, "duration_ms", dur.Milliseconds())
+			} else if dur >= time.Second {
+				s.Logger.Info("http_request", "trace_id", tc.TraceID, "method", r.Method, "path", redact.RedactText(r.URL.Path), "status", rw.status, "duration_ms", dur.Milliseconds())
 			}
 		}
 	})

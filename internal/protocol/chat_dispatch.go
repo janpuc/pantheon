@@ -126,6 +126,22 @@ func (t *mouthDispatches) currentOrigin() *brain.RunOrigin {
 
 func (s *Server) withMouthDispatchObserver(ctx context.Context, key string, turn *mouthDispatches) context.Context {
 	ctx = codemode.WithRunOrigin(ctx, turn.currentOrigin())
+	ctx = codemode.WithNavigation(ctx, func(target codemode.NavigationTarget) error {
+		turn.mu.Lock()
+		defer turn.mu.Unlock()
+		if active, ok := s.mouthTurns.Load(key); !ok || active != turn || turn.closed || turn.emit == nil || ctx.Err() != nil {
+			return fmt.Errorf("navigation requires an open Stream")
+		}
+		if target.SpaceID != "" {
+			if _, err := s.Brain.Store.GetProject(ctx, target.SpaceID); err != nil {
+				return fmt.Errorf("Space %q not found", target.SpaceID)
+			}
+		} else if _, err := s.Brain.Store.GetRun(ctx, target.RunID); err != nil {
+			return fmt.Errorf("Agent %q not found", target.RunID)
+		}
+		turn.emit("navigate", target)
+		return nil
+	})
 	return codemode.WithRunDispatchObserver(ctx, func(ctx context.Context, run *brain.Run) {
 		dispatch := engine.TurnDispatch{RunID: run.ID, SpaceID: run.ProjectID, Model: run.Model}
 		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)

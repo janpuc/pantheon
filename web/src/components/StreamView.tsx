@@ -1,17 +1,15 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type MutableRefObject, type RefObject } from "react";
-import { ArrowUp, ArrowUpRight, Check, Copy, Download, FileText, Paperclip, X } from "lucide-react";
-import { spaceStageLabel } from "../utils";
-import { apiFetch, artifactDownloadUrl, ArtifactMeta, authHeaders, DispatchRef, ForgeChange, formatApiError, isTransientStatus, Project, readSSEStream, RunStep, sleepAbortable, ToolTrace, uploadArtifact, type AgentV2, type Arena, type MorningReveal, type PreviewV2, type V2Event, type WhereWeAreCard } from "../api";
-import { agentDisplayName, eventAgentID, eventNarration, fieldString, formatAgentElapsed, isAgentActive, orderedLiveAgents, previewsForAgent, streamPreviewList } from "../agents";
-import { ArenaCard } from "./ArenaCard";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type RefObject } from "react";
+import { ArrowUp, Check, Copy, Download, FileText, Paperclip, X } from "lucide-react";
+import { apiFetch, artifactDownloadUrl, authHeaders, formatApiError, isTransientStatus, readSSEStream, sleepAbortable, uploadArtifact, type ArtifactMeta, type AgentV2, type BlockedItemV2, type DispatchRef, type ForgeChange, type MorningReveal, type Project, type RunStep, type ToolTrace } from "../api";
+import { agentDisplayName } from "../agents";
 import { MorningRevealCard } from "./MorningRevealCard";
 import { RunCardRow } from "./RunCardRow";
-import { LivingPreviewCard } from "./LivingPreviewCard";
-import { LiveActionRail, ThinkingDisclosure } from "../ActionRail";
+import { QuestionDock } from "./QuestionDock";
 import { useGhostAutocomplete } from "../hooks/useGhostAutocomplete";
 import { Markdown } from "../Markdown";
-import { Button, ChevronPulse, OculusBeam, OculusBeamText, shortModelName } from "../ui";
-import { ChatMessage, computeOutputTokensPerSec, extractArtifactRefs, formatFileSize, formatRouteBadge } from "../utils";
+import { Button, ChevronPulse, OculusBeam, OculusBeamText } from "../ui";
+import { computeOutputTokensPerSec, extractArtifactRefs, formatFileSize, formatRouteBadge, type ChatMessage } from "../utils";
+import { runCardEnded } from "../runCards";
 
 function StreamStatusPill({ sending, statusMsg, phase }: { sending: boolean; statusMsg: string; phase: string }) {
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -60,7 +58,7 @@ const StreamMessageRow = memo(function StreamMessageRow({
         <div className="px-4 py-3 text-sm leading-relaxed border-l-2 border-l-[var(--crimson)] bg-[#ef4444]/[0.06] border-y border-r border-[#ef4444]/25 text-[var(--ink-primary)]">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-medium text-[#b91c1c] dark:text-[#f87171]">{m.text || "Model request failed"}</span>
-            {m.error_retryable !== false && !sending && isLast && <Button variant="secondary" size="sm" onClick={() => onUndo(true)} title="Retry failed turn (Alt+R)">Retry</Button>}
+            {m.error_retryable !== false && !sending && isLast && <Button variant="secondary" size="sm" onClick={() => onUndo(true)} title="Retry failed turn">Retry</Button>}
           </div>
           {m.error_detail && m.error_detail.trim() !== m.text.trim() && (
             <div className="mt-2">
@@ -88,7 +86,7 @@ const StreamMessageRow = memo(function StreamMessageRow({
               ))}
             </div>
           )}
-          {m.role === "assistant" && <ThinkingDisclosure thinking={m.thinking} streaming={Boolean(m.streaming && !m.text && !m.tool_traces?.length)} startedAt={m.started_at} thinkDurationMs={m.think_duration_ms} />}
+          {m.thinking && <details className="mb-2 text-xs text-[var(--ink-secondary)]"><summary className="cursor-pointer">Thought</summary><p className="mt-1 whitespace-pre-wrap">{m.thinking}</p></details>}
           {m.role === "assistant" ? <Markdown content={m.text} streaming={m.streaming} /> : <div className="whitespace-pre-wrap">{m.text}</div>}
           {refs.length > 0 && (
             <div className="mt-2.5 pt-2 border-t border-[var(--hairline)] flex flex-wrap gap-2">
@@ -99,7 +97,7 @@ const StreamMessageRow = memo(function StreamMessageRow({
               ))}
             </div>
           )}
-          {m.role === "assistant" && <LiveActionRail traces={m.tool_traces || []} streaming={m.streaming} startedAt={m.started_at} tokensPerSec={safeTokPerSec} durationMs={m.duration_ms} hideThinkingPlaceholder />}
+          {m.tool_traces?.length ? <details className="mt-2 text-xs text-[var(--ink-secondary)]"><summary className="cursor-pointer">Tools</summary><ul className="mt-1 space-y-1">{m.tool_traces.map((tool, i) => <li key={i}>{tool.name === "execute_code" ? "Running script" : tool.name === "discover_apis" ? "Finding tools" : tool.name}</li>)}</ul></details> : null}
         </div>
       )}
 
@@ -122,8 +120,8 @@ const StreamMessageRow = memo(function StreamMessageRow({
           )}
           {!sending && isLast && (
             <span className="ml-auto inline-flex items-center gap-3">
-              <button onClick={() => onUndo(false)} title="Undo last turn (Alt+Z)" className="cr-press py-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer">Undo</button>
-              <button onClick={() => onUndo(true)} title="Retry last turn (Alt+R)" className="cr-press py-1 text-[var(--oculus)] hover:underline cursor-pointer">Retry</button>
+              <button onClick={() => onUndo(false)} title="Undo last turn" className="cr-press py-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer">Undo</button>
+              <button onClick={() => onUndo(true)} title="Retry last turn" className="cr-press py-1 text-[var(--oculus)] hover:underline cursor-pointer">Retry</button>
             </span>
           )}
         </div>
@@ -142,11 +140,6 @@ function applyStreamEvent(m: ChatMessage, ev: string, p: Record<string, unknown>
       return { ...m, work_role: String(p.role || m.work_role || ""), model: String(p.model || m.model || ""), route_reason: String(p.route_reason || m.route_reason || ""), quota_warning: String(p.quota_warning || m.quota_warning || "") };
     case "status":
       return p.model ? { ...m, model: String(p.model) } : m;
-    case "dispatch": {
-      const d = p as unknown as DispatchRef;
-      if (!d.run_id || m.dispatches?.some((x) => x.run_id === d.run_id)) return m;
-      return { ...m, dispatches: [...(m.dispatches || []), d] };
-    }
     case "thought":
       return p.text ? { ...m, thinking: (m.thinking || "") + String(p.text) } : m;
     case "delta": {
@@ -192,208 +185,33 @@ interface StreamViewProps {
   messages: ChatMessage[];
   setMessages: React.Dispatch<React.SetStateAction<ChatMessage[]>>;
   mountedProject: string;
+  project?: Project;
   projects: Project[];
   foregroundModel?: string;
   autocompleteEnabled: boolean;
-  peekOpen: boolean;
   composerInputRef: RefObject<HTMLInputElement | null>;
-  undoRetryRef: MutableRefObject<(retryAfter?: boolean) => Promise<void>>;
   onOpenPeek: (question?: string) => void;
   onRefresh: () => Promise<void>;
-  // onTurnSettled reloads the conversation after a turn that started work, so its run card shows.
   onTurnSettled: () => void;
   forgeChanges: ForgeChange[];
   activeSteps: Record<string, RunStep>;
   agents: AgentV2[];
-  previews: PreviewV2[];
-  events: V2Event[];
-  arena?: Arena | null;
   reveal?: MorningReveal | null;
   onDismissReveal: () => void;
-  whereWeAre?: WhereWeAreCard | null;
-  onDismissWhereWeAre: () => void;
-  onPickArena: (agentID: string) => Promise<void>;
-  onRemixArena: (instruction: string) => Promise<void>;
-  onDiveAgent: (agent: AgentV2) => void;
+  question?: BlockedItemV2;
+  firstQuestion?: BlockedItemV2;
+  onQuestion: (id: string) => void;
+  onAnswer: (item: BlockedItemV2, value: string) => Promise<void>;
+  onOpenAgent: (id: string) => void;
+  onNavigate: (target: { space_id?: string; run_id?: string }) => void;
   onCommand: (text: string) => boolean;
-  onOpenHistory: (changeId?: string) => void;
-  onUndoChange: (changeId: string, label: string) => Promise<void>;
   showToast: (msg: string) => void;
 }
 
-// DispatchRow shows work the Mouth just started until its run card arrives.
-function DispatchRow({ d }: { d: DispatchRef }) {
-  return (
-    <div className="flex items-center gap-2 px-4 py-2 text-xs border border-dashed border-[var(--hairline-strong)] text-[var(--ink-secondary)]">
-      <ArrowUpRight className="w-3.5 h-3.5 text-[var(--oculus)]" />
-      <span className="font-medium text-[var(--ink-primary)]">Started</span>
-      <span className="truncate">{[d.display_id, d.title].filter(Boolean).join("  ") || "work"}</span>
-    </div>
-  );
-}
-
-// LiveAgentRows shows active Agents above the composer. Tapping one dives into its stream.
-function LiveAgentRows({ agents, previews, onDive }: { agents: AgentV2[]; previews: PreviewV2[]; onDive: (agent: AgentV2) => void }) {
-  const [now, setNow] = useState(() => Date.now());
-  const rows = useMemo(() => orderedLiveAgents(agents), [agents]);
-  useEffect(() => {
-    if (rows.length === 0) return;
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [rows.length]);
-  if (rows.length === 0) return null;
-  return (
-    <div className="border border-[var(--hairline)] bg-[var(--stone-1)]/95 max-h-44 overflow-y-auto min-w-0" data-agent-rows>
-      {rows.map(({ agent, depth }) => {
-        const name = agentDisplayName(agent);
-        const model = shortModelName(agent.model);
-        const previewReady = previewsForAgent(previews, agent).length > 0;
-        const waitingForYou = agent.status === "waiting";
-        const action = agent.latest_step_summary || (waitingForYou ? (previewReady ? "Preview ready" : "Waiting for you") : isAgentActive(agent.status) ? "Working" : agent.status) || "Working";
-        const elapsed = waitingForYou ? "" : formatAgentElapsed(agent.started_at, agent.finished_at, now);
-        return (
-          <button
-            key={agent.id || agent.name}
-            type="button"
-            onClick={() => onDive(agent)}
-            className="cr-press w-full min-h-[40px] flex items-center gap-2 pr-2.5 py-1.5 text-left border-b last:border-b-0 border-[var(--hairline)] hover:bg-[var(--stone-2)]/60 cursor-pointer min-w-0"
-            style={{ paddingLeft: `${12 + Math.min(depth, 3) * 14}px` }}
-            title={`Dive into ${name}`}
-            data-agent-row={agent.id || agent.name}
-          >
-            <span className={`shrink-0 w-1.5 h-1.5 rounded-full ${isAgentActive(agent.status) ? "bg-[var(--oculus)]" : "bg-[var(--ink-muted)]"}`} />
-            <span className="shrink-0 tabular-nums text-xs font-medium max-w-[28%] truncate">{name}</span>
-            {model && <span className="shrink-0 font-mono text-xs text-[var(--ink-muted)] max-w-[72px] truncate">{model}</span>}
-            <span className="flex-1 min-w-0 truncate text-xs text-[var(--ink-secondary)]">{action}</span>
-            {previewReady && (
-              <span className="shrink-0 inline-flex items-center gap-1 tabular-nums text-xs text-emerald-600 dark:text-emerald-400">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                <span className="hidden sm:inline">Preview</span>
-              </span>
-            )}
-            <span className="shrink-0 tabular-nums text-xs text-[var(--ink-secondary)]">{elapsed}</span>
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-function ResultEventRow({ event, agents }: { event: V2Event; agents: AgentV2[] }) {
-  const id = eventAgentID(event);
-  const agent = agents.find((item) => item.id === id || item.name.toLowerCase() === id.toLowerCase());
-  const title = agent ? agentDisplayName(agent) : "Agent";
-  const summary = fieldString(event.data, "summary", "text") || eventNarration(event).replace(/^Result\s+/, "");
-  return (
-    <div className="border border-[var(--hairline)] border-l-2 border-l-[var(--oculus)] bg-white dark:bg-[#111319]/60 px-3 py-2 text-xs flex items-center gap-2 min-w-0">
-      <span className="shrink-0 tabular-nums text-xs font-semibold text-[var(--oculus)]">Result</span>
-      <span className="shrink-0 font-medium max-w-[40%] truncate">{title}</span>
-      <span className="flex-1 min-w-0 truncate text-[var(--ink-secondary)]">{summary}</span>
-    </div>
-  );
-}
-
-function WhereWeAreStrip({ card, onDismiss }: { card: WhereWeAreCard; onDismiss: () => void }) {
-  const stage = (card.stage || "idea").trim();
-  const lastLanded = (card.last_landed || "").trim() || "none yet";
-  const activeAgents = (card.active_agents || []).filter(Boolean);
-  const active = activeAgents.length ? activeAgents.join(", ") : "none";
-  let next = "Type to continue";
-  if ((card.open_blocked || 0) > 0) next = `Answer ${card.open_blocked} Blocked`;
-  else if (activeAgents.length > 0) next = "Watch active Agents";
-  else if ((card.latest_preview || "").trim()) next = "Open latest Preview";
-  return (
-    <section data-where-we-are aria-label="Where we are" className="border border-[var(--hairline)] bg-[var(--stone-1)]/80 px-3 py-2 text-xs flex items-start justify-between gap-2 min-w-0">
-      <div className="min-w-0 space-y-0.5">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="shrink-0 tabular-nums text-xs text-[var(--oculus)]">Where we are</span>
-          <span className="shrink-0 font-medium">{stage}</span>
-          <span className="truncate text-[var(--ink-secondary)]">Last landed  {lastLanded}</span>
-        </div>
-        <div className="flex items-center gap-2 min-w-0 text-xs text-[var(--ink-secondary)]">
-          <span className="truncate">Active  {active}</span>
-          <span className="shrink-0 text-[var(--oculus)]">Next  {next}</span>
-        </div>
-      </div>
-      <button
-        type="button"
-        onClick={onDismiss}
-        aria-label="Dismiss Where-We-Are"
-        title="Dismiss Where-We-Are"
-        className="cr-press shrink-0 min-w-[40px] min-h-[40px] -my-2 -mr-2 inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
-      >
-        <X className="w-4 h-4" />
-      </button>
-    </section>
-  );
-}
-
-// StreamHome opens an empty Stream on work in progress: what runs, what waits for you and the
-// Spaces touched last. A first visit with nothing yet gets one line on how to start.
-function StreamHome({ mountedProject, projects, agents, forgeChanges, onOpen }: {
-  mountedProject: string;
-  projects: Project[];
-  agents: AgentV2[];
-  forgeChanges: ForgeChange[];
-  onOpen: (text: string) => boolean;
-}) {
-  const running = agents.filter((a) => isAgentActive(a.status) && (!mountedProject || a.space_id === mountedProject));
-  const waiting = forgeChanges.filter((c) => (c.status === "ready" || c.status === "gate") && (!mountedProject || c.space_id === mountedProject));
-  const touched = (p: Project) => p.last_touched_at || p.updated_at || p.created_at || "";
-  const recent = projects.slice().sort((a, b) => touched(b).localeCompare(touched(a))).slice(0, 6);
-  const mounted = projects.find((p) => p.id === mountedProject);
-  if (!running.length && !waiting.length && (mountedProject || !recent.length)) {
-    return (
-      <div className="pt-10 max-w-xl text-sm text-[var(--ink-secondary)]">
-        <p className="text-[var(--ink-primary)] font-medium">{mounted ? `Working in ${mounted.name || mounted.id}` : "Nothing here yet"}</p>
-        <p className="mt-1">{mounted ? "Messages here go to this Space. Describe a change and Pantheon builds it." : "Describe an app below and Pantheon builds it, or ask a question."} Press ? for a side question that stays out of the Stream.</p>
-      </div>
-    );
-  }
-  const row = "cr-press w-full flex items-baseline justify-between gap-4 py-2 text-left border-b border-[var(--hairline)] hover:bg-[var(--stone-1)] cursor-pointer";
-  return (
-    <div className="pt-6 space-y-6 text-sm">
-      {mounted && <p className="text-[var(--ink-secondary)]">Working in <span className="text-[var(--ink-primary)] font-medium">{mounted.name || mounted.id}</span>. Messages here go to this Space.</p>}
-      {running.length > 0 && (
-        <section aria-label="Running">
-          <h2 className="text-xs text-[var(--ink-muted)] mb-1">Running</h2>
-          {running.slice(0, 5).map((a) => (
-            <button key={a.id} type="button" className={row} onClick={() => onOpen(`/in ${a.id}`)}>
-              <span className="truncate">{agentDisplayName(a)}</span>
-              <span className="shrink-0 text-xs text-[var(--ink-muted)] tabular-nums">{formatAgentElapsed(a.started_at, a.finished_at)}</span>
-            </button>
-          ))}
-        </section>
-      )}
-      {waiting.length > 0 && (
-        <section aria-label="Waiting for you">
-          <h2 className="text-xs text-[var(--ink-muted)] mb-1">Waiting for you</h2>
-          {waiting.slice(0, 5).map((c) => (
-            <button key={c.id} type="button" className={row} onClick={() => onOpen("/changes")}>
-              <span className="truncate">{c.title || c.summary || c.display_id}</span>
-              <span className="shrink-0 text-xs text-[var(--amber)]">{c.status === "gate" ? "Needs a decision" : "Ready to land"}</span>
-            </button>
-          ))}
-        </section>
-      )}
-      {!mountedProject && recent.length > 0 && (
-        <section aria-label="Spaces">
-          <h2 className="text-xs text-[var(--ink-muted)] mb-1">Spaces</h2>
-          {recent.map((p) => (
-            <button key={p.id} type="button" className={row} onClick={() => onOpen(`/in ${p.id}`)}>
-              <span className="truncate">{p.name || p.id}</span>
-              <span className="shrink-0 text-xs text-[var(--ink-muted)]">{spaceStageLabel(p)}</span>
-            </button>
-          ))}
-        </section>
-      )}
-    </div>
-  );
-}
-
 export default function StreamView({
-  messages, setMessages, mountedProject, projects, foregroundModel, autocompleteEnabled, peekOpen, composerInputRef, undoRetryRef, onOpenPeek, onRefresh, onTurnSettled,
-  forgeChanges, activeSteps, agents, previews, events, arena, reveal, onDismissReveal, whereWeAre, onDismissWhereWeAre, onPickArena, onRemixArena, onDiveAgent, onCommand, onOpenHistory, onUndoChange, showToast,
+  messages, setMessages, mountedProject, project, projects, foregroundModel, autocompleteEnabled,
+  composerInputRef, onOpenPeek, onRefresh, onTurnSettled, forgeChanges, activeSteps, agents,
+  reveal, onDismissReveal, question, firstQuestion, onQuestion, onAnswer, onOpenAgent, onNavigate, onCommand, showToast,
 }: StreamViewProps) {
   const [composer, setComposer] = useState("");
   const [forkMode, setForkMode] = useState(false);
@@ -403,13 +221,6 @@ export default function StreamView({
   const [uploadingFiles, setUploadingFiles] = useState(false);
   const [uploadingNames, setUploadingNames] = useState<string[]>([]);
   const [dragOver, setDragOver] = useState(false);
-  const [whereHidden, setWhereHidden] = useState(false);
-
-  useEffect(() => {
-    setWhereHidden(false);
-  }, [mountedProject, whereWeAre?.space_id]);
-  const showWhereWeAre = Boolean(whereWeAre) && !whereHidden && composer.trim() === "";
-
   const streamAbortRef = useRef<AbortController | null>(null);
   const streamEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -498,8 +309,22 @@ export default function StreamView({
 
           await readSSEStream(resp.body, (ev, p) => {
             if (ev === "status" && p.message) setStreamStatusMsg(String(p.message));
-            if (["thought", "delta", "tool_start", "tool_result", "done"].includes(ev)) { received = true; if (ev !== "tool_result") setStreamStatusMsg(""); }
+            if (["thought", "delta", "tool_start", "tool_result", "dispatch", "navigate", "done"].includes(ev)) { received = true; if (ev !== "tool_result") setStreamStatusMsg(""); }
             if (ev === "done" || ev === "error") { sawTerminal = true; setStreamStatusMsg(""); }
+            if (ev === "navigate") {
+              onNavigate({ space_id: typeof p.space_id === "string" ? p.space_id : undefined, run_id: typeof p.run_id === "string" ? p.run_id : undefined });
+              return;
+            }
+            if (ev === "dispatch") {
+              const d = p as unknown as DispatchRef;
+              if (d.run_id) setMessages((prev) => prev.some((m) => m.run?.runId === d.run_id) ? prev : [...prev, {
+                id: `run-${d.run_id}`, role: "run", text: "", run: {
+                  runId: d.run_id, spaceId: d.space_id || mountedProject, state: "started", text: d.title || "",
+                  startedAt: new Date().toISOString(), forks: [], changeId: d.change_id, displayId: d.display_id,
+                },
+              }]);
+              return;
+            }
             patchReply((m) => applyStreamEvent(m, ev, p));
           });
 
@@ -522,7 +347,7 @@ export default function StreamView({
       // Run cards written during the turn were not loaded while it streamed.
       window.setTimeout(onTurnSettled, 0);
     }
-  }, [composer, pendingAttachments, sending, syncPrev, dismissGhost, forkMode, onOpenPeek, setMessages, mountedProject, foregroundModel, onTurnSettled, onCommand]);
+  }, [composer, pendingAttachments, sending, syncPrev, dismissGhost, forkMode, onOpenPeek, setMessages, mountedProject, foregroundModel, onTurnSettled, onCommand, onNavigate]);
 
   const handleUndo = useCallback(async (retryAfter = false) => {
     if (sending) return;
@@ -543,8 +368,6 @@ export default function StreamView({
     } else showToast("Undid last turn");
   }, [sending, messages, mountedProject, dismissGhost, showToast, sendPrompt, onRefresh, syncPrev, composerInputRef]);
 
-  undoRetryRef.current = handleUndo;
-
   const activePhase = useMemo(() => {
     if (!sending) return "";
     const last = [...messages].reverse().find((m) => m.role === "assistant");
@@ -552,37 +375,15 @@ export default function StreamView({
     return last.text.trim() ? "Writing" : last.tool_traces?.length ? "Running tools" : last.thinking?.trim() ? "Thinking" : "Recalling";
   }, [sending, messages]);
 
-  const cardRuns = useMemo(() => {
-    const ids = new Set<string>();
-    for (const m of messages) if (m.run) { ids.add(m.run.runId); m.run.forks.forEach((f) => ids.add(f.id)); }
-    return ids;
-  }, [messages]);
-
   const changeFor = useCallback((changeId?: string, runId?: string) => forgeChanges.find((c) => (changeId && c.id === changeId) || (runId && c.run_id === runId)), [forgeChanges]);
-
-  // Run cards sit below their reply, so Undo and Retry follow the last message that is not a card.
   const lastTurnIdx = messages.reduce((last, m, i) => (m.role === "run" ? last : i), -1);
+  const newestFinished = [...messages].reverse().find((m) => m.run && runCardEnded(m.run.state))?.id;
 
   const prevAsstMeta = useMemo(() => {
     let model: string | undefined;
     let role: string | undefined;
     return messages.map((m) => { const prev = { model, role }; if (m.role === "assistant") { model = m.model; role = m.work_role || "chat"; } return prev; });
   }, [messages]);
-
-  const arenaPreviewIDs = useMemo(() => {
-    const status = (arena?.status || "").trim().toLowerCase();
-    if (!arena || status === "picked" || status === "discarded") return new Set<string>();
-    const ids = new Set<string>();
-    for (const variant of [...(arena.variants || []), ...(arena.remixes || [])]) {
-      if (variant.agent_id) ids.add(variant.agent_id);
-    }
-    return ids;
-  }, [arena]);
-  const previewCards = useMemo(
-    () => streamPreviewList(previews, agents).filter((entry) => !entry.preview.agent_id || !arenaPreviewIDs.has(entry.preview.agent_id)),
-    [previews, agents, arenaPreviewIDs]
-  );
-  const resultCards = useMemo(() => events.filter((event) => event.kind.startsWith("result.")).slice(-5), [events]);
 
   return (
     <div
@@ -601,59 +402,28 @@ export default function StreamView({
         </div>
       )}
 
+      {project?.live_url && <a className="mb-2 truncate text-sm text-[var(--oculus)]" href={project.live_url} target="_blank" rel="noreferrer">{project.live_url}</a>}
       <div className="flex-1 min-h-0 overflow-y-auto space-y-4 pb-4 min-w-0">
         {reveal ? <MorningRevealCard reveal={reveal} onDismiss={onDismissReveal} /> : null}
-        {showWhereWeAre && whereWeAre ? (
-          <WhereWeAreStrip
-            card={whereWeAre}
-            onDismiss={() => { setWhereHidden(true); onDismissWhereWeAre(); }}
-          />
-        ) : null}
-        {messages.length === 0 && (
-          <StreamHome
-            mountedProject={mountedProject}
-            projects={projects}
-            agents={agents}
-            forgeChanges={forgeChanges}
-            onOpen={(text) => onCommand(text)}
-          />
-        )}
-        {messages.map((m, idx) => m.role === "run" && m.run ? (
-          <RunCardRow key={m.id} card={m.run} change={changeFor(m.run.changeId, m.run.runId)} step={activeSteps[m.run.runId]} mountedProject={mountedProject} onUndo={onUndoChange} onOpenHistory={onOpenHistory} />
-        ) : (
-          <div key={m.id} className="space-y-2">
-            <StreamMessageRow message={m} prevAsstModel={prevAsstMeta[idx].model} prevAsstRole={prevAsstMeta[idx].role} isLast={idx === lastTurnIdx} sending={sending} onUndo={handleUndo} />
-            {(m.dispatches || []).filter((d) => !cardRuns.has(d.run_id)).map((d) => <DispatchRow key={d.run_id} d={d} />)}
+        {messages.length === 0 && !mountedProject && !reveal && (
+          <div className="grid min-h-full place-content-center text-[var(--oculus)]">
+            <OculusBeam variant="shaft" tone="oculus" label="Pantheon" />
           </div>
+        )}
+        {messages.map((m, idx) => m.liveURL ? (
+          <a key={m.id} href={m.liveURL} target="_blank" rel="noreferrer" className="block truncate px-4 py-2 text-sm text-[var(--oculus)]" data-live-card>● {m.text} · {m.liveURL}</a>
+        ) : m.run ? (
+          <RunCardRow key={m.id} card={m.run} change={changeFor(m.run.changeId, m.run.runId)} step={activeSteps[m.run.runId]} showPreview={newestFinished === m.id} onOpen={onOpenAgent} />
+        ) : (
+          <StreamMessageRow key={m.id} message={m} prevAsstModel={prevAsstMeta[idx].model} prevAsstRole={prevAsstMeta[idx].role} isLast={idx === lastTurnIdx} sending={sending} onUndo={handleUndo} />
         ))}
-        {arena && <ArenaCard arena={arena} onPick={onPickArena} onRemix={onRemixArena} />}
-        {resultCards.length > 0 && (
-          <section className="space-y-1.5" aria-label="Results">
-            {resultCards.map((event, index) => (
-              <ResultEventRow key={event.seq > 0 ? `result-${event.seq}` : `result-${index}`} event={event} agents={agents} />
-            ))}
-          </section>
-        )}
-        {previewCards.length > 0 && (
-          <section className="space-y-2" aria-label="Living previews" data-stream-previews>
-            {previewCards.map(({ preview, title, model }) => (
-              <LivingPreviewCard
-                key={preview.id || preview.agent_id || preview.url}
-                title={title}
-                url={preview.url}
-                agentID={preview.agent_id}
-                artifactID={preview.artifact_id}
-                status={preview.status}
-                model={model}
-              />
-            ))}
-          </section>
-        )}
         <div ref={streamEndRef} />
       </div>
 
       <div className="shrink-0 border-t border-[var(--hairline)] bg-[var(--stone-0)]/95 pt-2 pb-1 space-y-2 min-w-0">
-        <LiveAgentRows agents={agents} previews={previews} onDive={onDiveAgent} />
+        {firstQuestion && <QuestionDock key={question?.id || firstQuestion.id} item={question || firstQuestion} open={Boolean(question)}
+          onOpen={() => onQuestion(firstQuestion.id)} onClose={() => { onQuestion(""); window.requestAnimationFrame(() => composerInputRef.current?.focus()); }}
+          onAnswer={onAnswer} />}
         {(pendingAttachments.length > 0 || uploadingFiles) && (
           <div className="flex flex-wrap items-center gap-2 px-1 min-w-0">
             {uploadingFiles && (uploadingNames.length ? uploadingNames : ["file"]).map((fname, idx) => (
@@ -672,20 +442,27 @@ export default function StreamView({
           </div>
         )}
 
-        <form onSubmit={(e: FormEvent) => { e.preventDefault(); void sendPrompt(); }} className={`relative overflow-hidden bg-[var(--stone-1)] border p-1.5 flex items-center gap-1.5 transition-colors duration-150 min-w-0 ${(sending && streamStatusMsg) || forkMode ? "border-amber-500/55" : sending ? "border-[var(--oculus)]/55" : "border-[var(--hairline)]"}`}>
+        <form onSubmit={(e: FormEvent) => { e.preventDefault(); void sendPrompt(); }} className={`${question ? "hidden" : "flex"} relative overflow-hidden bg-[var(--stone-1)] border p-1.5 items-center gap-1.5 transition-colors duration-150 min-w-0 ${(sending && streamStatusMsg) || forkMode ? "border-amber-500/55" : sending ? "border-[var(--oculus)]/55" : "border-[var(--hairline)]"}`}>
           {(sending || uploadingFiles) && <OculusBeam variant="hairline" tone={sending && streamStatusMsg ? "amber" : "oculus"} thickness={2} className="absolute inset-x-0 top-0 z-20" />}
           <input ref={fileInputRef} type="file" multiple className="hidden" onChange={(e) => { if (e.target.files?.length) { void handleUploadFiles(e.target.files); e.target.value = ""; } }} />
           <button type="button" onClick={() => fileInputRef.current?.click()} title="Attach files or camera photo (or drag and drop, or paste)" aria-label="Attach files" className="cr-press shrink-0 min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)] cursor-pointer"><Paperclip className="w-4 h-4" /></button>
-          <button type="button" onClick={() => setForkMode((f) => { if (!f) composerInputRef.current?.focus(); return !f; })} title="Side question (? on an empty draft or Alt+/)" aria-label="Ask a side question" className={`cr-press shrink-0 min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-xs tabular-nums font-semibold cursor-pointer ${forkMode || peekOpen ? "bg-amber-500/15 text-[var(--amber)] border border-amber-500/35" : "text-[var(--ink-secondary)] hover:bg-[var(--stone-2)]"}`}>?</button>
+          <button type="button" onClick={() => setForkMode((f) => { if (!f) composerInputRef.current?.focus(); return !f; })} title="Side question" aria-label="Ask a side question" className={`cr-press shrink-0 min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-xs tabular-nums font-semibold cursor-pointer ${forkMode ? "bg-amber-500/15 text-[var(--amber)] border border-amber-500/35" : "text-[var(--ink-secondary)] hover:bg-[var(--stone-2)]"}`}>?</button>
           <div className="relative flex-1 min-w-0 flex items-center">
             {ghostSuffix && (
               <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex items-center px-1.5 py-2 text-[16px] sm:text-sm whitespace-pre overflow-hidden select-none">
                 <span className="invisible">{composer}</span><span className="text-[var(--ink-secondary)] opacity-55 truncate">{ghostSuffix}</span>
               </div>
             )}
-            <input ref={composerInputRef} value={composer} onChange={(e) => { const next = e.target.value; if (next.trim() && whereWeAre && !whereHidden) setWhereHidden(true); handleChange(next); }} onKeyDown={handleKeyDown} onPaste={(e: ClipboardEvent) => { if (e.clipboardData?.files?.length) { e.preventDefault(); void handleUploadFiles(e.clipboardData.files); } }} placeholder={forkMode ? "Quick question" : mountedProject ? `Message /in ${mountedProject}` : "Message Pantheon"} className="relative z-10 w-full min-w-0 bg-transparent text-[16px] sm:text-sm px-1.5 py-2 focus:outline-none" />
+            <input ref={composerInputRef} value={composer} onChange={(e) => handleChange(e.target.value)} onKeyDown={(e) => {
+              if (e.key === "Tab" && !e.shiftKey && firstQuestion) { e.preventDefault(); onQuestion(firstQuestion.id); return; }
+              if (e.key === "Tab" && !e.shiftKey && (composer.trim() === "" || !ghostSuffix)) {
+                const cards = document.querySelectorAll<HTMLButtonElement>("[data-run-card] button");
+                if (cards.length) { e.preventDefault(); cards[cards.length - 1].focus(); return; }
+              }
+              handleKeyDown(e);
+            }} onPaste={(e: ClipboardEvent) => { if (e.clipboardData?.files?.length) { e.preventDefault(); void handleUploadFiles(e.clipboardData.files); } }} placeholder={forkMode ? "Quick question" : mountedProject ? `Message ${project?.name || mountedProject}` : "Message Pantheon"} className="relative z-10 w-full min-w-0 bg-transparent text-[16px] sm:text-sm px-1.5 py-2 focus:outline-none" />
           </div>
-          {ghostSuffix && !sending && <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={acceptFull} title="Accept suggestion (Right Arrow or Shift+Tab, Tab for next word)" aria-label="Accept suggestion" className="cr-press shrink-0 min-w-[40px] min-h-[40px] px-2 inline-flex items-center justify-center border border-[var(--hairline-strong)] bg-[var(--stone-2)] text-xs tabular-nums text-[var(--ink-secondary)] hover:text-[var(--oculus)] cursor-pointer">→</button>}
+          {ghostSuffix && !sending && <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={acceptFull} title="Accept suggestion" aria-label="Accept suggestion" className="cr-press shrink-0 min-w-[40px] min-h-[40px] px-2 inline-flex items-center justify-center border border-[var(--hairline-strong)] bg-[var(--stone-2)] text-xs tabular-nums text-[var(--ink-secondary)] hover:text-[var(--oculus)] cursor-pointer">→</button>}
           <StreamStatusPill sending={sending} statusMsg={streamStatusMsg} phase={activePhase} />
           {sending ? (
             <Button variant="danger" onClick={() => { streamAbortRef.current?.abort(); showToast("Stopped stream"); }} title="Stop streaming" className="shrink-0 min-w-[40px] min-h-[40px] px-0"><X className="w-4 h-4" /></Button>
@@ -693,7 +470,7 @@ export default function StreamView({
             <Button type="submit" variant="primary" disabled={!composer.trim() && !pendingAttachments.length} className="shrink-0 min-w-[40px] min-h-[40px] px-0"><ArrowUp className="w-4 h-4" /></Button>
           )}
         </form>
-        {ghostSuffix && !sending && <div className="hidden sm:flex items-center justify-end px-2 text-xs tabular-nums text-[var(--ink-secondary)] whitespace-pre">Tab word   → accept   Esc dismiss</div>}
+
       </div>
     </div>
   );

@@ -158,7 +158,7 @@ func TestCodeModeMCPKeysFiveRolesAndPantheonHelpers(t *testing.T) {
 	for _, want := range []string{
 		"'fast' | 'code' | 'deep' | 'chat'",
 		"recall(query: string, scope?: string, limit?: number)",
-		"startRun(projectId: string, prompt: string, repoUrl?: string, budget?:",
+		"startRun(projectId: string, prompt: string, repoUrl?: string, opts?:",
 		"getRun(runId: string)",
 		"listDecisions()",
 		"cancelRun(runId: string, reason?: string)",
