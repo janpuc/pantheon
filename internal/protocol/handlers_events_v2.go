@@ -390,6 +390,13 @@ func (s *Server) handleAnswerBlockedV2() http.HandlerFunc {
 			writeDomainError(w, http.StatusInternalServerError, err)
 			return
 		}
+		if item.IsQuestion() && s.Workflows != nil {
+			var text string
+			if json.Unmarshal(answer, &text) != nil {
+				text = string(answer)
+			}
+			s.Workflows.RelayAnswer(r.Context(), *item, text)
+		}
 		writeJSON(w, http.StatusOK, item)
 	}
 }

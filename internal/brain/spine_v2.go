@@ -125,7 +125,17 @@ type BlockedItem struct {
 	OpenedAt   time.Time       `json:"opened_at"`
 	ClosedAt   *time.Time      `json:"closed_at,omitempty"`
 	AnswerJSON json.RawMessage `json:"answer_json,omitempty"`
+	// Options and Default make a Question. The work goes on with the Default and an answer
+	// redirects it. Any other Kind is Blocked and the work waits.
+	Options []string `json:"options,omitempty"`
+	Default string   `json:"default,omitempty"`
 }
+
+// KindQuestion is a non-blocking question about a preference or an ambiguity.
+const KindQuestion = "question"
+
+// IsQuestion tells a Question, which never stops the work, from a Blocked item, which does.
+func (b BlockedItem) IsQuestion() bool { return b.Kind == KindQuestion && b.Default != "" }
 
 // GuardOverride is a durable single-use override scoped to one Agent and exact command hash.
 type GuardOverride struct {
@@ -594,18 +604,26 @@ func (s *Store) CompleteToolCall(ctx context.Context, agentID string, seq, epoch
 	})
 }
 
-const blockedCols = `id, space_id, agent_id, kind, title, body, resume, opened_at, closed_at, answer_json, command, rule`
+const blockedCols = `id, space_id, agent_id, kind, title, body, resume, opened_at, closed_at, answer_json, command, rule, options_json, default_answer`
 
 func scanBlockedItem(r rowScanner) (BlockedItem, error) {
 	var b BlockedItem
-	var answer string
-	if err := r.Scan(&b.ID, &b.SpaceID, &b.AgentID, &b.Kind, &b.Title, &b.Body, &b.Resume, &b.OpenedAt, &b.ClosedAt, &answer, &b.Command, &b.Rule); err != nil {
+	var answer, options string
+	if err := r.Scan(&b.ID, &b.SpaceID, &b.AgentID, &b.Kind, &b.Title, &b.Body, &b.Resume, &b.OpenedAt, &b.ClosedAt, &answer, &b.Command, &b.Rule, &options, &b.Default); err != nil {
 		return b, err
 	}
+	unmarshalInto(options, &b.Options)
 	if strings.TrimSpace(answer) != "" {
 		b.AnswerJSON = json.RawMessage(answer)
 	}
 	return b, nil
+}
+
+// insertBlockedTx is the one insert of a blocked_items row.
+func (s *Store) insertBlockedTx(ctx context.Context, tx *sql.Tx, item *BlockedItem) error {
+	_, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO blocked_items (`+blockedCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`),
+		item.ID, item.SpaceID, item.AgentID, item.Kind, item.Title, item.Body, item.Resume, item.OpenedAt, jsonText(item.AnswerJSON, ""), item.Command, item.Rule, marshalStringSlice(item.Options), item.Default)
+	return err
 }
 
 // OpenBlockedItem inserts an open Blocked item and emits blocked.opened in the same transaction.
@@ -628,8 +646,7 @@ func (s *Store) OpenBlockedItem(ctx context.Context, item *BlockedItem) error {
 	item.ClosedAt = nil
 	var ev OrderedEvent
 	err := s.writeTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO blocked_items (`+blockedCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`),
-			item.ID, item.SpaceID, item.AgentID, item.Kind, item.Title, item.Body, item.Resume, item.OpenedAt, jsonText(item.AnswerJSON, ""), item.Command, item.Rule)
+		err := s.insertBlockedTx(ctx, tx, item)
 		if err != nil {
 			return err
 		}
@@ -952,8 +969,7 @@ func (s *Store) RecordGuardRefusal(ctx context.Context, spaceID, agentID, cmd, r
 	}
 	var events []OrderedEvent
 	err = s.writeTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO blocked_items (`+blockedCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, '', ?, ?)`),
-			item.ID, item.SpaceID, item.AgentID, item.Kind, item.Title, item.Body, item.Resume, item.OpenedAt, item.Command, item.Rule); err != nil {
+		if err := s.insertBlockedTx(ctx, tx, item); err != nil {
 			return err
 		}
 		ev, err := s.appendOrderedEventTx(ctx, tx, OrderedEventInput{SpaceID: item.SpaceID, AgentID: item.AgentID, Kind: EventGuardRefused, Data: refusalData})

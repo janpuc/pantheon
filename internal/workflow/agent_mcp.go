@@ -211,6 +211,9 @@ func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base st
 	opts.AskAdvisor = func(ctx context.Context, kind, question, evidence string) (string, error) {
 		return m.adviseAgent(ctx, in, a, kind, question, evidence)
 	}
+	opts.AskUser = func(ctx context.Context, question string, options []string, def string) (string, error) {
+		return m.askUser(ctx, in, question, options, def)
+	}
 	opts.PublishPreview = func(ctx context.Context, req agenttools.PreviewRequest) (agenttools.PreviewResult, error) {
 		return m.publishAgentPreview(ctx, in, h, req)
 	}

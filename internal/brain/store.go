@@ -423,8 +423,10 @@ func (s *Store) migrate(ctx context.Context) error {
 		return err
 	}
 	for column, definition := range map[string]string{
-		"command": "TEXT NOT NULL DEFAULT ''",
-		"rule":    "TEXT NOT NULL DEFAULT ''",
+		"command":        "TEXT NOT NULL DEFAULT ''",
+		"rule":           "TEXT NOT NULL DEFAULT ''",
+		"options_json":   "TEXT NOT NULL DEFAULT '[]'",
+		"default_answer": "TEXT NOT NULL DEFAULT ''",
 	} {
 		if err := s.addColumn(ctx, "blocked_items", column, definition); err != nil {
 			return err

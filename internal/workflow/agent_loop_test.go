@@ -53,7 +53,7 @@ func TestAgentWorkflowEditsRepairsAndReplays(t *testing.T) {
 			requests = append(requests, req)
 		}
 		mu.Unlock()
-		if len(req.Tools) == 0 || !strings.Contains(req.Messages[0].Content, "Forge worker") || !strings.Contains(req.Messages[0].Content, "Repository rule for test") || !strings.Contains(req.Messages[1].Content, "Space Brain rule for test") {
+		if len(req.Tools) == 0 || !strings.Contains(req.Messages[0].Content, "Pantheon agent") || !strings.Contains(req.Messages[0].Content, "Repository rule for test") || !strings.Contains(req.Messages[1].Content, "Space Brain rule for test") {
 			t.Errorf("missing tool schema or prompt context: %+v", req.Messages)
 		}
 		if req.Model != primary {

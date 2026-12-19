@@ -16,6 +16,7 @@ type WhereWeAreCard struct {
 	LastLanded    string       `json:"last_landed,omitempty"`
 	ActiveAgents  []string     `json:"active_agents"`
 	OpenBlocked   int          `json:"open_blocked"`
+	OpenQuestions int          `json:"open_questions"`
 	LatestPreview string       `json:"latest_preview,omitempty"`
 	Summary       string       `json:"summary"`
 	UpdatedAt     time.Time    `json:"updated_at"`
@@ -124,7 +125,14 @@ func (e *Engine) SynthesizeWhereWeAre(ctx context.Context, spaceID string) (*Whe
 		return nil, err
 	}
 
-	card := &WhereWeAreCard{SpaceID: spaceID, Stage: project.Stage, ActiveAgents: []string{}, OpenBlocked: len(blocked)}
+	card := &WhereWeAreCard{SpaceID: spaceID, Stage: project.Stage, ActiveAgents: []string{}}
+	for _, b := range blocked {
+		if b.IsQuestion() {
+			card.OpenQuestions++
+		} else {
+			card.OpenBlocked++
+		}
+	}
 	updated := project.UpdatedAt
 	var lastEventStage ProjectStage
 	for _, ev := range events {
@@ -219,6 +227,9 @@ func whereWeAreSummary(name, spaceID string, card *WhereWeAreCard) string {
 	}
 	if card.OpenBlocked > 0 {
 		parts = append(parts, fmt.Sprintf("%d open Blocked items.", card.OpenBlocked))
+	}
+	if card.OpenQuestions > 0 {
+		parts = append(parts, fmt.Sprintf("%d questions open.", card.OpenQuestions))
 	}
 	if card.LatestPreview != "" {
 		parts = append(parts, "Latest preview: "+card.LatestPreview+".")

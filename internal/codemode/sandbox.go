@@ -579,6 +579,8 @@ declare const pantheon: {
   startCook(spaceId: string, goal: string, opts?: { until_at?: string; max_pool_used_pct?: number; max_runs?: number }): any;
   makeSpaceLive(spaceId: string, opts?: { slug?: string; dry_run?: boolean }): any;
   addCheckedRule(spaceId: string, title: string, kind: 'regex_forbid' | 'regex_require' | 'path_forbid' | 'command', spec: { pattern?: string; patterns?: string[]; paths?: string[]; command?: string; message?: string }): { rule: any };
+  // Ask the user a preference question with options. The conversation goes on with the default.
+  ask(question: string, options: string[], defaultOption: string): { id: string };
   listRules(spaceId?: string): Array<{ id: string; title: string; kind: string; enabled: boolean }>;
   setRule(ruleId: string, enabled: boolean): any;
   listWatchers(spaceId?: string): Array<any>;
@@ -1645,6 +1647,21 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 				return nil, err
 			}
 			return map[string]any{"rule": rule}, nil
+		}),
+		"ask": bindHostMethod(3, true, func(a hostArgs) (any, error) {
+			var options []string
+			if err := a.jsonInto(1, &options); err != nil || len(options) < 2 || len(options) > 9 {
+				return nil, fmt.Errorf("pantheon.ask needs two to nine options")
+			}
+			q, def := router.RedactSecrets(a.trimStr(0, "")), a.trimStr(2, "")
+			if q == "" || def == "" {
+				return nil, fmt.Errorf("pantheon.ask needs a question and a default")
+			}
+			item := &brain.BlockedItem{SpaceID: req.ProjectID, Kind: brain.KindQuestion, Title: q, Options: options, Default: def, Resume: "chat"}
+			if err := e.Brain.Store.OpenBlockedItem(ctx, item); err != nil {
+				return nil, err
+			}
+			return map[string]string{"id": item.ID}, nil
 		}),
 		"listRules": {softBrain: true, emptyList: true, fn: func(a hostArgs) (any, error) {
 			return e.Brain.Store.ListCheckedRules(ctx, firstStr(a.trimStr(0, ""), req.ProjectID))
