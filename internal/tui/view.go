@@ -92,8 +92,8 @@ func (m *Model) refreshViewportContent() {
 	}
 	if len(m.items) == 0 {
 		vpH := pick(m.viewport.Height > 0, m.viewport.Height, max(4, h-6))
-		forgingTitle, forgeReadyN := m.forgeSanctuaryState()
-		doc := renderEmptyCanvasEmblem(m.theme, w, vpH, m.animFrame, m.streaming, m.keys, forgingTitle, forgeReadyN, !m.anyOverlayOpen())
+		forgingTitle, forgeReadyN := m.emptyStreamWork()
+		doc := renderEmptyCanvasEmblem(m.theme,w,vpH,m.animFrame,m.streaming,forgingTitle,forgeReadyN)
 		extra := m.renderStreamExtras(w)
 		if extra != "" {
 			doc = extra + "\n\n" + doc
@@ -119,13 +119,13 @@ func (m *Model) refreshViewportContent() {
 		return slices.ContainsFunc(m.status.Tanks, func(t EnrichedTank) bool { return t.LogicalModel == model && strings.EqualFold(t.Tier, "frontier") })
 	}
 	doc, toolZones, turnLines, starts := renderStreamDocument(m.theme, m.items, StreamRenderOptions{
-		Width: w, Height: h, FocusedIdx: pick(m.transcriptFocus, m.blockIdx, -1), Compact: h < 24,
+		Width: w, Height: h, FocusedIdx: pick(m.cardSelected,m.cardIdx,-1), Compact: h < 24,
 		DefaultExpanded: m.toolsExpanded, ExpandedTools: m.expandedTools, ExpandedLiveTools: m.expandedLiveTools,
 		ExpandedThinking: m.expandedThinking, ExpandedMemories: m.expandedMemories, SpinnerView: OculusArcSpinner(m.animFrame),
 		Project: m.project, Pulse: m.pulse(), Frame: m.animFrame, BaseURL: baseURL, PinnedDir: m.pinnedDir, HereDir: m.hereDir(), HoveredTarget: m.hoveredTarget,
 		DefaultModel: m.foregroundModel(), Now: m.now(), Keys: m.keys, Cache: m.streamCache, KittyCache: m.kittyCache,
 		InlineImagesEnabled: m.inlineImagesEnabled, ModelName: m.displayModelName, IsFrontier: isFrontier,
-		ResolveRunCard: m.resolveRunCard, Questions: m.cardQuestionLines,
+		ResolveRunCard:m.resolveRunCard, Questions:m.renderAnsweredQuestions,
 	})
 	if extra := m.renderStreamExtras(w); extra != "" {
 		doc += "\n\n" + extra
@@ -198,7 +198,7 @@ func (m Model) hasActiveRuns() bool {
 	return len(m.activeWorkerRuns()) > 0 || (m.status != nil && m.status.ActiveRuns > 0)
 }
 func (m Model) emptyCanvasVisible() bool {
-	return len(m.items) == 0 && !m.palette.Open && !m.usageOpen && !m.shortcutsOpen && !m.peek.Open && !m.bootSplashActive && !m.sanctuaryActive
+	return len(m.items) == 0 && !m.palette.Open && !m.usageOpen && !m.shortcutsOpen && !m.peek.Open && !m.bootSplashActive && m.focusedAgentID==""
 }
 func (m *Model) trackBgFetch(cmd tea.Cmd) tea.Cmd {
 	if cmd == nil {
@@ -298,8 +298,8 @@ func (m Model) handleWheelScroll(msg tea.MouseMsg, dir, w, h int) (tea.Model, te
 		_, maxS := m.renderCockpit(w, bottom-top)
 		m.scrollOverlay(&m.usageScroll, dir*3, maxS, dir)
 	case m.shortcutsOpen:
-		n := pick(m.keysTab == 0, len(m.shortcutsSelectable(m.shortcutRows())), len(m.settingRows()))
-		m.stepListCursor(&m.keysCursor, dir, n)
+		_,maxS := m.renderShortcuts(w,bottom-top)
+		m.scrollOverlay(&m.shortcutsScroll,dir*3,maxS,dir)
 	case m.peek.Open:
 		vpEndY, _ := m.streamViewportEndY(m.bodyTopY(), w, h)
 		if sheet := m.renderPeekSheet(w, m.layout().bodyH); msg.Y >= vpEndY-len(sheet) {

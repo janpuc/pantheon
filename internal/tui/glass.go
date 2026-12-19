@@ -89,11 +89,6 @@ type flowResultMsg struct {
 	err    error
 }
 
-type whereWeAreMsg struct {
-	spaceID string
-	card    *brain.WhereWeAreCard
-	err     error
-}
 
 func (m Model) v2Available() bool {
 	return m.client != nil && strings.TrimSpace(m.client.BaseURL) != ""
@@ -138,16 +133,6 @@ func waitV2Event(ch <-chan V2Event) tea.Cmd {
 	}
 }
 
-func (m Model) cmdFetchWhereWeAre(spaceID string) tea.Cmd {
-	if !m.v2Available() || strings.TrimSpace(spaceID) == "" {
-		return nil
-	}
-	client, id := m.client, strings.TrimSpace(spaceID)
-	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
-		card, err := client.ResumeSpace(ctx, id)
-		return whereWeAreMsg{spaceID: id, card: card, err: err}
-	})
-}
 
 func (m Model) cmdFetchAgentDetail(ref, spaceID string) tea.Cmd {
 	if !m.v2Available() || strings.TrimSpace(ref) == "" {
@@ -585,10 +570,7 @@ func (m *Model) applyV2Snapshot(snap *V2Snapshot) {
 		return
 	}
 	m.v2Watermark = snap.WatermarkSeq
-	m.spaces = make([]brain.Project, len(snap.Spaces))
-	for i, sp := range snap.Spaces {
-		m.spaces[i] = sp.Project
-	}
+	for _,sp := range snap.Spaces { m.upsertSpace(sp.Space) }
 	if snap.LatestReveal != nil {
 		if key := revealKey(snap.LatestReveal); key != "" && key != m.revealDismissedKey && (m.reveal == nil || key != revealKey(m.reveal)) {
 			m.showReveal(snap.LatestReveal)
@@ -834,38 +816,14 @@ func (m *Model) applyV2Event(ev V2Event) {
 				m.showReveal(&reveal)
 			}
 		}
-	case brain.EventSpaceCreated, brain.EventSpaceUpdated, brain.EventSpaceStage, brain.EventSpaceHealth:
-		var proj brain.Project
-		_ = json.Unmarshal(ev.Data, &proj)
-		if proj.ID == "" {
-			proj.ID = firstNonEmptyString(decodeStringField(fields, "space_id"), decodeStringField(fields, "id"), ev.SpaceID)
-		}
-		if proj.ID != "" {
-			found := false
-			for i := range m.spaces {
-				if m.spaces[i].ID == proj.ID {
-					if proj.Name != "" {
-						m.spaces[i].Name = proj.Name
-					}
-					if proj.Stage != "" {
-						m.spaces[i].Stage = proj.Stage
-					}
-					if proj.DefaultBranch != "" {
-						m.spaces[i].DefaultBranch = proj.DefaultBranch
-					}
-					if !proj.UpdatedAt.IsZero() {
-						m.spaces[i].UpdatedAt = proj.UpdatedAt
-					}
-					found = true
-					break
-				}
-			}
-			if !found && (proj.Name != "" || proj.Stage != "" || !proj.UpdatedAt.IsZero()) {
-				if proj.Name == "" {
-					proj.Name = proj.ID
-				}
-				m.spaces = append(m.spaces, proj)
-			}
+	case brain.EventSpaceCreated,brain.EventSpaceUpdated,brain.EventSpaceStage,brain.EventSpaceHealth:
+		var p Space
+		_ = json.Unmarshal(ev.Data,&p)
+		p.ID = firstNonEmptyString(p.ID,decodeStringField(fields,"space_id"),ev.SpaceID)
+		if ev.Kind==brain.EventSpaceStage { p.LiveURL=decodeStringField(fields,"url") }
+		if p.ID!="" {
+			m.upsertSpace(p)
+			if m.spaceDetail!=nil && m.spaceDetail.Project.ID==p.ID { m.spaceDetail=nil }
 		}
 	}
 	m.refreshAfterV2Change()
@@ -935,6 +893,8 @@ func (m Model) renderBlockedBanner(width int) string {
 }
 
 func (m Model) topBannerLines(width int) []string {
+	if m.focusedAgentID!="" { return nil }
+	if m.project!="" { return m.spaceBannerLines(width) }
 	var lines []string
 	add := func(block string) {
 		if block == "" {
@@ -947,7 +907,6 @@ func (m Model) topBannerLines(width int) []string {
 	}
 	add(m.renderMorningRevealCard(width))
 	add(m.renderBlockedBanner(width))
-	add(m.renderWhereWeAre(width))
 	return lines
 }
 
@@ -968,11 +927,9 @@ func (m Model) morningRevealLines(width int) []string {
 	}
 	header := " " + m.theme.BadgeInfo.Render("Morning Reveal")
 	if goal := strings.TrimSpace(r.Goal); goal != "" {
-		hintW := ansi.StringWidth("  Esc dismiss") + 2
-		avail := max(10, width-ansi.StringWidth(ansi.Strip(header))-hintW)
+		avail := max(10,width-ansi.StringWidth(ansi.Strip(header))-3)
 		header += "  " + m.theme.AsstLabel.Render(clipText(singleLine(goal, 90), avail))
 	}
-	header += "  " + m.theme.MetaText.Render("Esc dismiss")
 	lines := []string{clampPaneLine(header, width)}
 
 	var stats []string
@@ -1061,62 +1018,35 @@ func (m Model) renderMorningRevealCard(width int) string {
 	return strings.Join(lines, "\n")
 }
 
-// whereWeAreLines is the return card shown on /in until the first keystroke: the Space and its
-// stage, what was last said here, and the latest work. Quiet and at most four rows.
-func (m Model) whereWeAreLines(width int) []string {
-	card := m.whereWeAre
-	if card == nil || m.project == "" {
-		return nil
+func (m Model) currentSpace() Space {
+	if m.spaceDetail != nil && m.spaceDetail.Project.ID==m.project { return m.spaceDetail.Project }
+	for _,p := range m.spaces { if p.ID==m.project { return p } }
+	return Space{}
+}
+
+func (m Model) spaceBannerLines(width int) []string {
+	p := m.currentSpace()
+	stage := strings.TrimSpace(string(p.Stage))
+	if url := m.liveURL(m.project); url!="" { stage="live" }
+	var lines []string
+	if stage!="" {
+		icon := "· "
+		if stage=="live" { icon="● " }
+		lines=append(lines," "+m.theme.MetaText.Render(clipText(icon+stage,width-2)))
 	}
-	theme := m.theme
-	_, h := m.dims()
-	head := " " + theme.AsstLabel.Render(m.project) + theme.MetaText.Render(" · "+strings.ToLower(defaultIfEmpty(strings.TrimSpace(card.StageLabel), defaultIfEmpty(strings.TrimSpace(string(card.Stage)), "idea"))))
-	if n := len(card.ActiveAgents); n > 0 {
-		head += theme.MetaText.Render(" · ") + theme.CyanPill.Render(fmt.Sprintf("%d working", n))
-	}
-	if card.OpenQuestions > 0 {
-		head += theme.MetaText.Render(" · ") + theme.AmberPill.Render(pluralize(card.OpenQuestions, "question", "questions"))
-	}
-	if card.OpenBlocked > 0 {
-		head += theme.MetaText.Render(" · ") + theme.AmberPill.Render(fmt.Sprintf("%d blocked", card.OpenBlocked))
-	}
-	lines := []string{clampPaneLine(head, width)}
-	if said := strings.TrimSpace(card.LastSaid); said != "" && h >= 20 {
-		ago := ""
-		if card.LastSaidAt != nil {
-			ago = "  " + formatAgo(*card.LastSaidAt, m.now())
-		}
-		lines = append(lines, clampPaneLine("   "+theme.MetaText.Render("You said ")+theme.TextStyle.Render(clipText(singleLine(said, 160), max(12, width-20-len(ago))))+theme.MetaText.Render(ago), width))
-	}
-	limit := pick(h >= 24, 2, 1)
-	for i, ch := range card.Recent {
-		if i >= limit {
-			break
-		}
-		glyph, word := theme.TextStyle.Render("✓"), "landed"
-		switch ch.Status {
-		case brain.ForgeStatusLanded:
-		case brain.ForgeStatusFailed:
-			glyph, word = theme.BadgeErr.Render("×"), "failed"
-		case brain.ForgeStatusReady:
-			glyph, word = theme.AmberPill.Render("◆"), "ready to land"
-		case brain.ForgeStatusForging:
-			glyph, word = theme.CyanPill.Render("○"), "working"
-		default:
-			glyph, word = theme.MetaText.Render("·"), strings.ToLower(string(ch.Status))
-		}
-		left := "   " + glyph + " " + theme.MetaText.Render(brain.ForgeDisplayID(ch.Number)+" ") + theme.TextStyle.Render(clipText(ch.Title, max(12, width-34)))
-		lines = append(lines, rowWithRight(left, theme.MetaText.Render(word+"  "+formatAgo(ch.UpdatedAt, m.now()))+" ", width))
+	if url:=m.liveURL(m.project); url!="" {
+		lines=append(lines," "+m.theme.MetaText.Render("→ ")+FormatOSC8Link(url,m.theme.TextStyle.Render(clipText(url,width-4))))
 	}
 	return lines
 }
 
-func (m Model) renderWhereWeAre(width int) string {
-	lines := m.whereWeAreLines(width)
-	if len(lines) == 0 {
-		return ""
+func (m Model) liveURL(spaceID string) string {
+	for i:=len(m.items)-1;i>=0;i-- {
+		if c:=m.items[i].RunCard; c!=nil && c.State=="live" && c.SpaceID==spaceID && c.PreviewURL!="" { return c.PreviewURL }
 	}
-	return strings.Join(lines, "\n")
+	if m.spaceDetail!=nil && m.spaceDetail.Project.ID==spaceID && m.spaceDetail.Project.LiveURL!="" { return m.spaceDetail.Project.LiveURL }
+	for _,p:=range m.spaces { if p.ID==spaceID { return p.LiveURL } }
+	return ""
 }
 
 func (m Model) streamBannerHeight(width int) int {
@@ -1267,9 +1197,6 @@ func (m Model) renderStreamExtras(width int) string {
 	if arena := m.renderArenaCard(width); arena != "" {
 		sections = append(sections, arena)
 	}
-	if qs := m.orphanQuestionLines(width); len(qs) > 0 {
-		sections = append(sections, strings.Join(qs, "\n"))
-	}
 	return strings.Join(sections, "\n\n")
 }
 
@@ -1384,6 +1311,11 @@ func (m Model) diveAgent(ag V2Agent) (tea.Model, tea.Cmd) {
 	if ag.ID == "" {
 		ag.ID = id
 	}
+	if m.focusedAgentID=="" {
+		m.chatRestoreY,m.chatAutoScroll = m.viewport.YOffset,m.autoScroll
+		m.cardSelected,m.cardIdx = false,-1
+		m.q.focus,m.q.textMode = "",false
+	}
 	if m.focusedAgentID != "" && !strings.EqualFold(m.focusedAgentID, id) && !m.agentRestoring {
 		m.agentStack = append(m.agentStack, agentFrame{id: m.focusedAgentID, yoff: m.viewport.YOffset})
 	}
@@ -1398,8 +1330,9 @@ func (m Model) diveAgent(ag V2Agent) (tea.Model, tea.Cmd) {
 	if existing := m.agentByRef(id); existing == nil {
 		m.agents = append(m.agents, ag)
 	}
-	m.composer.Focus()
+	m.composer.Blur()
 	m.autoScroll = true
+	m.resizeLayout()
 	m.refreshViewportContent()
 	return m, m.cmdFetchAgentDetail(id, ag.SpaceID)
 }
@@ -1429,8 +1362,12 @@ func (m Model) stepOutAgent() (tea.Model, tea.Cmd) {
 		return m.diveAgent(ag)
 	}
 	m.clearAgentFocus()
+	m.autoScroll = m.chatAutoScroll
+	m.composer.Focus()
+	m.resizeLayout()
 	m.refreshViewportContent()
-	return m, nil
+	if !m.autoScroll { m.viewport.SetYOffset(m.chatRestoreY) }
+	return m,nil
 }
 
 func (m Model) handleV2Snapshot(msg v2SnapshotMsg) (tea.Model, tea.Cmd) {
@@ -1592,13 +1529,7 @@ func (m Model) handlePlayResult(msg playResultMsg) (tea.Model, tea.Cmd) {
 			m.syncProgramStatus()
 			return m, nil
 		}
-		if !slices.ContainsFunc(m.spaces, func(p brain.Project) bool { return p.ID == spaceID }) {
-			proj := brain.Project{ID: spaceID, Name: spaceID, Stage: brain.StageBuilding, DefaultBranch: "main"}
-			if msg.sketch.PromotedSpace != nil {
-				proj = *msg.sketch.PromotedSpace
-			}
-			m.spaces = append(m.spaces, proj)
-		}
+		if msg.sketch.PromotedSpace!=nil { m.upsertSpace(Space{Project:*msg.sketch.PromotedSpace}) }
 		m.notice = "Promoted Sketch to " + spaceID
 		return m.mountProject(spaceID)
 	case playKindArena, playKindPick, playKindRemix:

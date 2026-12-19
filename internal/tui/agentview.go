@@ -388,38 +388,40 @@ func (m Model) agentEvidenceLines(width int) []string {
 	return lines
 }
 
-// handleAgentKey is the whole keyboard of the agent view. It reads and never writes.
-func (m Model) handleAgentKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	key := msg.String()
+func (m Model) agentURL() string {
+	for _,p := range m.focusedAgentPreviews() {
+		if u := resolvePreviewURL(m.baseURL(),p.URL); u!="" { return u }
+	}
+	if idx:=m.runCardItemIdx(m.focusedAgentID); idx>=0 {
+		v:=m.resolveRunCard(*m.items[idx].RunCard)
+		return defaultIfEmpty(v.PreviewURL,m.liveURL(v.SpaceID))
+	}
+	if m.focusedAgent!=nil { return m.liveURL(m.focusedAgent.SpaceID) }
+	return ""
+}
+
+func (m Model) handleAgentAction(action string) (tea.Model,tea.Cmd) {
 	helpers := m.agentHelpers()
-	switch key {
-	case "esc", "left":
-		return m.stepOutAgent()
-	case "end", "G":
+	switch action {
+	case "follow","latest":
 		m.viewport.GotoBottom()
 		m.agentSeen = m.agentStepCount()
-	case "home", "g":
-		m.viewport.GotoTop()
-	case "up", "k":
-		m.viewport.LineUp(1)
-	case "down", "j":
-		m.viewport.LineDown(1)
-	case "pgup":
-		m.viewport.HalfViewUp()
-	case "pgdown", " ":
-		m.viewport.HalfViewDown()
-	case "tab":
-		if len(helpers) > 0 {
-			m.agentHelperIdx = (m.agentHelperIdx + 1) % len(helpers)
+	case "top": m.viewport.GotoTop()
+	case "line_up": m.viewport.LineUp(1)
+	case "line_down": m.viewport.LineDown(1)
+	case "scroll_up": m.viewport.HalfViewUp()
+	case "page_down","scroll_down": m.viewport.HalfViewDown()
+	case "next","prev":
+		if len(helpers)>0 {
+			m.agentHelperIdx=(m.agentHelperIdx+pick(action=="next",1,-1)+len(helpers))%len(helpers)
 			m.refreshViewportContent()
 		}
-	case "enter", "right":
-		if len(helpers) > 0 {
-			return m.diveAgent(helpers[min(m.agentHelperIdx, len(helpers)-1)])
-		}
+	case "open":
+		if len(helpers)>0 { return m.diveAgent(helpers[min(m.agentHelperIdx,len(helpers)-1)]) }
+	case "open_url":
+		if u:=m.agentURL(); u!="" { return m.openClickedLink(LinkHit{Target:u,Kind:"url"}) }
+	case "undo","land": return m.runCardAction(m.focusedAgentID,action)
 	}
-	if m.viewport.AtBottom() {
-		m.agentSeen = m.agentStepCount()
-	}
-	return m, nil
+	if m.viewport.AtBottom() { m.agentSeen=m.agentStepCount() }
+	return m,nil
 }

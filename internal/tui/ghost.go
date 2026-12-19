@@ -11,7 +11,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/janpuc/pantheon/internal/brain"
-	"github.com/janpuc/pantheon/internal/config"
 	"github.com/janpuc/pantheon/internal/localai"
 )
 
@@ -63,7 +62,7 @@ func (c *ghostLRU) Put(key, suffix string, now time.Time) {
 	}
 }
 
-func localGhostMatch(prefix string, history []string, projects []brain.Project) string {
+func localGhostMatch(prefix string, history []string, projects []Space) string {
 	if prefix == "" || strings.Contains(prefix, "\n") {
 		return ""
 	}
@@ -308,10 +307,6 @@ func (m *Model) setComposerValue(val string) {
 func (m *Model) setComposerMode(mode ComposerMode) {
 	if m.composerMode != mode {
 		m.clearGhost()
-		if mode != modeCommand {
-			m.cmdRiskPreview, m.cmdRiskCmd = nil, ""
-		}
-		m.haptics.TriggerModeSwitch()
 	}
 	m.composerMode = mode
 	marker, col := composerModePromptAndColor(mode, m.theme)
@@ -506,20 +501,6 @@ type (
 		delta, full string
 		done        bool
 	}
-	nextStepChipMsg struct {
-		seq         int
-		scope, chip string
-	}
-	cmdRiskMsg struct {
-		seq      int
-		cmd      string
-		risk     localai.CommandRisk
-		approval bool
-	}
-	cmdTriageMsg struct {
-		itemIdx int
-		summary string
-	}
 	semanticTitleMsg        struct{ scope, title string }
 	pendingSecretAttachment struct {
 		Path, Filename, OCRText string
@@ -538,11 +519,10 @@ const (
 	appleRecoveryProbeInterval = 2 * time.Minute
 	ghostDebounceApple         = 60 * time.Millisecond
 	ghostDebounceRemote        = 300 * time.Millisecond
-	cmdRiskDebounce            = 250 * time.Millisecond
 )
 
-func (m *Model) initLocalAI(cfg config.IntelligenceConfig) {
-	m.intelCfg, m.localAI = cfg, nil
+func (m *Model) initLocalAI(provider string) {
+	m.provider, m.localAI = provider, nil
 	m.localAI = m.effectiveLocalAI()
 }
 
@@ -554,7 +534,7 @@ func (m Model) effectiveLocalAI() localai.Provider {
 	if m.client != nil {
 		rc = m.client
 	}
-	return localai.NewProvider(m.intelCfg.EffectiveProvider(), rc)
+	return localai.NewProvider(m.provider, rc)
 }
 
 func (m Model) activeLocalAI() localai.Provider {
@@ -574,7 +554,7 @@ func bindBridgeClassifier(br *LocalBridgeClient, prov localai.Provider) {
 }
 
 func (m Model) shouldScheduleAppleRecoveryProbe() bool {
-	req := localai.NormalizeProviderMode(m.intelCfg.EffectiveProvider())
+	req := localai.NormalizeProviderMode(m.provider)
 	if req != "auto" && req != "apple" {
 		return false
 	}
@@ -598,8 +578,8 @@ func (m Model) handleAppleRecoveryTick() (tea.Model, tea.Cmd) {
 	if !m.shouldScheduleAppleRecoveryProbe() {
 		return m, nil
 	}
-	if st := localai.InspectStatus(m.intelCfg.EffectiveProvider()); st.Active == "apple" && st.AppleAvailable {
-		m.initLocalAI(m.intelCfg)
+	if st := localai.InspectStatus(m.provider); st.Active == "apple" && st.AppleAvailable {
+		m.initLocalAI(m.provider)
 		promoted := m.localAI
 		bindBridgeClassifier(m.bridge, promoted)
 		m.notice = "Apple Neural Engine ready"
@@ -709,20 +689,11 @@ func (m *Model) cmdPostTurnIntelligence(prompt, reply string) tea.Cmd {
 		return nil
 	}
 	var cmds []tea.Cmd
-	if m.autocompleteEnabled && (m.intelCfg.AutocompleteEnabled() || m.intelCfg.NextStepChipEnabled()) {
+	if m.autocompleteEnabled {
 		prewarmReq := m.buildPrewarmRequest(reply)
 		cmds = append(cmds, m.localAICmd(2*time.Second, func(ctx context.Context, p localai.Provider) tea.Msg { p.Prewarm(ctx, prewarmReq); return nil }))
 	}
-	if m.autocompleteEnabled && m.intelCfg.NextStepChipEnabled() && m.composerMode == modeNormal && strings.TrimSpace(m.composer.Value()) == "" {
-		m.nextStepSeq++
-		seq, scope := m.nextStepSeq, m.project
-		dir, branch, recent := m.localWorkspaceMeta()
-		req := localai.NextStepRequest{ProjectID: m.project, LastPrompt: prompt, LastReply: reply, LastLocalCmd: m.lastLocalCmdSummary, LocalDir: dir, GitBranch: branch, RecentFiles: recent}
-		cmds = append(cmds, m.localAITextCmd(2500*time.Millisecond,
-			func(ctx context.Context, p localai.Provider) (string, error) { return p.NextStep(ctx, req) },
-			localai.SanitizeNextStep, func(s string) tea.Msg { return nextStepChipMsg{seq, scope, s} }))
-	}
-	if m.intelCfg.SemanticTabTitleEnabled() && strings.TrimSpace(prompt) != "" {
+	if strings.TrimSpace(prompt) != "" {
 		scope, replySnip := m.project, strings.TrimSpace(reply)
 		req := localai.TabTitleRequest{Prompt: prompt, ReplySnippet: replySnip[:min(len(replySnip), 280)], Project: m.project}
 		cmds = append(cmds, m.localAITextCmd(2500*time.Millisecond,
@@ -732,64 +703,11 @@ func (m *Model) cmdPostTurnIntelligence(prompt, reply string) tea.Cmd {
 	return batchNonNil(cmds...)
 }
 
-func (m Model) classifyCommandAsync(cmdStr, cwd string, d time.Duration, seq int, approval bool) tea.Cmd {
-	return m.localAICmd(d, func(ctx context.Context, p localai.Provider) tea.Msg {
-		if r, err := p.ClassifyCommand(ctx, localai.ClassifyCommandRequest{Command: cmdStr, Cwd: cwd}); err == nil && r.Risk != "" {
-			return cmdRiskMsg{seq, cmdStr, r, approval}
-		}
-		return nil
-	})
-}
-
-func fastClassifyRisk(cmdStr string, out **localai.CommandRisk) bool {
-	if fast, ok := localai.ClassifyCommandFast(cmdStr); ok {
-		*out = &fast
-		return fast.Authoritative
-	}
-	return false
-}
-
-func (m *Model) scheduleCommandRiskCheck(cmdStr string) tea.Cmd {
-	trimmed := strings.TrimSpace(cmdStr)
-	m.cmdRiskSeq++
-	m.cmdRiskPreview = nil
-	if m.composerMode != modeCommand || !m.intelCfg.CommandRiskEnabled() || trimmed == "" {
-		m.cmdRiskCmd = ""
-		return nil
-	}
-	m.cmdRiskCmd = trimmed
-	if fastClassifyRisk(trimmed, &m.cmdRiskPreview) || m.activeLocalAI() == nil {
-		return nil
-	}
-	return tickSeqIDAfter("cmd_risk", trimmed, m.cmdRiskSeq, cmdRiskDebounce)
-}
-
-func (m *Model) startApprovalRiskCheck(ap *LocalApprovalRequest) tea.Cmd {
-	m.approvalRisk = nil
-	if ap == nil || ap.Kind != "exec" || !m.intelCfg.CommandRiskEnabled() {
-		return nil
-	}
-	if cmdStr := strings.TrimSpace(ap.Command); cmdStr != "" && !fastClassifyRisk(cmdStr, &m.approvalRisk) {
-		return m.classifyCommandAsync(cmdStr, ap.Cwd, 1800*time.Millisecond, 0, true)
-	}
-	return nil
-}
-
-func (m Model) cmdTriageFailedLocalCmd(itemIdx int, res LocalShellResult) tea.Cmd {
-	if res.ExitCode == 0 || !m.intelCfg.CommandTriageEnabled() {
-		return nil
-	}
-	return m.localAITextCmd(2500*time.Millisecond,
-		func(ctx context.Context, p localai.Provider) (string, error) {
-			return p.TriageOutput(ctx, localai.TriageOutputRequest{Command: res.Command, ExitCode: res.ExitCode, Output: res.Combined})
-		}, localai.SanitizeTriageSummary, func(s string) tea.Msg { return cmdTriageMsg{itemIdx, s} })
-}
-
 func (m Model) cmdScanAndUploadFilesCtx(parent context.Context, paths []string) tea.Cmd {
 	if len(paths) == 0 {
 		return nil
 	}
-	prov, ocrEnabled, client, projID := m.effectiveLocalAI(), m.intelCfg.ScreenshotOCREnabled(), m.client, m.project
+	prov,client,projID := m.effectiveLocalAI(),m.client,m.project
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(pick(parent != nil, parent, context.Background()), 60*time.Second)
 		defer cancel()
@@ -800,7 +718,7 @@ func (m Model) cmdScanAndUploadFilesCtx(parent context.Context, paths []string) 
 			if ctx.Err() != nil {
 				return attachmentScanDoneMsg{uploaded, strings.Join(ocrSnippets, " "), nil, ctx.Err(), len(paths)}
 			}
-			scan := localai.ScanAttachment(ctx, prov, p, ocrEnabled)
+			scan := localai.ScanAttachment(ctx,prov,p,true)
 			if len(scan.Findings) > 0 {
 				kinds := make([]string, len(scan.Findings))
 				for fi, f := range scan.Findings {
@@ -837,12 +755,3 @@ func (m *Model) appendOCRContext(snippet string) {
 	}
 }
 
-func renderRiskBadge(theme Theme, r *localai.CommandRisk) string {
-	if r == nil || r.Risk == "" {
-		return ""
-	}
-	pill := pick(r.Risk == localai.RiskDestructive, theme.BadgeErr.Render("destructive"),
-		pick(r.Risk == localai.RiskMutating, theme.BadgeNote.Render("mutating"), theme.MetaText.Render("read-only")))
-	gloss := strings.TrimSpace(r.Gloss)
-	return pill + pick(gloss != "", "  "+theme.MetaText.Render(gloss), "")
-}

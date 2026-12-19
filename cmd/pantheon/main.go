@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -131,17 +132,17 @@ type statusResp struct {
 func buildTUIOptions(cfg config.Config, initialProject, pinnedDir string, localOn bool) tui.RunOptions {
 	return tui.RunOptions{
 		BaseURL: cfg.ServerURL, Token: cfg.Token, InitialProject: initialProject, PinnedDir: pinnedDir, LocalOn: localOn,
-		Local: cfg.Local, LocalAutoAllow: cfg.Local.EffectiveAutoAllow(), UI: cfg.UI, KeyBindings: cfg.KeyBindings,
-		Theme: cfg.Theme, Autocomplete: cfg.AutocompleteEnabled(), Intelligence: cfg.Intelligence, Haptics: cfg.Haptics,
+		Local: cfg.Local, UI: cfg.UI, Keys: cfg.Keys, KeyNotices: cfg.KeyNotices,
+		Theme: cfg.Theme, Provider: cfg.Provider, ConfigPath: config.DefaultTOMLPath(),
 	}
 }
 
 func main() {
-	var profileFlag, dirFlag string
+	var dirFlag string
 	var localFlag bool
 	var cliArgs []string
 	rawArgs := os.Args[1:]
-	valFlags := map[string]*string{"--profile": &profileFlag, "-profile": &profileFlag, "--dir": &dirFlag, "-dir": &dirFlag}
+	valFlags := map[string]*string{"--dir": &dirFlag, "-dir": &dirFlag}
 	for i := 0; i < len(rawArgs); i++ {
 		arg := rawArgs[i]
 		if arg == "--local" || arg == "-local" {
@@ -151,8 +152,6 @@ func main() {
 				i++
 				*dst = rawArgs[i]
 			}
-		} else if v, ok := strings.CutPrefix(arg, "--profile="); ok {
-			profileFlag = v
 		} else if v, ok := strings.CutPrefix(arg, "--dir="); ok {
 			dirFlag = v
 		} else {
@@ -160,12 +159,22 @@ func main() {
 		}
 	}
 
-	cfg := config.LoadProfile(profileFlag)
+	if len(cliArgs) > 0 {
+		switch cliArgs[0] {
+		case "version", "--version", "-v": fmt.Printf("pantheon %s\n", resolvedVersion()); return
+		case "help", "--help", "-h": printHelp(); return
+		case "completion": printCompletion(cliArgs[1:]); return
+		case "config":
+			if len(cliArgs) == 2 && cliArgs[1] == "edit" { editConfig(); return }
+		}
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	client := newClient(cfg)
 	if len(cliArgs) == 0 {
-		if !cfg.ConfigExists && strings.TrimSpace(os.Getenv("PANTHEON_URL")) == "" && isTTY(os.Stdin) {
-			cfg = runFirstTimeOnboarding(cfg)
-		}
 		pinnedDir, localOn, err := resolveLaunchDir(localFlag, dirFlag)
 		if err != nil {
 			fatal(err)
@@ -178,10 +187,6 @@ func main() {
 
 	sub, args := cliArgs[0], cliArgs[1:]
 	switch sub {
-	case "version", "--version", "-v":
-		fmt.Printf("pantheon %s\n", resolvedVersion())
-	case "help", "--help", "-h":
-		printHelp()
 	case "in":
 		runIn(cfg, client, args, localFlag, dirFlag)
 	case "spark":
@@ -202,10 +207,8 @@ func main() {
 		runConfig(cfg, args)
 	case "doctor":
 		runDoctor(cfg, client)
-	case "completion":
-		printCompletion(args)
-	case "profile":
-		runProfile(cfg, args)
+	case "keys":
+		runKeys(cfg, args)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q (run 'pantheon --help' or 'pantheon api --list')\n", sub)
 		os.Exit(1)
@@ -359,17 +362,18 @@ func printHelp() {
   pantheon api [resource action]    Call any API operation dynamically from OpenAPI 3.1
   pantheon mcp [--endpoint path]    Bridge stdio MCP to remote /mcp/workspace or /mcp
   pantheon worker [--name hermes] [--builds-dir ~/Builds] [--once]  Run queued Mac or remote jobs
-  pantheon init                     Interactive XDG config.toml setup
-  pantheon config <subcommand>      Local config, profiles, keybindings, and completions
+  pantheon init                     Create config.toml and the token file
+  pantheon config show|edit         Inspect or edit local configuration
+  pantheon keys [--check|--toml]    Show or check the key map
   pantheon doctor                   Verify server, auth, quotas, and push
 
 Global Flags:
-  --profile <name>                  Select a named server profile from config.toml
   --local                           Opt-in: grant ephemeral local access to current dir (remote-first by default)
   --dir <path>                      Start with local access on for this directory
 
 Config & Environment:
-  ~/.config/pantheon/config.toml    XDG config (server_url, token, theme, profiles, [ui], [local], [keybindings])
+  ~/.config/pantheon/config.toml    XDG config (server_url, theme, [ui], [local], [keys])
+  ~/.config/pantheon/token          API token file (mode 0600)
   PANTHEON_URL                      Base URL override (default http://127.0.0.1:8080)
   PANTHEON_TOKEN                    API token override
 `)
