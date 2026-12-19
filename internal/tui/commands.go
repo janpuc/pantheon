@@ -151,6 +151,10 @@ func (m Model) cmdFetchProjects() tea.Cmd {
 	})
 }
 func (m Model) cmdFetchProjectDetail(projectID string) tea.Cmd {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil
+	}
 	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
 		d, err := apiDo[*ProjectDetail](m.client, ctx, http.MethodGet, "/api/v1/projects/"+url.PathEscape(projectID), nil)
 		return projectDetailMsg{d, err}

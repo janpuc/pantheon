@@ -94,7 +94,7 @@ func (r *remoteProvider) OCRImage(ctx context.Context, imagePath string) (string
 	if err != nil {
 		return "", nil
 	}
-	ocrCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	ocrCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
 	cmd := exec.CommandContext(ocrCtx, bin, imagePath, "stdout", "--psm", "6")
 	var out bytes.Buffer
