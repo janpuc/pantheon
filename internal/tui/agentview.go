@@ -25,12 +25,30 @@ type agentFrame struct {
 // it has no word here.
 var agentStepWords = map[string]string{
 	"write_file": "write", "edit_file": "edit", "read_file": "read", "search": "search", "list_files": "list",
-	"shell": "run", "run": "run", "bash": "run", "exec": "run", "run_sensors": "check", "publish_preview": "page",
+	"shell": "run", "run": "run", "bash": "run", "exec": "run", "run_sensors": "check", "publish_preview": "page", "preview": "page",
 	"ask_advisor": "advise", "ask_user": "ask", "fork_agent": "helper", "code": "code", "finish": "finish",
 }
 
+// agentTool is the tool of a step and the rest of its summary. A tool step of an agent is
+// named by turn and position, so the tool is the first word of its summary.
+func agentTool(st brain.RunStep) (tool, rest string) {
+	if strings.HasPrefix(st.StepName, "agent_tools") {
+		first, rest, _ := strings.Cut(strings.TrimSpace(st.Summary), " ")
+		return strings.ToLower(first), strings.TrimSpace(rest)
+	}
+	return strings.ToLower(strings.TrimSpace(st.StepName)), strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(st.Summary), st.StepName))
+}
+
 func agentStepWord(st brain.RunStep) string {
-	name := strings.ToLower(strings.TrimSpace(st.StepName))
+	switch st.Phase {
+	case "verify":
+		return "check"
+	case "finish":
+		return "done"
+	case "sandbox":
+		return "setup"
+	}
+	name, _ := agentTool(st)
 	if w, ok := agentStepWords[name]; ok {
 		return w
 	}
@@ -186,8 +204,10 @@ func (m Model) agentStepLines(st brain.RunStep, width int) []string {
 	running := slices.Contains([]string{"running", "pending", ""}, strings.ToLower(strings.TrimSpace(st.Status)))
 	glyph := pick(failed, theme.BadgeErr.Render("×"), pick(running, theme.CyanPill.Render("○"), theme.BadgeOK.Render("✓")))
 	word := agentStepWord(st)
-	label := strings.TrimSpace(st.Summary)
-	label = strings.TrimSpace(strings.TrimPrefix(label, st.StepName))
+	_, label := agentTool(st)
+	if st.Phase == "verify" || st.Phase == "finish" || st.Phase == "sandbox" {
+		label = strings.TrimSpace(st.Summary)
+	}
 	if label == "" && len(st.FilesTouched) > 0 {
 		label = st.FilesTouched[0]
 	}
@@ -212,6 +232,31 @@ func (m Model) agentStepLines(st brain.RunStep, width int) []string {
 func lastLine(s string) string {
 	lines := strings.Split(strings.TrimSpace(s), "\n")
 	return strings.TrimSpace(lines[len(lines)-1])
+}
+
+// wrapHard splits a long unbroken token such as a URL into chunks of at most maxW cells so
+// terminals without OSC 8 still show every character without clipping.
+func wrapHard(s string, maxW int) []string {
+	if maxW <= 0 || ansi.StringWidth(s) <= maxW {
+		return []string{s}
+	}
+	var out []string
+	var cur strings.Builder
+	curW := 0
+	for _, r := range s {
+		rw := ansi.StringWidth(string(r))
+		if curW > 0 && curW+rw > maxW {
+			out = append(out, cur.String())
+			cur.Reset()
+			curW = 0
+		}
+		cur.WriteRune(r)
+		curW += rw
+	}
+	if cur.Len() > 0 {
+		out = append(out, cur.String())
+	}
+	return out
 }
 
 // helperLines are the one line of a helper agent, with its latest step under it.
@@ -258,7 +303,7 @@ func (m Model) focusedAgentDocument(width int) string {
 	slices.SortStableFunc(steps, func(a, b brain.RunStep) int { return a.Seq - b.Seq })
 	evidenceAt := -1
 	for i, st := range steps {
-		if st.Phase == "generate" && strings.TrimSpace(st.Summary) != "" && st.StepName != "tool" {
+		if st.Phase == "generate" && strings.TrimSpace(st.Summary) != "" && !strings.HasPrefix(st.Summary, "Agent turn complete") {
 			var nl []string
 			for _, wl := range wrapPlainLines(strings.TrimSpace(st.Summary), max(20, width-6)) {
 				nl = append(nl, "   "+theme.TextStyle.Render(wl))
@@ -290,6 +335,13 @@ func (m Model) focusedAgentDocument(width int) string {
 		} else {
 			entries = append(entries, agentEntry{time.Now(), ev})
 		}
+	}
+	for _, q := range m.questionsOf(m.focusedAgentID) {
+		qLines := []string{"", "   " + theme.AmberPill.Render("◆ "+clipText(q.Title, max(12, width-8)))}
+		if q.Default != "" {
+			qLines = append(qLines, "     "+theme.MetaText.Render(clipText("continuing with "+q.Default+" · return to Stream to answer", max(12, width-8))))
+		}
+		entries = append(entries, agentEntry{q.OpenedAt, qLines})
 	}
 	helpers := m.agentHelpers()
 	for i, h := range helpers {
@@ -323,7 +375,9 @@ func (m Model) agentEvidenceLines(width int) []string {
 			continue
 		}
 		resolved := resolvePreviewURL(m.baseURL(), display)
-		lines = append(lines, "     "+FormatOSC8Link(resolved, clampPaneLine(resolved, max(20, width-7))))
+		for _, part := range wrapHard(resolved, max(20, width-7)) {
+			lines = append(lines, "     "+FormatOSC8Link(resolved, part))
+		}
 		if artID := strings.TrimSpace(firstNonEmptyString(p.ArtifactID, m.focusedScreenshotArtifactID())); artID != "" {
 			art := brain.Artifact{ID: strings.TrimPrefix(artID, "artifact://"), Filename: "preview.png", MimeType: "image/png"}
 			if img := renderAttachmentImages(m.theme, []brain.Artifact{art}, max(30, width-6), m.inlineImagesEnabled, m.kittyCache); img != "" {

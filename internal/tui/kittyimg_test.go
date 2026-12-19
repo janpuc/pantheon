@@ -18,6 +18,8 @@ func TestSupportsKittyGraphicsGating(t *testing.T) {
 		{"GHOSTTY_RESOURCES_DIR": "/usr/share/ghostty"},
 		{"KITTY_WINDOW_ID": "3"},
 		{"TERM_PROGRAM": "WezTerm"},
+		{"TERM_PROGRAM": "rex"},
+		{"REX_SESSION": "pantheon"},
 		{"TERM": "xterm-kitty"},
 	} {
 		if !SupportsKittyGraphics(true, true, false, env(vars)) {
@@ -119,5 +121,34 @@ func TestKittyImgCacheBoundedLRU(t *testing.T) {
 	}
 	if _, ok := c.Get(kittyImgCacheKey{artifactID: "art-00", maxCols: 40}); !ok {
 		t.Fatal("expected recently touched art-00 to remain cached")
+	}
+}
+
+func TestKittyImgCacheByteBudgetAndNarrowRows(t *testing.T) {
+	c := newKittyImgCacheWithBudget(24, 2_000_000)
+	if ev := c.Put(kittyImgCacheKey{artifactID: "a1", maxCols: 48}, kittyImgEntry{imgID: 101, decodedBytes: 900_000}); len(ev) != 0 {
+		t.Fatalf("unexpected eviction on first insert: %v", ev)
+	}
+	if ev := c.Put(kittyImgCacheKey{artifactID: "a2", maxCols: 48}, kittyImgEntry{imgID: 102, decodedBytes: 900_000}); len(ev) != 0 {
+		t.Fatalf("unexpected eviction under budget: %v", ev)
+	}
+	ev := c.Put(kittyImgCacheKey{artifactID: "a3", maxCols: 48}, kittyImgEntry{imgID: 103, decodedBytes: 900_000})
+	if len(ev) != 1 || ev[0] != 101 {
+		t.Fatalf("expected LRU image 101 evicted to stay under budget, got %v", ev)
+	}
+	if c.UsedBytes() > 2_000_000 {
+		t.Fatalf("used bytes %d exceeded budget 2000000", c.UsedBytes())
+	}
+	if got := KittyDeleteImageSeq(101); got != "\x1b_Ga=d,d=I,i=101,q=2\x1b\\" {
+		t.Fatalf("delete seq = %q", got)
+	}
+	if blk := RenderInlineImageBlock(DefaultTheme(), kittyImgEntry{seq: "SEQ", rows: 5, filename: "p.png", origW: 100, origH: 50}); strings.Count(blk, "\n") < 5 {
+		t.Fatalf("expected multi-row image to reserve 5 lines, got %q", blk)
+	}
+	if rows := inlineImageMaxRows(60); rows > 7 {
+		t.Fatalf("narrow 60-col pane must cap thumbnail to <=7 rows, got %d", rows)
+	}
+	if rows := inlineImageMaxRows(90); rows != kittyMaxRows {
+		t.Fatalf("90-col pane max rows = %d, want %d", rows, kittyMaxRows)
 	}
 }

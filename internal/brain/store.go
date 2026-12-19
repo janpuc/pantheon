@@ -446,6 +446,12 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.addColumn(ctx, "runs", "origin_json", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
+	if err := s.addColumn(ctx, "tool_calls", "call_key", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.addColumn(ctx, "run_dispatches", "completed_at", "TIMESTAMP NULL"); err != nil {
+		return err
+	}
 	for column, definition := range map[string]string{
 		"claim_token": "TEXT NOT NULL DEFAULT ''",
 		"lease_until": "TIMESTAMP NULL",
@@ -966,17 +972,43 @@ func (s *Store) CreateClaim(ctx context.Context, c *Claim) error {
 		c.ID, c.Scope, string(c.Layer), c.Statement, marshalJSON(c.Provenance), string(c.Status), c.SupersededBy, c.Confidence, c.VerifyCmd, c.ExpiresAt, encodeVector(c.Embedding), c.CreatedAt, c.UpdatedAt, c.Author, marshalJSON(c.About), c.Model)
 }
 
+// ClaimFilter narrows a message board query by scope, author, model or limit.
+type ClaimFilter struct {
+	Scope      string
+	Author     string
+	Model      string
+	ActiveOnly bool
+	Limit      int
+}
+
 func (s *Store) ListClaims(ctx context.Context, scope string, activeOnly bool) ([]Claim, error) {
+	return s.ListClaimsFiltered(ctx, ClaimFilter{Scope: scope, ActiveOnly: activeOnly})
+}
+
+func (s *Store) ListClaimsFiltered(ctx context.Context, f ClaimFilter) ([]Claim, error) {
 	q := `SELECT ` + claimCols + ` FROM claims WHERE 1 = 1`
 	var args []any
-	if canonical, legacy := claimScopePair(scope); canonical != "" {
+	if canonical, legacy := claimScopePair(f.Scope); canonical != "" {
 		q += ` AND scope IN (?, ?)`
 		args = append(args, canonical, legacy)
 	}
-	if activeOnly {
+	if f.ActiveOnly {
 		q += ` AND status = 'active'`
 	}
-	return queryAll(ctx, s, q+` ORDER BY confidence DESC, updated_at DESC`, scanClaim, args...)
+	if author := strings.TrimSpace(f.Author); author != "" {
+		q += ` AND author = ?`
+		args = append(args, author)
+	}
+	if model := strings.TrimSpace(f.Model); model != "" {
+		q += ` AND model = ?`
+		args = append(args, model)
+	}
+	q += ` ORDER BY updated_at DESC, confidence DESC`
+	if f.Limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, f.Limit)
+	}
+	return queryAll(ctx, s, q, scanClaim, args...)
 }
 
 func (s *Store) SearchClaims(ctx context.Context, scope, query string, queryVec []float32, limit int) ([]Claim, error) {

@@ -45,6 +45,7 @@ type (
 		Existed              bool
 		PrevContent          []byte
 		PrevPerm             os.FileMode
+		PostSHA256           string
 		Timestamp            time.Time
 		file                 string
 	}
@@ -376,24 +377,23 @@ func (c *LocalBridgeClient) HandleCall(ctx context.Context, req codemode.LocalTo
 		res map[string]any
 		err error
 	)
-	switch req.Method {
-	case "on", "off":
+	if req.Method == "on" || req.Method == "off" {
 		on := req.Method == "on"
 		c.SetEnabled(on)
 		_ = c.emitEventCtx(nil, LocalBridgeEvent{Enabled: ptr(on)})
 		res = map[string]any{"enabled": on, "folder": c.PinnedDir()}
 		return codemode.LocalToolResponse{CallID: req.CallID, OK: true, Result: res}
+	}
+	if !c.Enabled() {
+		return codemode.LocalToolResponse{CallID: req.CallID, Error: "local access is off. Call local.on() when the user says here, names a file with @ or asks to use their files"}
+	}
+	switch req.Method {
 	case "revert":
 		msg, rerr := c.RevertFile(argStr(req.Args, "path"))
 		if rerr != nil {
 			return codemode.LocalToolResponse{CallID: req.CallID, Error: rerr.Error()}
 		}
 		return codemode.LocalToolResponse{CallID: req.CallID, OK: true, Result: map[string]any{"message": msg}}
-	}
-	if !c.Enabled() {
-		return codemode.LocalToolResponse{CallID: req.CallID, Error: "local access is off. Call local.on() when the user says here, names a file with @ or asks to use their files"}
-	}
-	switch req.Method {
 	case "readFile":
 		res, err = c.readOneFile(ctx, req.CallID, argStr(req.Args, "path"))
 	case "batchRead":
@@ -693,7 +693,7 @@ func (c *LocalBridgeClient) executeWrites(ctx context.Context, callID string, sp
 		newHash := sha256Hex([]byte(pw.content))
 		c.mu.Lock()
 		c.knownHashes[pw.abs] = newHash
-		entry := LocalRevertEntry{pw.disp, pw.abs, pw.existed, pw.prev, pw.prevPerm, now, ""}
+		entry := LocalRevertEntry{DisplayPath: pw.disp, AbsPath: pw.abs, Existed: pw.existed, PrevContent: pw.prev, PrevPerm: pw.prevPerm, PostSHA256: newHash, Timestamp: now}
 		entry.file = journalAppend(entry)
 		c.reverts = append(c.reverts, entry)
 		if len(c.reverts) > localMaxRevertLen {
@@ -714,6 +714,9 @@ func (c *LocalBridgeClient) handleWrite(ctx context.Context, req codemode.LocalT
 	if !batch {
 		content := argStr(req.Args, "content")
 		if argStr(req.Args, "encoding") == "base64" {
+			if base64.StdEncoding.DecodedLen(len(content)) > localMaxStatReadBytes {
+				return nil, fmt.Errorf("local.writeFile: binary payload exceeds %d byte limit", localMaxStatReadBytes)
+			}
 			raw, err := base64.StdEncoding.DecodeString(content)
 			if err != nil {
 				return nil, fmt.Errorf("local.writeFile: content is not valid base64")
@@ -752,16 +755,29 @@ func (c *LocalBridgeClient) RevertFile(targetPath string) (string, error) {
 	target, idx := strings.TrimSpace(targetPath), -1
 	var entry LocalRevertEntry
 	c.mu.Lock()
+	pinned := strings.TrimSpace(c.pinnedDir)
 	for i := len(c.reverts) - 1; i >= 0; i-- {
-		if e := c.reverts[i]; target == "" || e.DisplayPath == target || filepath.Base(e.DisplayPath) == target || e.AbsPath == target {
+		e := c.reverts[i]
+		if pinned != "" && !pathWithinDir(e.AbsPath, pinned) {
+			continue
+		}
+		if target == "" || e.DisplayPath == target || filepath.Base(e.DisplayPath) == target || e.AbsPath == target {
 			idx, entry = i, e
-			c.reverts = append(c.reverts[:i], c.reverts[i+1:]...)
 			break
 		}
 	}
 	c.mu.Unlock()
 	if idx < 0 {
 		return "", pick(target == "", fmt.Errorf("no local edits to revert"), fmt.Errorf("no local snapshot found for %s", target))
+	}
+	if entry.PostSHA256 != "" {
+		if cur, err := os.ReadFile(entry.AbsPath); err == nil {
+			if sha256Hex(cur) != entry.PostSHA256 {
+				return "", fmt.Errorf("refusing to revert %s: file changed since Pantheon wrote it", entry.DisplayPath)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
 	}
 	if !entry.Existed {
 		if err := os.Remove(entry.AbsPath); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -774,6 +790,12 @@ func (c *LocalBridgeClient) RevertFile(targetPath string) (string, error) {
 		_ = os.Remove(entry.file)
 	}
 	c.mu.Lock()
+	for i := len(c.reverts) - 1; i >= 0; i-- {
+		if c.reverts[i].AbsPath == entry.AbsPath && c.reverts[i].Timestamp.Equal(entry.Timestamp) && c.reverts[i].file == entry.file {
+			c.reverts = append(c.reverts[:i], c.reverts[i+1:]...)
+			break
+		}
+	}
 	if !entry.Existed {
 		delete(c.knownHashes, entry.AbsPath)
 	} else {
@@ -781,6 +803,11 @@ func (c *LocalBridgeClient) RevertFile(targetPath string) (string, error) {
 	}
 	c.mu.Unlock()
 	return fmt.Sprintf(pick(entry.Existed, "Reverted %s to previous local content.", "Reverted %s (removed newly created file)."), entry.DisplayPath), nil
+}
+
+func pathWithinDir(absPath, dir string) bool {
+	rel, err := filepath.Rel(filepath.Clean(dir), filepath.Clean(absPath))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func (c *LocalBridgeClient) blockExec(noticePrefix, kind, cmdStr, reason string) (map[string]any, error) {

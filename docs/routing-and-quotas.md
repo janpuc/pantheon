@@ -27,7 +27,7 @@ models:
     tier: micro
 ```
 
-A model without a tier inherits one from its cost tier. A `local` model becomes `micro` automatically. The tier of a model is shown in the Picker, in the Quotas cockpit and in the Routing tab.
+A model without a tier inherits one from its cost tier. A `local` model becomes `micro` automatically. The tier of a model is shown in the Picker, in `/quotas` and in the Routing tab.
 
 ## The Five Work Roles
 
@@ -38,7 +38,7 @@ Every LLM call inside Pantheon belongs to one explicit role configured in `value
 | `chat` | Interactive foreground voice in Stream | `high` | **Strictly pinned.** Never silently swapped when quota runs low. Warns when the pool of the pinned model runs low. |
 | `code` | Durable background worker builds and iterations | `high` | **Quota-aware failover.** Automatically switches to the next fallback when a pool crosses `90%` used (`<= 10%` remaining) to preserve `chat` headroom. |
 | `fast` | Build briefs, parallel sub-queries, titles, Brain distillation | `low` | Prioritizes fast cloud or flat-rate models. Falls back cleanly down the chain. |
-| `deep` | Explicit `/deep` prompts and Frontier escalations | `max` | Fails over across the configured frontier fallbacks when rate-limited. |
+| `deep` | Explicit deep consult requests and Frontier escalations | `max` | Fails over across the configured frontier fallbacks when rate-limited. |
 | `review` | Optional independent cross-family review of a change (blockers only) | `high` | **Opt-in** (`enabled: false` by default). Picks a different model family than the builder when configured. |
 
 A sixth helper role, `microTask`, is not a work role. It serves inline ghost text, short slugs and command classification. It is scoped to a tiny local or remote model and returns empty when it is unconfigured or slow.
@@ -89,7 +89,7 @@ roles:
   escalateToFrontier: gate
 ```
 
-The `deep` role description in the Quotas cockpit follows this setting, so the policy you read is the policy that runs.
+The `deep` role description in `/quotas` follows this setting, so the policy you read is the policy that runs.
 
 ---
 

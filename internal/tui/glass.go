@@ -517,13 +517,6 @@ func (m Model) allActivePreviews() []brain.Preview {
 	return out
 }
 
-func (m Model) agentHasPreview(ag V2Agent) bool {
-	if len(m.activePreviewsForAgent(ag.ID)) > 0 {
-		return true
-	}
-	return strings.TrimSpace(ag.PreviewURL) != ""
-}
-
 // blockedItems lists what truly waits for the user. A Question never does, it has its own line.
 func (m Model) blockedItems() []brain.BlockedItem {
 	var out []brain.BlockedItem
@@ -896,150 +889,6 @@ func (m Model) liveAgents() []V2Agent {
 	return active
 }
 
-func (m Model) orderedLiveAgents() []V2Agent {
-	active := m.liveAgents()
-	if len(active) <= 1 {
-		return active
-	}
-	inSet := make(map[string]bool, len(active))
-	for _, ag := range active {
-		if ag.ID != "" {
-			inSet[ag.ID] = true
-		}
-	}
-	children := make(map[string][]int)
-	var roots []int
-	for i, ag := range active {
-		if ag.ParentID != "" && inSet[ag.ParentID] && ag.ParentID != ag.ID {
-			children[ag.ParentID] = append(children[ag.ParentID], i)
-		} else {
-			roots = append(roots, i)
-		}
-	}
-	var out []V2Agent
-	seen := make(map[int]bool, len(active))
-	var walk func(idx, depth int)
-	walk = func(idx, depth int) {
-		if idx < 0 || idx >= len(active) || seen[idx] || depth > 8 {
-			return
-		}
-		seen[idx] = true
-		out = append(out, active[idx])
-		for _, child := range children[active[idx].ID] {
-			walk(child, depth+1)
-		}
-	}
-	for _, root := range roots {
-		walk(root, 0)
-	}
-	for i := range active {
-		if !seen[i] {
-			walk(i, 0)
-		}
-	}
-	return out
-}
-
-func (m Model) selectedLiveAgent() *V2Agent {
-	ordered := m.orderedLiveAgents()
-	if len(ordered) == 0 {
-		return nil
-	}
-	idx := clampSlashIdx(m.agentSel, len(ordered))
-	return &ordered[idx]
-}
-
-func (m *Model) moveAgentSelection(delta int) {
-	ordered := m.orderedLiveAgents()
-	if len(ordered) == 0 {
-		m.agentSel = 0
-		return
-	}
-	cur := clampSlashIdx(m.agentSel, len(ordered))
-	m.agentSel = (cur + delta + len(ordered)) % len(ordered)
-}
-
-func (m Model) liveAgentRows(width int) (rows []string, ids []string) {
-	ordered := m.orderedLiveAgents()
-	if len(ordered) == 0 {
-		return nil, nil
-	}
-	maxRows := max(1, min(8, m.layout().bodyH/3))
-	if len(ordered) > maxRows {
-		ordered = ordered[:maxRows]
-	}
-	sel := clampSlashIdx(m.agentSel, len(ordered))
-	depthOf := func(ag V2Agent) int {
-		depth, cur := 0, ag
-		seen := map[string]bool{}
-		for cur.ParentID != "" && depth < 4 && !seen[cur.ID] {
-			seen[cur.ID] = true
-			var parent *V2Agent
-			for i := range m.agents {
-				if m.agents[i].ID == cur.ParentID {
-					parent = &m.agents[i]
-					break
-				}
-			}
-			if parent == nil {
-				break
-			}
-			depth++
-			cur = *parent
-		}
-		return depth
-	}
-	for i, ag := range ordered {
-		id := fmt.Sprintf("stream:agent:%d", i)
-		hov := m.hoveredTarget == id
-		selected := i == sel
-		rail, nameSt, metaSt := selectableRowParts(m.theme, selected, hov, m.theme.MetaText)
-		indent := strings.Repeat("  ", depthOf(ag))
-		name := agentDisplayName(ag)
-		modelName := shortName(ag.Model)
-		summary := strings.TrimSpace(ag.LatestStepSummary)
-		if summary == "" {
-			summary = defaultIfEmpty(strings.TrimSpace(ag.Status), "working")
-		}
-		elapsed := ""
-		if !ag.StartedAt.IsZero() {
-			if ag.FinishedAt != nil && !ag.FinishedAt.IsZero() {
-				elapsed = formatDurationMs(ag.FinishedAt.Sub(ag.StartedAt).Milliseconds())
-			} else if isAgentActiveStatus(ag.Status) {
-				elapsed = formatLiveTimer(m.now().Sub(ag.StartedAt))
-			}
-		}
-		leftLead := " " + rail + indent
-		leftPlain := name
-		if modelName != "" {
-			leftPlain += "  " + modelName
-		}
-		rightPlain := strings.TrimSpace(elapsed)
-		dot := ""
-		if m.agentHasPreview(ag) {
-			dot = m.theme.BadgeOK.Render("●")
-			rightPlain = strings.TrimSpace(rightPlain + " " + "●")
-		}
-		summaryW := max(10, width-ansi.StringWidth(leftLead)-ansi.StringWidth(leftPlain)-ansi.StringWidth(rightPlain)-4)
-		left := leftLead + nameSt.Render(clipText(name, 20))
-		if modelName != "" {
-			left += "  " + metaSt.Render(clipText(modelName, 18))
-		}
-		left += "  " + m.theme.MetaText.Render(clipText(summary, summaryW))
-		right := ""
-		if elapsed != "" {
-			right += m.theme.MetaText.Render(elapsed)
-		}
-		if dot != "" {
-			right += pick(right != "", " ", "") + dot
-		}
-		line := spreadLine(left, right+" ", width, 2)
-		rows = append(rows, clampPaneLine(line, width))
-		ids = append(ids, ag.ID)
-	}
-	return rows, ids
-}
-
 func (m Model) blockedBannerLines(width int) []string {
 	item := m.focusedBlockedItem()
 	if item == nil {
@@ -1221,9 +1070,15 @@ func (m Model) whereWeAreLines(width int) []string {
 	}
 	theme := m.theme
 	_, h := m.dims()
-	head := " " + theme.AsstLabel.Render(m.project) + theme.MetaText.Render(" · "+defaultIfEmpty(strings.TrimSpace(string(card.Stage)), "idea"))
+	head := " " + theme.AsstLabel.Render(m.project) + theme.MetaText.Render(" · "+strings.ToLower(defaultIfEmpty(strings.TrimSpace(card.StageLabel), defaultIfEmpty(strings.TrimSpace(string(card.Stage)), "idea"))))
 	if n := len(card.ActiveAgents); n > 0 {
 		head += theme.MetaText.Render(" · ") + theme.CyanPill.Render(fmt.Sprintf("%d working", n))
+	}
+	if card.OpenQuestions > 0 {
+		head += theme.MetaText.Render(" · ") + theme.AmberPill.Render(pluralize(card.OpenQuestions, "question", "questions"))
+	}
+	if card.OpenBlocked > 0 {
+		head += theme.MetaText.Render(" · ") + theme.AmberPill.Render(fmt.Sprintf("%d blocked", card.OpenBlocked))
 	}
 	lines := []string{clampPaneLine(head, width)}
 	if said := strings.TrimSpace(card.LastSaid); said != "" && h >= 20 {
@@ -1300,23 +1155,6 @@ func previewStatusBadge(theme Theme, status string) string {
 		return theme.BadgeErr.Render("● " + s)
 	}
 	return theme.BadgeInfo.Render("● " + s)
-}
-
-func (m Model) renderStreamResults(width int) string {
-	if len(m.v2Results) == 0 {
-		return ""
-	}
-	var lines []string
-	for _, ev := range m.v2Results {
-		fields := v2EventFields(ev)
-		agent := m.agentDisplayNameForID(eventAgentID(ev, fields))
-		verb := strings.TrimPrefix(ev.Kind, "result.")
-		summary := firstNonEmptyString(decodeStringField(fields, "summary"), decodeStringField(fields, "text"), verb)
-		left := " " + m.theme.BadgeInfo.Render("Result") + "  " + m.theme.AsstLabel.Render(clipText(agent, 20)) + "  "
-		avail := max(12, width-ansi.StringWidth(ansi.Strip(left))-2)
-		lines = append(lines, clampPaneLine(left+m.theme.MetaText.Render(clipText(singleLine(summary, 200), avail)), width))
-	}
-	return strings.Join(lines, "\n")
 }
 
 func (m *Model) surfaceSketch(sk *Sketch) {
@@ -1420,49 +1258,19 @@ func (m Model) renderArenaCard(width int) string {
 	for _, remix := range arena.Remixes {
 		renderVariant(remix)
 	}
-	lines = append(lines, clampPaneLine("   "+m.theme.MetaText.Render("Pick with /pick <agent-name> or remix with /remix <instruction>"), width))
+	lines = append(lines, clampPaneLine("   "+m.theme.MetaText.Render("Say which variant to pick or how to remix it"), width))
 	return strings.Join(lines, "\n")
 }
 
 func (m Model) renderStreamExtras(width int) string {
 	var sections []string
-	if results := m.renderStreamResults(width); results != "" {
-		sections = append(sections, results)
-	}
 	if arena := m.renderArenaCard(width); arena != "" {
 		sections = append(sections, arena)
-	}
-	if previews := m.renderStreamPreviews(width); previews != "" {
-		sections = append(sections, previews)
 	}
 	if qs := m.orphanQuestionLines(width); len(qs) > 0 {
 		sections = append(sections, strings.Join(qs, "\n"))
 	}
 	return strings.Join(sections, "\n\n")
-}
-
-func (m Model) renderStreamPreviews(width int) string {
-	previews := m.allActivePreviews()
-	if len(previews) == 0 {
-		return ""
-	}
-	var lines []string
-	for _, p := range previews {
-		name := m.agentDisplayNameForID(p.AgentID)
-		display := defaultIfEmpty(strings.TrimSpace(p.URL), pick(p.AgentID != "", "/preview/"+p.AgentID+"/", ""))
-		if display == "" {
-			continue
-		}
-		resolved := resolvePreviewURL(m.baseURL(), display)
-		left := " " + m.theme.BadgeInfo.Render("Preview") + "  " + m.theme.AsstLabel.Render(clipText(name, 20)) + "  " + previewStatusBadge(m.theme, p.Status) + "  "
-		avail := max(12, width-ansi.StringWidth(ansi.Strip(left))-2)
-		link := FormatOSC8Link(resolved, clipText(display, avail))
-		lines = append(lines, clampPaneLine(left+link, width))
-	}
-	if len(lines) == 0 {
-		return ""
-	}
-	return strings.Join(lines, "\n")
 }
 
 func (m Model) focusedScreenshotArtifactID() string {

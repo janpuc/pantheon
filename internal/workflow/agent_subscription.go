@@ -65,7 +65,7 @@ func (m *Manager) runAgentSubscription(runStep stepRunner, nextSeq func() int, i
 				var effect brain.ToolCallEffect
 				if a.spine != nil {
 					var beginErr error
-					durable, effect, beginErr = a.spine.beginTool(obsCtx, tool, args)
+					durable, effect, beginErr = a.spine.beginTool(obsCtx, "", tool, args)
 					if beginErr != nil {
 						return nil, beginErr
 					}

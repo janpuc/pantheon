@@ -73,6 +73,7 @@ type ToolCall struct {
 	AgentID    string          `json:"agent_id"`
 	Seq        int64           `json:"seq"`
 	LeaseEpoch int64           `json:"lease_epoch"`
+	CallKey    string          `json:"call_key,omitempty"`
 	Tool       string          `json:"tool"`
 	ArgsJSON   json.RawMessage `json:"args_json"`
 	Effect     ToolCallEffect  `json:"effect"`
@@ -249,6 +250,50 @@ func (s *Store) ListAgentsFiltered(ctx context.Context, spaceID, status string, 
 		out = []Agent{}
 	}
 	return out, err
+}
+
+// ClaimAgentLease atomically claims an Agent only when no other owner holds an unexpired lease.
+// Returns ErrLeaseLost when another executor is still active.
+func (s *Store) ClaimAgentLease(ctx context.Context, agentID, owner string, ttl time.Duration) (*Agent, error) {
+	if strings.TrimSpace(agentID) == "" {
+		return nil, fmt.Errorf("agent id is required")
+	}
+	if ttl <= 0 {
+		ttl = 60 * time.Second
+	}
+	now := time.Now().UTC()
+	var out Agent
+	err := s.writeTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, s.rebind(`UPDATE agents SET lease_owner = ?, lease_epoch = lease_epoch + 1, lease_until = ? WHERE id = ? AND (lease_until IS NULL OR lease_until <= ? OR lease_owner = ? OR lease_owner LIKE '%reclaimer%')`),
+			owner, now.Add(ttl), agentID, now, owner)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			var exists int
+			if err := tx.QueryRowContext(ctx, s.rebind(`SELECT COUNT(*) FROM agents WHERE id = ?`), agentID).Scan(&exists); err != nil {
+				return err
+			}
+			if exists == 0 {
+				return sql.ErrNoRows
+			}
+			return ErrLeaseLost
+		}
+		ag, err := scanAgent(tx.QueryRowContext(ctx, s.rebind(`SELECT `+agentCols+` FROM agents WHERE id = ?`), agentID))
+		if err != nil {
+			return err
+		}
+		out = ag
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // AcquireAgentLease takes ownership of an Agent, incrementing lease_epoch and fencing older owners.
@@ -506,12 +551,12 @@ func (s *Store) ReclaimExpiredLeases(ctx context.Context, newOwner string, ttl t
 
 func ptrTime(t time.Time) *time.Time { return &t }
 
-const toolCallCols = `agent_id, seq, lease_epoch, tool, args_json, effect, status, result_json, created_at, updated_at`
+const toolCallCols = `agent_id, seq, lease_epoch, call_key, tool, args_json, effect, status, result_json, created_at, updated_at`
 
 func scanToolCall(r rowScanner) (ToolCall, error) {
 	var tc ToolCall
 	var args, effect, result string
-	if err := r.Scan(&tc.AgentID, &tc.Seq, &tc.LeaseEpoch, &tc.Tool, &args, &effect, &tc.Status, &result, &tc.CreatedAt, &tc.UpdatedAt); err != nil {
+	if err := r.Scan(&tc.AgentID, &tc.Seq, &tc.LeaseEpoch, &tc.CallKey, &tc.Tool, &args, &effect, &tc.Status, &result, &tc.CreatedAt, &tc.UpdatedAt); err != nil {
 		return tc, err
 	}
 	tc.ArgsJSON = rawJSON(args)
@@ -560,8 +605,28 @@ func (s *Store) RecordToolCallIntent(ctx context.Context, tc *ToolCall) error {
 			}
 		}
 		tc.CreatedAt, tc.UpdatedAt = now, now
-		_, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO tool_calls (`+toolCallCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-			tc.AgentID, tc.Seq, tc.LeaseEpoch, tc.Tool, jsonText(tc.ArgsJSON, "{}"), string(tc.Effect), tc.Status, jsonText(tc.ResultJSON, ""), tc.CreatedAt, tc.UpdatedAt)
+		_, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO tool_calls (`+toolCallCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+			tc.AgentID, tc.Seq, tc.LeaseEpoch, tc.CallKey, tc.Tool, jsonText(tc.ArgsJSON, "{}"), string(tc.Effect), tc.Status, jsonText(tc.ResultJSON, ""), tc.CreatedAt, tc.UpdatedAt)
+		return err
+	})
+}
+
+// MarkToolCallAmbiguous marks an unresolved external intent ambiguous under the current lease.
+func (s *Store) MarkToolCallAmbiguous(ctx context.Context, agentID string, seq, epoch int64) error {
+	now := time.Now().UTC()
+	return s.writeTx(ctx, func(tx *sql.Tx) error {
+		var currentEpoch int64
+		if err := tx.QueryRowContext(ctx, s.rebind(s.agentEpochLockQuery()), agentID).Scan(&currentEpoch); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrLeaseLost
+			}
+			return err
+		}
+		if currentEpoch != epoch {
+			return ErrLeaseLost
+		}
+		_, err := tx.ExecContext(ctx, s.rebind(`UPDATE tool_calls SET status = ?, updated_at = ? WHERE agent_id = ? AND seq = ? AND status = ?`),
+			ToolCallStatusAmbiguous, now, agentID, seq, ToolCallStatusIntent)
 		return err
 	})
 }
@@ -1213,6 +1278,9 @@ func (s *Store) AnswerBlockedItem(ctx context.Context, id string, answer json.Ra
 	existing, err := s.GetBlockedItem(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if existing.ClosedAt != nil {
+		return nil, ErrBlockedAlreadyClosed
 	}
 	granted := false
 	if existing.Kind == "irreversible" && len(answer) > 0 {

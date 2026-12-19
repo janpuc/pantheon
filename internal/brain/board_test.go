@@ -57,4 +57,14 @@ func TestBoardNotesReachTheSpacesTheyAreAddressedTo(t *testing.T) {
 	if cc, _ := eng.Reflect(ctx, "elsewhere"); strings.Contains(cc.PacketMarkdown, "zoneinfo") {
 		t.Fatal("the note leaked into an unaddressed Space")
 	}
+
+	if byModel, err := store.ListClaimsFiltered(ctx, ClaimFilter{Model: "test-model-a", ActiveOnly: true}); err != nil || len(byModel) != 2 {
+		t.Fatalf("audit by model = %d, %v, want 2", len(byModel), err)
+	}
+	if byAuthor, err := store.ListClaimsFiltered(ctx, ClaimFilter{Author: "fix-preview", ActiveOnly: true}); err != nil || len(byAuthor) != 1 || byAuthor[0].Author != "fix-preview" {
+		t.Fatalf("audit by author = %+v, %v", byAuthor, err)
+	}
+	if none, err := store.ListClaimsFiltered(ctx, ClaimFilter{Model: "other-model", ActiveOnly: true}); err != nil || len(none) != 0 {
+		t.Fatalf("unexpected notes for other-model: %+v, %v", none, err)
+	}
 }

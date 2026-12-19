@@ -464,8 +464,9 @@ func renderRunCard(theme Theme, v RunCardView, docW int, focused, hovered bool, 
 		}
 	}
 	if v.PreviewURL != "" && (ended || v.State == "ready") {
-		for _, l := range wrapPlainLines("→ "+v.PreviewURL, inner-3) {
-			row(theme.CyanPill.Render(l), "")
+		for i, part := range wrapHard(v.PreviewURL, max(16, inner-5)) {
+			pref := pick(i == 0, "→ ", "  ")
+			row(theme.CyanPill.Render(pref)+FormatOSC8Link(v.PreviewURL, theme.CyanPill.Render(part)), "")
 		}
 	}
 	if focused && opts.HereDir != "" && v.DiffStat != "" && (v.State == "ready" || v.State == "delivered") {

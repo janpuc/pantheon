@@ -72,7 +72,10 @@ func Lookup(model string) (Info, bool) {
 			found, n = info, n+1
 		}
 	}
-	return found, n == 1
+	if n != 1 {
+		return Info{}, false
+	}
+	return found, true
 }
 
 // TraitsOf returns the quirks of a model, none when the config does not know it.

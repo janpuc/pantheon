@@ -3,9 +3,14 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/janpuc/pantheon/internal/brain"
 )
 
 // resumeWindow is how far back an interrupted run is still picked up.
@@ -27,19 +32,42 @@ func (m *Manager) launchRun(in RunInput) {
 	}()
 }
 
-// runDurably runs every step through the journal, then follows delivery. When the run has
-// ended the journal is dropped.
+type journalEpochKey struct{}
+
+// withJournalEpoch attaches an atomic epoch holder so executeRunSteps can fence journal writes
+// with the claimed Agent lease epoch once acquired.
+func withJournalEpoch(ctx context.Context, ep *atomic.Int64) context.Context {
+	return context.WithValue(ctx, journalEpochKey{}, ep)
+}
+
+func setJournalEpoch(ctx context.Context, epoch int64) {
+	if ep, ok := ctx.Value(journalEpochKey{}).(*atomic.Int64); ok && ep != nil {
+		ep.Store(epoch)
+	}
+}
+
+// runDurably runs every step through the journal, then follows delivery. The dispatch is
+// marked complete and the journal dropped only once execution, delivery and cleanup finish.
 func (m *Manager) runDurably(ctx context.Context, in RunInput) {
-	step := m.journaledStep(ctx, in.RunID)
+	var epoch atomic.Int64
+	ctx = withJournalEpoch(ctx, &epoch)
+	step := m.journaledStepFenced(ctx, in.RunID, epoch.Load)
 	verdict, err := m.executeRunSteps(ctx, in, step)
+	if errors.Is(err, brain.ErrLeaseLost) {
+		return
+	}
+	followErr := error(nil)
 	if err == nil && verdict != nil && verdict.Success {
 		m.sparkToLiveStep(in, step)
 		if cerr := m.followDeliveryCI(in, step, ctxSleep(ctx)); cerr != nil && ctx.Err() == nil {
+			followErr = cerr
 			m.Logger.Warn("CI follow-up stopped", "run_id", in.RunID, "err", cerr)
 		}
 	}
-	if run, rerr := m.Brain.Store.GetRun(ctx, in.RunID); rerr == nil && run.Status != "running" && run.Status != "queued" {
-		_ = m.Brain.Store.DeleteRunJournal(context.WithoutCancel(ctx), in.RunID)
+	cleanCtx := context.WithoutCancel(ctx)
+	if run, rerr := m.Brain.Store.GetRun(cleanCtx, in.RunID); rerr == nil && run.Status != "running" && run.Status != "queued" && followErr == nil {
+		_ = m.Brain.Store.CompleteRunDispatch(cleanCtx, in.RunID)
+		_ = m.Brain.Store.DeleteRunJournal(cleanCtx, in.RunID)
 	}
 }
 
@@ -56,10 +84,14 @@ func ctxSleep(ctx context.Context) ciSleep {
 	}
 }
 
-// journaledStep runs a step once and keeps its output under its position in the run. When the
-// run is executed again after a restart, the steps that finished return what they recorded.
-// A step that failed is not recorded, so it runs again.
+// journaledStep runs a step once and keeps its output under its position in the run.
 func (m *Manager) journaledStep(ctx context.Context, runID string) stepRunner {
+	return m.journaledStepFenced(ctx, runID, nil)
+}
+
+// journaledStepFenced fails closed on read errors, step name mismatches, and write errors
+// (including ErrLeaseLost), so a database hiccup or stale owner never repeats a step silently.
+func (m *Manager) journaledStepFenced(ctx context.Context, runID string, epochFn func() int64) stepRunner {
 	var mu sync.Mutex
 	seq := 0
 	return func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
@@ -67,15 +99,26 @@ func (m *Manager) journaledStep(ctx context.Context, runID string) stepRunner {
 		seq++
 		n := seq
 		mu.Unlock()
-		if out, recorded, ok, err := m.Brain.Store.JournalStep(ctx, runID, n); err == nil && ok && recorded == name {
+		out, recorded, ok, err := m.Brain.Store.JournalStep(ctx, runID, n)
+		if err != nil {
+			return nil, fmt.Errorf("read journal step %d (%s): %w", n, name, err)
+		}
+		if ok {
+			if recorded != name {
+				return nil, fmt.Errorf("journal step %d mismatch: recorded %q, want %q", n, recorded, name)
+			}
 			return out, nil
 		}
-		out, err := fn(ctx)
+		out, err = fn(ctx)
 		if err != nil {
 			return out, err
 		}
-		if jerr := m.Brain.Store.RecordJournalStep(ctx, runID, n, name, out); jerr != nil && ctx.Err() == nil {
-			m.Logger.Warn("could not journal a step", "run_id", runID, "step", name, "err", jerr)
+		epoch := int64(0)
+		if epochFn != nil {
+			epoch = epochFn()
+		}
+		if jerr := m.Brain.Store.RecordJournalStepFenced(ctx, runID, n, name, out, epoch); jerr != nil {
+			return out, fmt.Errorf("record journal step %d (%s): %w", n, name, jerr)
 		}
 		return out, nil
 	}

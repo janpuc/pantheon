@@ -11,8 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/janpuc/pantheon/internal/agenttools"
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/runtime"
 	"github.com/janpuc/pantheon/internal/serverconfig"
 )
 
@@ -359,5 +361,84 @@ func TestLeaseLossCancelsRunAndSkipsFinishedEvent(t *testing.T) {
 		if ev.Kind == brain.EventAgentFinished {
 			t.Fatalf("fenced stale worker emitted agent.finished: %+v", ev)
 		}
+	}
+}
+
+// Scenario 6 (P1-1): ClaimAgentLease rejects a second executor while the active lease is unexpired.
+func TestCrashRecoveryClaimAgentLeaseRejectsSecondActiveExecutor(t *testing.T) {
+	m := newCrashTestManager(t)
+	ctx := context.Background()
+	store := m.Brain.Store
+	ag := &brain.Agent{ID: brain.NewID(), SpaceID: "test-space", Name: "single-exec", Purpose: "build", Intent: "x", Status: "running"}
+	if err := store.CreateAgent(ctx, ag); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ClaimAgentLease(ctx, ag.ID, "worker-1", time.Minute); err != nil {
+		t.Fatalf("first claim failed: %v", err)
+	}
+	if _, err := store.ClaimAgentLease(ctx, ag.ID, "worker-2", time.Minute); !errors.Is(err, brain.ErrLeaseLost) {
+		t.Fatalf("second active executor must be rejected with ErrLeaseLost, got %v", err)
+	}
+}
+
+// Scenario 7 (P0-2): Crash between an external tool call taking effect and the batch journal
+// commit must reuse completed results and return a verification notice for unresolved external
+// intents rather than dispatching either external tool a second time.
+func TestCrashRecoveryExternalToolBatchDoesNotReplayOnResume(t *testing.T) {
+	m := newCrashTestManager(t)
+	ctx := context.Background()
+	store := m.Brain.Store
+	in := testBuildInput(t, m, "Run external tools safely")
+	ag := &brain.Agent{ID: in.RunID, SpaceID: in.ProjectID, Name: "ext-batch", Purpose: "build", Intent: in.Brief, Status: "running"}
+	if err := store.CreateAgent(ctx, ag); err != nil {
+		t.Fatal(err)
+	}
+	oldLease, err := store.ClaimAgentLease(ctx, in.RunID, "worker-crashed", 2*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate call 1 finished and call 2 crashed mid-flight before the batch step was journaled.
+	c1 := &brain.ToolCall{AgentID: in.RunID, LeaseEpoch: oldLease.LeaseEpoch, CallKey: "agent_tools_1_1_1:code", Tool: "code", Effect: brain.ToolEffectExternal, ArgsJSON: []byte(`{"script":"first"}`)}
+	if err := store.RecordToolCallIntent(ctx, c1); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CompleteToolCall(ctx, in.RunID, c1.Seq, oldLease.LeaseEpoch, brain.ToolCallStatusDone, []byte(`{"output":"cached-first-result","is_error":false}`)); err != nil {
+		t.Fatal(err)
+	}
+	c2 := &brain.ToolCall{AgentID: in.RunID, LeaseEpoch: oldLease.LeaseEpoch, CallKey: "agent_tools_1_1_2:code", Tool: "code", Effect: brain.ToolEffectExternal, ArgsJSON: []byte(`{"script":"second"}`)}
+	if err := store.RecordToolCallIntent(ctx, c2); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(15 * time.Millisecond)
+	spine, err := m.beginRunAgent(ctx, func() {}, in)
+	if err != nil {
+		t.Fatalf("resume beginRunAgent: %v", err)
+	}
+	defer spine.stopRenew()
+
+	dispatched := 0
+	opts := agenttools.Options{
+		ExecCode: func(_ context.Context, _ string) (string, error) {
+			dispatched++
+			return "should-never-run", nil
+		},
+	}
+	tools, err := agenttools.NewToolset(m.Runtime, runtime.SandboxHandle{ID: "sb-ext", WorkDir: t.TempDir()}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := []engine.ToolCall{
+		{ID: "tc1", Function: engine.ToolFunction{Name: "code", Arguments: `{"script":"first"}`}},
+		{ID: "tc2", Function: engine.ToolFunction{Name: "code", Arguments: `{"script":"second"}`}},
+	}
+	results, err := m.runAgentToolBatch(ctx, in, tools, calls, 1, 1, "agent_tools_1_1", &agentConversation{spine: spine})
+	if err != nil {
+		t.Fatalf("runAgentToolBatch: %v", err)
+	}
+	if dispatched != 0 {
+		t.Fatalf("external tools were replayed %d times on resume, want 0", dispatched)
+	}
+	if len(results) != 2 || results[0].Message.Content != "cached-first-result" || !strings.Contains(results[1].Message.Content, "Verify its effect") {
+		t.Fatalf("unexpected resumed batch results: %+v", results)
 	}
 }

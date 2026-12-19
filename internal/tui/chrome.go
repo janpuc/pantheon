@@ -605,7 +605,7 @@ func (m Model) statusIdentity(maxW int) string {
 	if pct, ok := m.contextPct(); ok {
 		ctxPlain = fmt.Sprintf("ctx %d%%", pct)
 		if pct >= 90 {
-			ctxPlain, ctxStyle = ctxPlain+"  /clear", m.theme.BadgeErr
+			ctxPlain, ctxStyle = ctxPlain+"  near full", m.theme.BadgeErr
 		} else if pct >= 70 {
 			ctxStyle = m.theme.BadgeNote
 		}
@@ -699,6 +699,13 @@ func (m Model) statusRowLayout(width, y int) (string, []HitZone) {
 		if m.focusedAgentID == "" {
 			left = m.statusIdentity(max(10, inner-hw-3))
 			leftW = lipgloss.Width(left)
+		} else if m.localOn {
+			mark := "⇄ local read/write"
+			if dir := ShortenLocalPath(m.hereDir()); dir != "" {
+				mark += " " + dir
+			}
+			mark = clipText(mark, max(10, inner-hw-3))
+			left, leftW = m.theme.CyanPill.Render(mark), lipgloss.Width(mark)
 		}
 	}
 	right, rightW, rightZones := m.renderHints(hints, max(0, inner-leftW-2), 0, y)

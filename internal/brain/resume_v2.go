@@ -5,21 +5,24 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
 
 // WhereWeAreCard is the deterministic resume snapshot for a Space.
 type WhereWeAreCard struct {
-	SpaceID       string       `json:"space_id"`
-	Stage         ProjectStage `json:"stage"`
-	LastLanded    string       `json:"last_landed,omitempty"`
-	ActiveAgents  []string     `json:"active_agents"`
-	OpenBlocked   int          `json:"open_blocked"`
-	OpenQuestions int          `json:"open_questions"`
-	LatestPreview string       `json:"latest_preview,omitempty"`
-	Summary       string       `json:"summary"`
-	UpdatedAt     time.Time    `json:"updated_at"`
+	SpaceID string       `json:"space_id"`
+	Stage   ProjectStage `json:"stage"`
+	// StageLabel is the word to show: Built for a working result, Live only while its app answers.
+	StageLabel    string    `json:"stage_label,omitempty"`
+	LastLanded    string    `json:"last_landed,omitempty"`
+	ActiveAgents  []string  `json:"active_agents"`
+	OpenBlocked   int       `json:"open_blocked"`
+	OpenQuestions int       `json:"open_questions"`
+	LatestPreview string    `json:"latest_preview,omitempty"`
+	Summary       string    `json:"summary"`
+	UpdatedAt     time.Time `json:"updated_at"`
 	// Recent is the latest work in the Space, newest first, for the card shown on /in.
 	Recent []RecentForgeChange `json:"recent,omitempty"`
 	// LastSaid is the last thing the user said in this Space and when.
@@ -125,7 +128,8 @@ func (e *Engine) SynthesizeWhereWeAre(ctx context.Context, spaceID string) (*Whe
 		return nil, err
 	}
 
-	card := &WhereWeAreCard{SpaceID: spaceID, Stage: project.Stage, ActiveAgents: []string{}}
+	e.Store.ApplyLiveLabel(ctx, project)
+	card := &WhereWeAreCard{SpaceID: spaceID, Stage: project.Stage, StageLabel: project.StageLabel, ActiveAgents: []string{}}
 	for _, b := range blocked {
 		if b.IsQuestion() {
 			card.OpenQuestions++
@@ -235,4 +239,14 @@ func whereWeAreSummary(name, spaceID string, card *WhereWeAreCard) string {
 		parts = append(parts, "Latest preview: "+card.LatestPreview+".")
 	}
 	return strings.Join(parts, " ")
+}
+
+// ApplyLiveLabel says Live for a Space whose live watcher is on. A landed result alone is Built.
+func (s *Store) ApplyLiveLabel(ctx context.Context, p *Project) {
+	if p == nil || p.Stage != StageLive {
+		return
+	}
+	if watchers, err := s.ListWatchers(ctx, p.ID); err == nil && slices.ContainsFunc(watchers, func(w Watcher) bool { return w.Kind == "live" && w.Enabled }) {
+		p.StageLabel = "Live"
+	}
 }

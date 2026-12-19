@@ -312,6 +312,23 @@ func (m *Manager) runAgentAttempt(runStep stepRunner, nextSeq func() int, in Run
 		if finishReserve {
 			a.notifyFinishReserve()
 		}
+		if n > 1 && m.Brain != nil && m.Brain.Store != nil {
+			// Consume any answers to open Questions or steering notes between model turns.
+			stepKey := fmt.Sprintf("agent_steers_%d_%d", attempt, n)
+			if steers, serr := runStepJSON(runStep, stepKey, func(sctx context.Context) ([]brain.RunSteer, error) {
+				return m.Brain.Store.ConsumePendingRunSteers(sctx, in.RunID, stepKey)
+			}); serr == nil && len(steers) > 0 {
+				var notes []string
+				for _, st := range steers {
+					if msg := strings.TrimSpace(st.Message); msg != "" {
+						notes = append(notes, msg)
+					}
+				}
+				if len(notes) > 0 {
+					a.appendUser("Guidance from the user while you work:\n" + strings.Join(notes, "\n"))
+				}
+			}
+		}
 		a.turns++
 		// The reserve is enforced at dispatch only on the API path. A subscription CLI runs
 		// the whole session in one call and enforces its own MaxSteps.
@@ -852,18 +869,40 @@ func (m *Manager) runAgentToolBatch(ctx context.Context, in RunInput, tools *age
 			return true
 		}():
 		default:
+			callKey := fmt.Sprintf("%s_%d:%s", name, i+1, call.Function.Name)
 			var durable *brain.ToolCall
 			var effect brain.ToolCallEffect
-			durableBlocked := false
+			replayedOrBlocked := false
 			if a != nil && a.spine != nil {
-				tc, eff, derr := a.spine.beginTool(batchCtx, call.Function.Name, call.Function.Arguments)
-				if derr != nil {
-					output, failed, durableBlocked = "Durable tool call rejected: "+derr.Error(), true, true
-				} else {
-					durable, effect = tc, eff
+				if prev, ok := a.spine.priorCallByKey(callKey); ok {
+					switch prev.Status {
+					case brain.ToolCallStatusDone, brain.ToolCallStatusFailed:
+						var rec struct {
+							Output  string `json:"output"`
+							IsError bool   `json:"is_error"`
+						}
+						_ = json.Unmarshal(prev.ResultJSON, &rec)
+						output, failed = rec.Output, rec.IsError || prev.Status == brain.ToolCallStatusFailed
+						done = call.Function.Name == "finish" && !failed
+						replayedOrBlocked = true
+					case brain.ToolCallStatusIntent, brain.ToolCallStatusAmbiguous:
+						if prev.Effect == brain.ToolEffectExternal {
+							_ = m.Brain.Store.MarkToolCallAmbiguous(batchCtx, in.RunID, prev.Seq, a.spine.epoch)
+							output = fmt.Sprintf("Previous external tool call %s may already have occurred before the restart. Verify its effect before retrying.", call.Function.Name)
+							failed, replayedOrBlocked = true, true
+						}
+					}
+				}
+				if !replayedOrBlocked {
+					tc, eff, derr := a.spine.beginTool(batchCtx, callKey, call.Function.Name, call.Function.Arguments)
+					if derr != nil {
+						output, failed, replayedOrBlocked = "Durable tool call rejected: "+derr.Error(), true, true
+					} else {
+						durable, effect = tc, eff
+					}
 				}
 			}
-			if !durableBlocked {
+			if !replayedOrBlocked {
 				output, failed, done = tools.Dispatch(batchCtx, call.Function.Name, call.Function.Arguments)
 				a.recordToolOutcome(call.Function.Name, failed)
 				if durable != nil {

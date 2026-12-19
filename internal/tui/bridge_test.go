@@ -117,7 +117,14 @@ func TestLocalWriteFileAutoSHA256ConflictAndRevert(t *testing.T) {
 		t.Fatalf("external edit was clobbered: %q", string(stillExternal))
 	}
 
-	// 4. /revert restores exact pre-edit bytes cleanly.
+	// 4. Revert refuses to overwrite the external user edit, keeping the journal entry intact.
+	if _, err := br.RevertFile("hello.txt"); err == nil || !strings.Contains(err.Error(), "changed since Pantheon wrote it") {
+		t.Fatalf("expected revert to refuse clobbering external edit, got %v", err)
+	}
+	// Restore Pantheon's post-write bytes and verify revert now restores exact pre-edit bytes.
+	if err := os.WriteFile(filePath, []byte("line1\nline2-updated\nline3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	msg, err := br.RevertFile("hello.txt")
 	if err != nil {
 		t.Fatalf("RevertFile: %v", err)

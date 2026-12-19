@@ -323,8 +323,8 @@ func TestSidePeekOverlayPromoteSaveAndDismiss(t *testing.T) {
 	m.peek.Turns = []PeekTurn{{Question: "Cache PVC", Answer: "Worker cache uses miroir-fast-local 5Gi."}}
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}, Alt: true})
 	m = updated.(Model)
-	if m.peek.Open || len(m.items) != 2 || !strings.Contains(m.notice, "Saved to the Brain") {
-		t.Fatalf("expected Alt+S to save to the Brain and close the peek, open=%v items=%d notice=%q", m.peek.Open, len(m.items), m.notice)
+	if m.peek.Open || len(m.items) != 2 || !strings.Contains(m.notice, "Saved to notes") {
+		t.Fatalf("expected Alt+S to save to notes and close the peek, open=%v items=%d notice=%q", m.peek.Open, len(m.items), m.notice)
 	}
 }
 

@@ -28,8 +28,39 @@ func (s *Store) JournalStep(ctx context.Context, runID string, seq int) ([]byte,
 
 // RecordJournalStep records the output of step seq. The first write wins.
 func (s *Store) RecordJournalStep(ctx context.Context, runID string, seq int, name string, out []byte) error {
-	return s.execErr(ctx, `INSERT INTO run_journal (run_id, seq, name, output_b64, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(run_id, seq) DO NOTHING`,
-		runID, seq, name, base64.StdEncoding.EncodeToString(out), time.Now().UTC())
+	return s.RecordJournalStepFenced(ctx, runID, seq, name, out, 0)
+}
+
+// RecordJournalStepFenced records a journal step only if epoch matches the Agent's current
+// lease epoch (when epoch > 0), fencing stale executors from corrupting the journal.
+func (s *Store) RecordJournalStepFenced(ctx context.Context, runID string, seq int, name string, out []byte, epoch int64) error {
+	enc := base64.StdEncoding.EncodeToString(out)
+	now := time.Now().UTC()
+	if epoch <= 0 {
+		return s.execErr(ctx, `INSERT INTO run_journal (run_id, seq, name, output_b64, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(run_id, seq) DO NOTHING`,
+			runID, seq, name, enc, now)
+	}
+	return s.writeTx(ctx, func(tx *sql.Tx) error {
+		var currentEpoch int64
+		if err := tx.QueryRowContext(ctx, s.rebind(s.agentEpochLockQuery()), runID).Scan(&currentEpoch); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrLeaseLost
+			}
+			return err
+		}
+		if currentEpoch != epoch {
+			return ErrLeaseLost
+		}
+		_, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO run_journal (run_id, seq, name, output_b64, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(run_id, seq) DO NOTHING`),
+			runID, seq, name, enc, now)
+		return err
+	})
+}
+
+// CompleteRunDispatch marks the workflow (execution, delivery and cleanup) finished so
+// recovery no longer picks this run up.
+func (s *Store) CompleteRunDispatch(ctx context.Context, runID string) error {
+	return s.execErr(ctx, `UPDATE run_dispatches SET completed_at = ? WHERE run_id = ? AND completed_at IS NULL`, time.Now().UTC(), runID)
 }
 
 // DeleteRunJournal drops the journal of a run that has finished.
@@ -42,11 +73,11 @@ type ResumableRun struct {
 	RunID, Input string
 }
 
-// ListResumableRuns lists dispatched runs that are still running and were not touched since
-// quiet, so the ones this process is executing are not listed twice.
+// ListResumableRuns lists dispatched runs whose workflow has not yet completed (including
+// runs that saved a verdict right before crashing during delivery or cleanup).
 func (s *Store) ListResumableRuns(ctx context.Context, newerThan time.Time, limit int) ([]ResumableRun, error) {
 	return queryAll(ctx, s, `SELECT r.id, d.input_json FROM runs r JOIN run_dispatches d ON d.run_id = r.id
-		WHERE r.status = 'running' AND r.started_at > ? ORDER BY r.started_at LIMIT ?`, func(rs rowScanner) (ResumableRun, error) {
+		WHERE d.completed_at IS NULL AND r.status NOT IN ('cancelled', 'timed_out') AND r.started_at > ? ORDER BY r.started_at LIMIT ?`, func(rs rowScanner) (ResumableRun, error) {
 		var rr ResumableRun
 		err := rs.Scan(&rr.RunID, &rr.Input)
 		return rr, err

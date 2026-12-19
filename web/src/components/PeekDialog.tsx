@@ -90,7 +90,7 @@ export default function PeekDialog({
           }
         });
       } catch (err) {
-        if (!ac.signal.aborted) patchTurn((t) => ({ ...t, answer: `Error: ${formatApiError(err, "Side-peek request failed").message}`, streaming: false }));
+        if (!ac.signal.aborted) patchTurn((t) => ({ ...t, answer: `Error: ${formatApiError(err, "Side question failed").message}`, streaming: false }));
       } finally {
         if (abortRef.current === ac) abortRef.current = null;
         setSending(false);
@@ -146,9 +146,9 @@ export default function PeekDialog({
       async () => {
         const scope = mountedProject ? `project:${mountedProject}` : "global";
         const statement = latest.question ? `${latest.question} -> ${latest.answer.trim()}` : latest.answer.trim();
-        await apiFetch("/api/v1/brain/retain", { method: "POST", json: { scope, statement, confidence: 0.9, source: "side-peek" } });
+        await apiFetch("/api/v1/brain/retain", { method: "POST", json: { scope, statement, confidence: 0.9, author: "side question", source: "side-question" } });
         resetAndClose();
-        showToast("Saved to Brain");
+        showToast("Saved to notes");
       },
       "Save failed",
       showToast

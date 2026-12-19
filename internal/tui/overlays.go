@@ -736,7 +736,7 @@ func (m Model) cockpitRoutingLines(innerW int) []string {
 			if p.CostHint.LeftPct != nil {
 				hint += fmt.Sprintf(", %d%% left", *p.CostHint.LeftPct)
 			}
-			lines = append(lines, "        "+m.theme.NoteStyle.Render(clipText("/deep spends "+hint, max(20, innerW-10))))
+			lines = append(lines, "        "+m.theme.NoteStyle.Render(clipText("Deep consult spends "+hint, max(20, innerW-10))))
 		}
 		if d := strings.TrimSpace(p.Description); d != "" {
 			for _, wl := range wrapPlainLines(sanitizeForgeDisplayText(d), max(20, innerW-10)) {
@@ -1376,7 +1376,7 @@ func (m Model) savePeekToBrain() (tea.Model, tea.Cmd) {
 	}
 	proj := strings.TrimSpace(m.project)
 	statement := pick(strings.TrimSpace(q) != "", q+": ", "") + strings.TrimSpace(ans)
-	return m.postPeekNote("/api/v1/brain/retain", map[string]any{"scope": pick(proj != "", "project:"+proj, "global"), "statement": statement, "confidence": 0.9, "source": "side-peek"}, "Saved to the Brain")
+	return m.postPeekNote("/api/v1/brain/retain", map[string]any{"scope": pick(proj != "", "project:"+proj, "global"), "statement": statement, "confidence": 0.9, "author": "side question", "source": "side-question"}, "Saved to notes")
 }
 
 // undoOffer is the one undo slot: the last action that can still be taken back.

@@ -20,3 +20,22 @@ func TestUnknownModelsGetNoQuirksFamilyOrPrice(t *testing.T) {
 		t.Fatal("an unknown model must get nothing")
 	}
 }
+
+func TestAmbiguousSuffixFailsClosed(t *testing.T) {
+	Load(map[string]Info{
+		"provider-a/shared-model": {Family: "fam-a", Traits: Traits{OmitTemperature: true, AnthropicWire: true}},
+		"provider-b/shared-model": {Family: "fam-b", Traits: Traits{ChatML: true}},
+	})
+	if _, ok := Lookup("shared-model"); ok {
+		t.Fatal("ambiguous bare suffix must not match")
+	}
+	if got := TraitsOf("shared-model"); got != (Traits{}) {
+		t.Fatalf("ambiguous bare suffix leaked traits: %+v", got)
+	}
+	if got := Family("shared-model"); got != "" {
+		t.Fatalf("ambiguous bare suffix leaked family: %q", got)
+	}
+	if !TraitsOf("provider-a/shared-model").OmitTemperature || !TraitsOf("provider-b/shared-model").ChatML {
+		t.Fatal("exact provider-qualified IDs must still resolve")
+	}
+}
