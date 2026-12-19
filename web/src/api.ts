@@ -740,44 +740,6 @@ export function resumeSpace(spaceId: string): Promise<WhereWeAreCard> {
   return apiFetch<WhereWeAreCard>(`/api/v1/spaces/${encodeURIComponent(spaceId.trim())}/resume`);
 }
 
-export function startCook(input: CookInput): Promise<MorningReveal> {
-  return apiFetch<MorningReveal>("/api/v1/cook", { method: "POST", json: input });
-}
-
-export function getLatestReveal(spaceId?: string): Promise<MorningReveal> {
-  const params = new URLSearchParams();
-  if (spaceId && spaceId.trim()) params.set("space_id", spaceId.trim());
-  const query = params.toString();
-  return apiFetch<MorningReveal>(`/api/v1/reveal/latest${query ? `?${query}` : ""}`);
-}
-
-export function makeSpaceLive(spaceId: string, input: MakeLiveInput = {}): Promise<MakeLiveResult> {
-  return apiFetch<MakeLiveResult>(`/api/v1/spaces/${encodeURIComponent(spaceId.trim())}/make-live`, { method: "POST", json: input });
-}
-
-export async function listRules(spaceId?: string): Promise<CheckedRule[]> {
-  const params = new URLSearchParams();
-  if (spaceId && spaceId.trim()) params.set("space_id", spaceId.trim());
-  const query = params.toString();
-  const res = await apiFetch<{ rules?: CheckedRule[] }>(`/api/v1/rules${query ? `?${query}` : ""}`);
-  return res.rules || [];
-}
-
-export async function createRule(input: RuleInput): Promise<CheckedRule> {
-  const res = await apiFetch<{ rule: CheckedRule }>("/api/v1/rules", { method: "POST", json: input });
-  return res.rule;
-}
-
-export async function setRuleEnabled(id: string, enabled: boolean): Promise<CheckedRule> {
-  const res = await apiFetch<{ rule: CheckedRule }>(`/api/v1/rules/${encodeURIComponent(id.trim())}`, { method: "PATCH", json: { enabled } });
-  return res.rule;
-}
-
-export async function createWatcher(input: WatcherInput): Promise<Watcher> {
-  const res = await apiFetch<{ watcher: Watcher }>("/api/v1/watchers", { method: "POST", json: input });
-  return res.watcher;
-}
-
 export async function listAgentsV2(spaceID?: string, limit?: number): Promise<AgentV2[]> {
   const params = new URLSearchParams();
   if (spaceID && spaceID.trim()) params.set("space_id", spaceID.trim());
