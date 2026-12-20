@@ -366,6 +366,30 @@ func TestGlassAgentDiveSteerTraceAndOut(t *testing.T) {
 	}
 }
 
+// A Space record is authoritative for its live site: its LiveURL wins when set, and an empty
+// LiveURL after an undeploy hides an older live RunCard. Without a Space record the newest
+// live RunCard still provides the preview URL.
+func TestLiveURLPrefersTheSpaceRecordOverRunCards(t *testing.T) {
+	liveCard := ChatItem{RunCard: &RunCardView{RunID: "run-old", SpaceID: "demo", State: "live", PreviewURL: "/preview/run-old/"}}
+
+	m := testModel(t, 120, 36)
+	m.spaces = []Space{{Project: brain.Project{ID: "demo", Name: "demo"}, LiveURL: " https://demo.example.com "}}
+	m.items = []ChatItem{liveCard}
+	if got := m.liveURL("demo"); got != "https://demo.example.com" {
+		t.Fatalf("expected the Space LiveURL, got %q", got)
+	}
+
+	m.spaces = []Space{{Project: brain.Project{ID: "demo", Name: "demo"}, LiveURL: ""}}
+	if got := m.liveURL("demo"); got != "" {
+		t.Fatalf("an undeployed Space must hide the older live RunCard, got %q", got)
+	}
+
+	m.spaces = nil
+	if got := m.liveURL("demo"); got != "/preview/run-old/" {
+		t.Fatalf("expected the RunCard preview fallback, got %q", got)
+	}
+}
+
 func TestGlassCopyLawAndFramesWithAgentsPreviewsAndBlocked(t *testing.T) {
 	for _, size := range [][2]int{{160, 48}, {120, 36}, {80, 24}, {60, 18}, {50, 15}, {40, 10}} {
 		m := testModel(t, size[0], size[1])
