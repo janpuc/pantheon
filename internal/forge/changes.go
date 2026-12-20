@@ -274,6 +274,8 @@ type PushResult struct {
 }
 
 // PushSpace pushes the Space's current main HEAD to its configured upstream Git remote.
+// The Space lock is held from reading HEAD through the exclude check and the push so
+// nothing can land between the check and the push.
 func (m *Manager) PushSpace(ctx context.Context, spaceID string) (*PushResult, error) {
 	spaceID = strings.TrimSpace(spaceID)
 	if spaceID == "" {
@@ -291,9 +293,20 @@ func (m *Manager) PushSpace(ctx context.Context, spaceID string) (*PushResult, e
 	if err != nil {
 		return nil, err
 	}
-	head, err := m.HeadCommit(ctx, spaceID)
+
+	unlock := m.lockSpace(spaceID)
+	defer unlock()
+
+	head, err := m.headCommitUnlocked(ctx, repoPath)
 	if err != nil {
 		return nil, fmt.Errorf("read HEAD commit: %w", err)
+	}
+	outgoing, err := m.outgoingChangedFiles(ctx, repoPath, rawURL, head)
+	if err != nil {
+		return nil, err
+	}
+	if blocked := excludedOutgoingPaths(proj.DeliveryExcludePaths, outgoing); len(blocked) > 0 {
+		return nil, fmt.Errorf("push %s blocked by delivery exclude paths: %s", spaceID, strings.Join(blocked, ", "))
 	}
 	if err := m.mirrorPushMain(ctx, repoPath, rawURL, head); err != nil {
 		return nil, fmt.Errorf("push %s to remote: %s", spaceID, redactToken(err.Error(), m.GitToken))
@@ -511,6 +524,100 @@ func (m *Manager) mirrorPushMain(ctx context.Context, repoPath, rawURL, commit s
 	return err
 }
 
+// outgoingChangedFiles returns the files main has that the upstream remote does not.
+func (m *Manager) outgoingChangedFiles(ctx context.Context, repoPath, rawURL, head string) ([]string, error) {
+	remote := rawURL
+	if m.MirrorEndpoint != nil {
+		resolved, err := m.MirrorEndpoint(ctx, rawURL)
+		if err != nil {
+			return nil, err
+		}
+		remote = resolved
+	} else {
+		u, _, err := pinnedHTTPSRemote(ctx, rawURL)
+		if err != nil {
+			return nil, err
+		}
+		remote = u.String()
+	}
+	out, err := runGit(ctx, "", nil, "--git-dir", repoPath, "ls-remote", "--heads", remote, "refs/heads/main")
+	if err != nil {
+		return nil, fmt.Errorf("list remote main: %s", redactToken(err.Error(), m.GitToken))
+	}
+	remoteHead := ""
+	if fields := strings.Fields(string(out)); len(fields) > 0 {
+		remoteHead = fields[0]
+		if remoteHead == head {
+			return nil, nil
+		}
+		if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "cat-file", "-e", remoteHead+"^{commit}"); err != nil {
+			args := []string{"--git-dir", repoPath, "fetch", "--no-tags", "--quiet", remote, "refs/heads/main"}
+			if _, err := runGit(ctx, "", nil, args...); err != nil {
+				return nil, fmt.Errorf("fetch remote main: %s", redactToken(err.Error(), m.GitToken))
+			}
+			if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "cat-file", "-e", remoteHead+"^{commit}"); err != nil {
+				remoteHead = ""
+			}
+		}
+	}
+	if remoteHead == "" {
+		out, err := runGit(ctx, "", nil, "--git-dir", repoPath, "ls-tree", "-r", "--name-only", "-z", head)
+		if err != nil {
+			return nil, fmt.Errorf("list outgoing files: %w", err)
+		}
+		return splitNulPaths(out), nil
+	}
+	changed, err := runGit(ctx, "", nil, "--git-dir", repoPath, "diff", "--name-only", "--no-renames", "--diff-filter=ACMRT", "-z", remoteHead, head, "--")
+	if err != nil {
+		return nil, fmt.Errorf("compare outgoing files: %w", err)
+	}
+	return splitNulPaths(changed), nil
+}
+
+func splitNulPaths(out []byte) []string {
+	var files []string
+	for name := range strings.SplitSeq(string(out), "\x00") {
+		if name = strings.TrimSpace(name); name != "" {
+			files = append(files, name)
+		}
+	}
+	sort.Strings(files)
+	return files
+}
+
+// matchesDeliveryExcludePath reports whether name matches one exclude pattern.
+// A bare name such as "dist" and a trailing slash such as "dist/" cover the directory.
+func matchesDeliveryExcludePath(pattern, name string) bool {
+	pattern = strings.TrimSpace(strings.TrimPrefix(strings.ReplaceAll(pattern, "\\", "/"), "./"))
+	name = strings.TrimSpace(strings.TrimPrefix(strings.ReplaceAll(name, "\\", "/"), "./"))
+	if pattern == "" || name == "" {
+		return false
+	}
+	if pattern == "." {
+		return true
+	}
+	pattern = strings.TrimSuffix(pattern, "/")
+	if ok, err := filepath.Match(pattern, name); err == nil && ok {
+		return true
+	}
+	return name == pattern || strings.HasPrefix(name, pattern+"/")
+}
+
+// excludedOutgoingPaths returns the outgoing files that match the project exclude policy.
+func excludedOutgoingPaths(patterns, outgoing []string) []string {
+	var blocked []string
+	for _, name := range outgoing {
+		for _, pattern := range patterns {
+			if matchesDeliveryExcludePath(pattern, name) {
+				blocked = append(blocked, name)
+				break
+			}
+		}
+	}
+	sort.Strings(blocked)
+	return blocked
+}
+
 func redactToken(msg, token string) string {
 	if token == "" {
 		return msg
@@ -566,9 +673,18 @@ func (m *Manager) undoChange(ctx context.Context, changeID, actor, reason string
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
+	// Only publish and deploy Spaces carry the revert upstream. Local delivery (land and
+	// auto) reverts main locally and leaves the remote untouched until PushSpace.
 	remote := ""
 	if project != nil {
-		remote = strings.TrimSpace(project.MirrorURL())
+		rawURL := strings.TrimSpace(project.MirrorURL())
+		https := strings.HasPrefix(rawURL, "https://")
+		switch project.Delivery.Effective(https) {
+		case brain.DeliveryPublish, brain.DeliveryDeploy:
+			if https {
+				remote = rawURL
+			}
+		}
 	}
 	before, after := ch.PostLandOpID, ch.PreLandOpID
 	if remote != "" {
