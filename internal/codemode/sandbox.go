@@ -784,6 +784,12 @@ func (e *Engine) ExecuteCode(ctx context.Context, req ExecRequest) (*ExecResult,
 	evalAsync := func(src string) (*qjs.Value, error) {
 		val, err := jsCtx.Eval("codemode.js", qjs.Code(fmt.Sprintf("(async function(){\nconst __r=await (async function(){\n%s\n})();\nreturn __r===undefined?\"\":JSON.stringify(__r);\n})()", src)))
 		if err != nil {
+			// A bare expression such as 1 + 1 is the only shape the statement form rejects. Any
+			// other failure, a runtime throw or a rejected Promise, must surface at once and
+			// must never run the script a second time.
+			if !isSyntaxError(err) {
+				return nil, err
+			}
 			val2, err2 := jsCtx.Eval("codemode-expr.js", qjs.Code(fmt.Sprintf("(async function(){\nconst __r=await (%s);\nreturn __r===undefined?\"\":JSON.stringify(__r);\n})()", src)))
 			if err2 != nil {
 				return nil, err
@@ -948,6 +954,42 @@ func bindHostMethod(minArgs int, needBrain bool, fn func(args hostArgs) (any, er
 	return hostMethod{minArgs: minArgs, needBrain: needBrain, fn: fn}
 }
 
+// workerWriteOnly reports the helpers a worker run must never reach, because a worker
+// mutates its own branch in the sandbox and must never push, land, undo or publish a Space.
+var workerWriteOnly = map[string]string{
+	"pushSpace":     "pantheon.pushSpace",
+	"landChange":    "pantheon.landChange",
+	"undoChange":    "pantheon.undoChange",
+	"makeSpaceLive": "pantheon.makeSpaceLive",
+}
+
+// workerWriteRefusal names the helper so a worker learns in one turn why the call failed.
+func workerWriteRefusal(helper string) hostMethod {
+	return bindHostMethod(0, false, func(hostArgs) (any, error) {
+		return nil, fmt.Errorf("%s is not available to worker runs, deliver the change from the Forge instead", helper)
+	})
+}
+
+// readOnlyForWorkerRuns swaps each Space mutating helper for a refusal that names it.
+func readOnlyForWorkerRuns(ns string, methods map[string]hostMethod) map[string]hostMethod {
+	out := make(map[string]hostMethod, len(methods))
+	for name, spec := range methods {
+		out[name] = spec
+	}
+	for name, helper := range workerWriteOnly {
+		if _, ok := out[name]; ok {
+			out[name] = workerWriteRefusal(helper)
+		}
+	}
+	return out
+}
+
+// isSyntaxError reports whether a first Eval failure is a parse failure, the only case where
+// a bare expression retry is safe.
+func isSyntaxError(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "SyntaxError")
+}
+
 func registerNamespace(jsCtx *qjs.Context, ns string, hasBrain bool, methods map[string]hostMethod) string {
 	bridgeName := "__bridge_" + ns
 	jsCtx.SetFunc(bridgeName, func(this *qjs.This) (*qjs.Value, error) {
@@ -1074,16 +1116,12 @@ func (e *Engine) runLLMMap(ctx context.Context, a hostArgs) (any, error) {
 }
 
 func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecRequest, stdout *bytes.Buffer) error {
+	// The console prelude stringifies every non string argument in JS, so this callback only
+	// ever sees strings. Object stringification must never happen in a Go host callback.
 	jsCtx.SetFunc("__pantheon_log", func(this *qjs.This) (*qjs.Value, error) {
 		args := this.Args()
 		parts := make([]string, len(args))
 		for i, a := range args {
-			if a.IsObject() || a.IsArray() {
-				if s, err := a.JSONStringify(); err == nil {
-					parts[i] = s
-					continue
-				}
-			}
 			parts[i] = a.String()
 		}
 		stdout.WriteString(strings.Join(parts, " ") + "\n")
@@ -1169,6 +1207,9 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 
 	var setup strings.Builder
 	reg := func(ns string, methods map[string]hostMethod) {
+		if strings.TrimSpace(req.RunID) != "" {
+			methods = readOnlyForWorkerRuns(ns, methods)
+		}
 		setup.WriteString(registerNamespace(jsCtx, ns, hasBrain, methods))
 	}
 
@@ -1835,9 +1876,19 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 	}
 
 	prelude := fmt.Sprintf(`
+const __pantheonFmt = v => {
+  if (typeof v === "string") return v;
+  try {
+    const s = JSON.stringify(v);
+    return s === undefined ? String(v) : s;
+  } catch (_) {
+    return String(v);
+  }
+};
+const __pantheonLog = (...a) => __pantheon_log(...a.map(__pantheonFmt));
 globalThis.console = {
-  log: (...a) => __pantheon_log(...a), info: (...a) => __pantheon_log(...a),
-  warn: (...a) => __pantheon_log("[warn]", ...a), error: (...a) => __pantheon_log("[error]", ...a)
+  log: (...a) => __pantheonLog(...a), info: (...a) => __pantheonLog(...a),
+  warn: (...a) => __pantheonLog("[warn]", ...a), error: (...a) => __pantheonLog("[error]", ...a)
 };
 %s
 const __makeMCP = s => new Proxy({}, { get: (_, t) => typeof t === "string" ? (a => __bridge_mcp_host("call", JSON.stringify([s, t, a || {}]))) : undefined });

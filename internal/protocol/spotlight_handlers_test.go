@@ -12,6 +12,58 @@ import (
 	"github.com/janpuc/pantheon/internal/spotlight"
 )
 
+// TestSpotlightEndpointsFailWhenDisabled makes sure a disabled Spotlight backend answers with an
+// error status instead of quietly falling back to lexical scoring.
+func TestSpotlightEndpointsFailWhenDisabled(t *testing.T) {
+	srv, h := newTestForgeServer(t, "")
+	srv.Spotlight = nil
+
+	cases := []struct {
+		name string
+		path string
+		body string
+	}{
+		{"score", "/api/v1/spotlight/score", `{"query":"auth check","items":["if !verifySession(r) { return 401 }"]}`},
+		{"compact", "/api/v1/stream/compact", `{"query":"migration lock timeout","target_tokens":200}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := forgeRequest(h, http.MethodPost, tc.path, tc.body)
+			if w.Code != http.StatusServiceUnavailable {
+				t.Fatalf("%s status=%d want %d body=%s", tc.path, w.Code, http.StatusServiceUnavailable, w.Body)
+			}
+			var payload struct {
+				Error string `json:"error"`
+				Code  string `json:"code"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
+				t.Fatalf("%s returned a non JSON error body %q: %v", tc.path, w.Body.String(), err)
+			}
+			if payload.Error == "" {
+				t.Fatalf("%s returned an empty error message: %s", tc.path, w.Body)
+			}
+		})
+	}
+}
+
+// TestSpotlightScoreTracksEnabledBackend keeps the enabled path honest after the guard: the
+// handler uses the configured backend and reports it.
+func TestSpotlightScoreTracksEnabledBackend(t *testing.T) {
+	srv, h := newTestForgeServer(t, "")
+	srv.Spotlight = spotlight.LexicalScorer{}
+	w := forgeRequest(h, http.MethodPost, "/api/v1/spotlight/score", `{"query":"auth check","items":["type Config struct {}","if !verifySession(r) { return 401 }"]}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("spotlight/score status=%d body=%s", w.Code, w.Body)
+	}
+	var res spotlight.ScoreResult
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Scores) != 2 || res.Backend != "lexical" {
+		t.Fatalf("unexpected score result: %+v", res)
+	}
+}
+
 func TestSpotlightScoreAndCompactEndpoints(t *testing.T) {
 	srv, h := newTestForgeServer(t, "")
 	srv.Spotlight = spotlight.LexicalScorer{}

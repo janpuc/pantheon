@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -138,6 +140,115 @@ func TestShapeCollapsesAlreadySeenRuns(t *testing.T) {
 	res := Shape(t.Context(), LexicalScorer{}, state, ShapeInput{Tool: "run", Text: second})
 	if !res.Shaped || res.SeenCollapsed < 20 || !strings.Contains(res.Text, "already shown earlier") || !strings.Contains(res.Text, "database connection reset") {
 		t.Fatalf("expected already-seen lines collapsed while preserving new line, got shaped=%v seen=%d:\n%s", res.Shaped, res.SeenCollapsed, res.Text)
+	}
+}
+
+// TestShapeKeepsOriginalLineNumbersThroughSeenCollapse covers the case where earlier seen lines
+// are collapsed before folding. The fold marker must still name the original source lines.
+func TestShapeKeepsOriginalLineNumbersThroughSeenCollapse(t *testing.T) {
+	state := NewShapeState()
+	seen := make([]string, 0, 40)
+	for i := 1; i <= 40; i++ {
+		seen = append(seen, fmt.Sprintf("repeated context line %02d with enough text to pass the witness check", i))
+	}
+	// Record the exposure of the first run so the next output collapses it.
+	Shape(t.Context(), LexicalScorer{}, state, ShapeInput{Tool: "run", Text: strings.Join(seen, "\n")})
+
+	var lines []string
+	lines = append(lines, seen...)
+	for i := 1; i <= 260; i++ {
+		lines = append(lines, fmt.Sprintf("fresh output line %03d reporting ordinary background progress", i))
+	}
+	res := Shape(t.Context(), LexicalScorer{}, state, ShapeInput{
+		Tool:   "run",
+		Source: "go test ./...",
+		Text:   strings.Join(lines, "\n"),
+		State:  State{Intent: "find the failing background progress line"},
+	})
+	if res.SeenCollapsed < 30 {
+		t.Fatalf("expected the seen run to collapse, got seen=%d shaped=%v", res.SeenCollapsed, res.Shaped)
+	}
+	if !res.Shaped {
+		t.Fatalf("expected the long tail to fold, got shaped=%v saved=%d", res.Shaped, res.SavedTokens)
+	}
+	if !strings.Contains(res.Text, "lines 1-40]") {
+		t.Fatalf("expected the seen marker to name original lines 1-40:\n%s", res.Text)
+	}
+	start, end, ok := firstFoldedRange(res.Text)
+	if !ok {
+		t.Fatalf("expected a fold marker with a line range in shaped output:\n%s", res.Text)
+	}
+	if start < 41 {
+		t.Fatalf("fold marker line range starts at %d, which is inside the collapsed range, want >= 41:\n%s", start, res.Text)
+	}
+	lastLine := 40 + 260
+	if start > lastLine || end < start {
+		t.Fatalf("fold marker range %d-%d is outside the original line space 1-%d:\n%s", start, end, lastLine, res.Text)
+	}
+}
+
+// firstFoldedRange returns the line range printed by the last spotlight fold marker, skipping
+// the seen-collapse marker because it has no recoverable range.
+func firstFoldedRange(text string) (int, int, bool) {
+	matches := foldedRangePattern.FindAllStringSubmatch(text, -1)
+	if len(matches) == 0 {
+		return 0, 0, false
+	}
+	last := matches[len(matches)-1]
+	start, err1 := strconv.Atoi(last[1])
+	end, err2 := strconv.Atoi(last[2])
+	if err1 != nil || err2 != nil {
+		return 0, 0, false
+	}
+	return start, end, true
+}
+
+var foldedRangePattern = regexp.MustCompile(`\[spotlight: \d+ lines folded, lines (\d+)-(\d+)`)
+
+// TestCompactTurnsSkipsOversizedOlderTurn keeps the budget honest: one huge older turn that no
+// longer fits is skipped instead of being force included or ending the selection early.
+func TestCompactTurnsSkipsOversizedOlderTurn(t *testing.T) {
+	turns := []Turn{
+		{Index: 0, Role: "user", Content: "postgres migration lock timeout on startup " + strings.Repeat("lock ", 1600)},
+		{Index: 1, Role: "user", Content: "migration lock retry counter reset needed " + strings.Repeat("lock ", 40)},
+		{Index: 2, Role: "user", Content: "migration lock telemetry should include the table name " + strings.Repeat("lock ", 40)},
+		{Index: 3, Role: "user", Content: "postgres advisory lock retry needs a backoff " + strings.Repeat("lock ", 40)},
+		{Index: 4, Role: "user", Content: "migration lock history should mention blocked startups " + strings.Repeat("lock ", 40)},
+		{Index: 5, Role: "user", Content: "next step please"},
+	}
+	const target = 900
+	// Pin the numbers the test depends on so a change to the token estimate cannot silently
+	// turn this into a test of nothing.
+	if got := EstimateTokens(turns[0].Content); got <= target {
+		t.Fatalf("oversized turn estimate %d must exceed the %d token budget", got, target)
+	}
+	for _, turn := range turns[1:5] {
+		if got := EstimateTokens(turn.Content); got*3 > target {
+			t.Fatalf("turn %d estimate %d is too large for three of them to fit %d", turn.Index, got, target)
+		}
+	}
+	res := CompactTurns(t.Context(), LexicalScorer{}, turns, "why did the migration lock time out?", target, 1)
+	if res.Dropped == 0 {
+		t.Fatalf("expected the oversized older turn to be dropped, got %+v", res)
+	}
+	kept := map[int]bool{}
+	for _, turn := range res.Kept {
+		kept[turn.Index] = true
+	}
+	if kept[0] {
+		t.Fatalf("oversized older turn 0 must be skipped, kept=%v", kept)
+	}
+	fitted := 0
+	for _, idx := range []int{1, 2, 3, 4} {
+		if kept[idx] {
+			fitted++
+		}
+	}
+	if fitted == 0 {
+		t.Fatalf("expected smaller older turns to still fit the budget, kept=%v", kept)
+	}
+	if !kept[5] {
+		t.Fatalf("the most recent turn must always stay, kept=%v", kept)
 	}
 }
 

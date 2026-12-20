@@ -100,7 +100,9 @@ func CompactTurns(ctx context.Context, scorer Scorer, turns []Turn, query string
 	used := 0
 	for _, idx := range order {
 		toks := EstimateTokens(older[idx].Content)
-		if used+toks > olderBudget && used > 0 {
+		// An older turn that does not fit the remaining budget is skipped, never forced in,
+		// so smaller lower ranked turns can still use the space that is left.
+		if used+toks > olderBudget {
 			continue
 		}
 		selected[idx] = true

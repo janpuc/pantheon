@@ -196,12 +196,18 @@ func Shape(ctx context.Context, scorer Scorer, state *ShapeState, in ShapeInput)
 		}
 	}
 
-	// Step 2: collapse runs of already-seen lines across turns.
+	// Step 2: collapse runs of already-seen lines across turns. Source line numbers travel
+	// with the text so fold markers always name original lines, not post-collapse offsets.
+	firstLine := in.FirstLine
+	if firstLine <= 0 {
+		firstLine = 1
+	}
 	seenCollapsed := 0
-	collapsed, seenCount := collapseSeen(lines, state)
+	lineNos := sourceLineNumbers(firstLine, len(lines))
+	collapsed, collapsedNos, seenCount := collapseSeen(lines, lineNos, state)
 	if seenCount > 0 {
 		seenCollapsed = seenCount
-		lines = collapsed
+		lines, lineNos = collapsed, collapsedNos
 	}
 
 	joined := strings.Join(lines, "\n")
@@ -257,12 +263,8 @@ func Shape(ctx context.Context, scorer Scorer, state *ShapeState, in ShapeInput)
 	if in.Tool != "read_file" {
 		spillID = state.Spill(in.Tool, in.Source, rawLines)
 	}
-	firstLine := in.FirstLine
-	if firstLine <= 0 {
-		firstLine = 1
-	}
 
-	outText, foldedLines, hidden, foldedSpans := renderFolded(lines, keep, in.Tool, in.Path, spillID, firstLine)
+	outText, foldedLines, hidden, foldedSpans := renderFolded(lines, keep, lineNos, in.Tool, in.Path, spillID)
 	shapedTokens := EstimateTokens(outText)
 	minSave := minSavedTokens
 	if in.Tool == "read_file" {
@@ -372,7 +374,33 @@ func selectHotLines(lines []string, scores []float64, budgetChars int) []bool {
 	return keep
 }
 
-func renderFolded(lines []string, keep []bool, tool, path, spillID string, firstLine int) (text string, foldedCount int, hidden []string, spans [][2]int) {
+// sourceLineNumbers returns the 1-based original line number of every raw line in an output.
+func sourceLineNumbers(firstLine, n int) []int {
+	if firstLine <= 0 {
+		firstLine = 1
+	}
+	nos := make([]int, n)
+	for i := range nos {
+		nos[i] = firstLine + i
+	}
+	return nos
+}
+
+// lineNo returns the original line number of index i, clamping out-of-range indexes.
+func lineNo(lineNos []int, i int) int {
+	if i < 0 {
+		i = 0
+	}
+	if i >= len(lineNos) {
+		if len(lineNos) == 0 {
+			return 1
+		}
+		i = len(lineNos) - 1
+	}
+	return lineNos[i]
+}
+
+func renderFolded(lines []string, keep []bool, lineNos []int, tool, path, spillID string) (text string, foldedCount int, hidden []string, spans [][2]int) {
 	var out []string
 	n := len(lines)
 	for i := 0; i < n; {
@@ -388,8 +416,8 @@ func renderFolded(lines []string, keep []bool, tool, path, spillID string, first
 		}
 		cnt := j - i
 		foldedCount += cnt
-		startNo := firstLine + i
-		endNo := firstLine + j - 1
+		startNo := lineNo(lineNos, i)
+		endNo := lineNo(lineNos, j-1)
 		spans = append(spans, [2]int{startNo, endNo})
 		switch {
 		case tool == "read_file" && path != "":
@@ -404,11 +432,11 @@ func renderFolded(lines []string, keep []bool, tool, path, spillID string, first
 	return strings.Join(out, "\n"), foldedCount, hidden, spans
 }
 
-func collapseSeen(lines []string, state *ShapeState) ([]string, int) {
+func collapseSeen(lines []string, lineNos []int, state *ShapeState) ([]string, []int, int) {
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	if len(state.seenLines) == 0 {
-		return lines, 0
+		return lines, lineNos, 0
 	}
 	n := len(lines)
 	norms := make([]string, n)
@@ -416,10 +444,12 @@ func collapseSeen(lines []string, state *ShapeState) ([]string, int) {
 		norms[i] = normLine(l)
 	}
 	var out []string
+	var outNos []int
 	collapsed := 0
 	for i := 0; i < n; {
 		if !lineWasSeen(norms, i, state) {
 			out = append(out, lines[i])
+			outNos = append(outNos, lineNo(lineNos, i))
 			i++
 			continue
 		}
@@ -430,15 +460,23 @@ func collapseSeen(lines []string, state *ShapeState) ([]string, int) {
 			j++
 		}
 		if j-i >= seenRunMin && chars >= seenMinSavedChars {
-			out = append(out, fmt.Sprintf("[spotlight: %d lines already shown earlier]", j-i))
+			// The marker names the original start line so the folded range stays recoverable.
+			first, last := lineNo(lineNos, i), lineNo(lineNos, j-1)
+			out = append(out, fmt.Sprintf("[spotlight: %d lines already shown earlier, lines %d-%d]", j-i, first, last))
+			marker := last + 1
+			if marker < first {
+				marker = first
+			}
+			outNos = append(outNos, marker)
 			collapsed += j - i
 			i = j
 			continue
 		}
 		out = append(out, lines[i])
+		outNos = append(outNos, lineNo(lineNos, i))
 		i++
 	}
-	return out, collapsed
+	return out, outNos, collapsed
 }
 
 func lineWasSeen(norms []string, i int, state *ShapeState) bool {
