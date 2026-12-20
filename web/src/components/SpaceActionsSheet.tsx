@@ -12,7 +12,7 @@ type Tone = "oculus" | "amber" | "emerald" | "crimson" | "muted";
 const PILL_CLASS: Record<Tone, string> = {
   oculus: "border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-[var(--oculus)]",
   amber: "border-[var(--amber)]/40 bg-[var(--amber)]/10 text-[var(--amber)]",
-  emerald: "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
+  emerald: "border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-400",
   crimson: "border-[var(--crimson)]/40 bg-[var(--crimson)]/10 text-[var(--crimson)]",
   muted: "border-[var(--hairline)] bg-[var(--stone-2)] text-[var(--ink-secondary)]",
 };
@@ -325,7 +325,7 @@ export default function SpaceActionsSheet({ project, changes, onClose, onRefresh
                   <button
                     type="button"
                     onClick={() => { onOpenAgent(change.run_id || ""); onClose(); }}
-                    className="cr-press flex min-h-10 w-full min-w-0 items-center gap-2 rounded-lg px-1 text-left hover:bg-[var(--stone-2)] cursor-pointer active:scale-[0.995]"
+                    className="cr-press flex min-h-11 w-full min-w-0 items-center gap-2 rounded-lg px-1 text-left hover:bg-[var(--stone-2)] cursor-pointer active:scale-[0.995]"
                   >
                     {rowBody}
                   </button>
@@ -337,7 +337,7 @@ export default function SpaceActionsSheet({ project, changes, onClose, onRefresh
                     type="button"
                     disabled={rescuing === change.id}
                     onClick={(e) => { e.stopPropagation(); void rescue(change); }}
-                    className="cr-press inline-flex min-h-10 w-full items-center justify-center rounded-lg border border-[var(--crimson)]/40 bg-[var(--crimson)]/10 px-3 text-xs font-semibold text-[var(--crimson)] cursor-pointer active:scale-[0.99] disabled:opacity-50"
+                    className="cr-press inline-flex min-h-11 w-full items-center justify-center rounded-lg border border-[var(--crimson)]/40 bg-[var(--crimson)]/10 px-3 text-xs font-semibold text-[var(--crimson)] cursor-pointer active:scale-[0.99] disabled:opacity-50"
                   >
                     {rescuing === change.id ? "Rescuing" : "Rescue"}
                   </button>

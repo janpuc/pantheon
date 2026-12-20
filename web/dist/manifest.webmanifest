@@ -4,8 +4,10 @@
   "description": "Kubernetes-native AI operating system",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0a0b0e",
-  "theme_color": "#0a0b0e",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#07080b",
+  "theme_color": "#0d0f15",
   "icons": [
     {
       "src": "/icon.svg",

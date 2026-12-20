@@ -43,7 +43,7 @@ const ACCENT_CLASS: Record<Accent, string> = {
 
 const ACCENT_TEXT: Record<Accent, string> = {
   oculus: "text-[var(--oculus)]",
-  emerald: "text-emerald-600 dark:text-emerald-400",
+  emerald: "text-emerald-800 dark:text-emerald-400",
   crimson: "text-[var(--crimson)]",
   amber: "text-[var(--amber)]",
   muted: "text-[var(--ink-secondary)]",
@@ -92,11 +92,11 @@ export const RunCardRow = memo(function RunCardRow({ card, change, step, showPre
       </span>
       <span className="min-w-0 flex-1">
         <span className="flex min-w-0 items-center gap-2">
-          <span className="min-w-0 flex-1 truncate text-sm font-medium">{title}</span>
+          <span className="min-w-0 flex-1 truncate text-sm font-medium" title={title}>{title}</span>
           {displayId && <span className="shrink-0 rounded bg-[var(--stone-2)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--ink-secondary)]">{withHash(displayId)}</span>}
           {ended
             ? diff && <span className="shrink-0 font-mono text-[11px] tabular-nums" data-run-card-diff>
-              <span className="text-emerald-600 dark:text-emerald-400">{diff.split(" ")[0]}</span>{" "}
+              <span className="text-emerald-800 dark:text-emerald-400">{diff.split(" ")[0]}</span>{" "}
               <span className="text-[var(--crimson)]">{diff.split(" ")[1]}</span>
             </span>
             : <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-secondary)]" data-run-card-timer>{clock(elapsed)}</span>}

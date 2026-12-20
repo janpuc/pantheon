@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@source not "../dist";
 @source "../../packages/ui/src";
 @import "../../packages/ui/src/tokens.css";
 

@@ -470,7 +470,7 @@ export default function StreamView({
 
       {(project?.live_url || onOpenSpaceActions) && (
         <div className="mb-2 flex min-w-0 items-center gap-2">
-          {project?.live_url && <a className="min-w-0 flex-1 truncate text-xs text-[var(--oculus)]" href={project.live_url} target="_blank" rel="noreferrer">
+          {project?.live_url && <a className="min-w-0 flex-1 truncate py-2 text-xs text-[var(--oculus)]" href={project.live_url} target="_blank" rel="noreferrer">
             <span className="mr-1.5 inline-block h-1.5 w-1.5 align-middle rounded-full bg-[var(--oculus)]" />{project.live_url}
           </a>}
           {onOpenSpaceActions && <button type="button" onClick={onOpenSpaceActions} aria-label="Space actions" className="cr-press ml-auto inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border border-[var(--hairline)] text-xs text-[var(--ink-secondary)] cursor-pointer active:scale-[0.99]">Φ</button>}

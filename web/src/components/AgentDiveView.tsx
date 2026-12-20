@@ -18,7 +18,7 @@ type Tone = "oculus" | "amber" | "emerald" | "crimson" | "muted";
 const PILL_CLASS: Record<Tone, string> = {
   oculus: "border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-[var(--oculus)]",
   amber: "border-[var(--amber)]/40 bg-[var(--amber)]/10 text-[var(--amber)]",
-  emerald: "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
+  emerald: "border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-400",
   crimson: "border-[var(--crimson)]/40 bg-[var(--crimson)]/10 text-[var(--crimson)]",
   muted: "border-[var(--hairline)] bg-[var(--stone-2)] text-[var(--ink-secondary)]",
 };
@@ -90,7 +90,7 @@ function diffLineClass(line: string): string {
   }
   if (line.startsWith("+++") || line.startsWith("---")) return "font-semibold text-[var(--ink-primary)]";
   if (line.startsWith("@@")) return "text-[var(--oculus)]";
-  if (line.startsWith("+")) return "bg-emerald-500/5 text-emerald-600 dark:text-emerald-400";
+  if (line.startsWith("+")) return "bg-emerald-500/5 text-emerald-800 dark:text-emerald-400";
   if (line.startsWith("-")) return "bg-[var(--crimson)]/5 text-[var(--crimson)]";
   return "text-[var(--ink-secondary)]";
 }
@@ -280,19 +280,19 @@ export default function AgentDiveView({ agentRef, agentSeed, agents, previews, e
       </div>
       <div className="max-w-3xl mx-auto px-3 sm:px-5 pb-2 flex items-center gap-2 min-w-0 text-xs text-[var(--ink-secondary)]">
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto cr-scroll">
-          {model && <span className="shrink-0 truncate font-mono" data-agent-model>{model}</span>}
+          {model && <span className="min-w-0 truncate font-mono" title={model} data-agent-model>{model}</span>}
           {tokenLabel && <span className="shrink-0 tabular-nums" data-agent-tokens>{tokenLabel}</span>}
           {cacheLabel && <span className="shrink-0 tabular-nums">{cacheLabel}</span>}
           {change && (change.additions > 0 || change.deletions > 0) && (
             <span className="shrink-0 rounded border border-[var(--hairline)] px-1.5 py-0.5 font-mono tabular-nums" data-agent-diff>
-              <span className="text-emerald-600 dark:text-emerald-400">+{change.additions}</span>{" "}
+              <span className="text-emerald-800 dark:text-emerald-400">+{change.additions}</span>{" "}
               <span className="text-[var(--crimson)]">-{change.deletions}</span>
             </span>
           )}
         </div>
         {steps.length > 0 && activeTab === "activity" && (
           <button type="button" onClick={() => setExpandAll((prev) => !prev)} aria-pressed={expandAll}
-            className="shrink-0 rounded-full border border-[var(--hairline)] px-2.5 py-1 text-xs cursor-pointer cr-press hover:bg-[var(--stone-2)]">
+            className="shrink-0 inline-flex min-h-11 items-center rounded-full border border-[var(--hairline)] px-3 text-xs cursor-pointer cr-press hover:bg-[var(--stone-2)]">
             {expandAll ? "Compact" : "Details"}
           </button>
         )}
@@ -300,11 +300,11 @@ export default function AgentDiveView({ agentRef, agentSeed, agents, previews, e
       {hasChanges && (
         <div className="max-w-3xl mx-auto px-3 sm:px-5 pb-2 flex items-center gap-1" aria-label="Agent sections">
           <button type="button" aria-pressed={activeTab === "activity"} onClick={() => setTab("activity")}
-            className={`min-h-9 rounded-full px-3 text-xs font-medium cursor-pointer cr-press ${activeTab === "activity" ? "bg-[var(--stone-2)] text-[var(--ink-primary)]" : "text-[var(--ink-secondary)] hover:bg-[var(--stone-2)]"}`}>
+            className={`min-h-11 rounded-full px-3 text-xs font-medium cursor-pointer cr-press ${activeTab === "activity" ? "bg-[var(--stone-2)] text-[var(--ink-primary)]" : "text-[var(--ink-secondary)] hover:bg-[var(--stone-2)]"}`}>
             Activity
           </button>
           <button type="button" aria-pressed={activeTab === "changes"} onClick={() => setTab("changes")}
-            className={`min-h-9 rounded-full px-3 text-xs font-medium cursor-pointer cr-press ${activeTab === "changes" ? "bg-[var(--stone-2)] text-[var(--ink-primary)]" : "text-[var(--ink-secondary)] hover:bg-[var(--stone-2)]"}`}>
+            className={`min-h-11 rounded-full px-3 text-xs font-medium cursor-pointer cr-press ${activeTab === "changes" ? "bg-[var(--stone-2)] text-[var(--ink-primary)]" : "text-[var(--ink-secondary)] hover:bg-[var(--stone-2)]"}`}>
             Changes ({fileCount})
           </button>
         </div>
@@ -349,12 +349,12 @@ export default function AgentDiveView({ agentRef, agentSeed, agents, previews, e
                   const diagnostics = stepIsFailed ? stepDiagnosticLines(step, 3) : [];
                   const open = expandAll || Boolean(openSteps[step.id]);
                   const duration = stepDuration(step, now);
-                  const glyphTone = stepIsFailed ? "text-[var(--crimson)]" : running ? "text-[var(--oculus)] animate-pulse" : status === "cancelled" ? "text-[var(--ink-secondary)]" : "text-emerald-600 dark:text-emerald-400";
+                  const glyphTone = stepIsFailed ? "text-[var(--crimson)]" : running ? "text-[var(--oculus)] animate-pulse" : status === "cancelled" ? "text-[var(--ink-secondary)]" : "text-emerald-800 dark:text-emerald-400";
                   const row = <>
                     <span className="flex w-full min-w-0 items-start gap-2">
                       <span aria-hidden="true" className={`shrink-0 font-mono text-sm leading-6 ${glyphTone}`}>{stepIsFailed ? "×" : running ? "○" : "✓"}</span>
                       <span className="shrink-0 rounded bg-[var(--stone-2)] px-1.5 py-0.5 font-mono text-xs leading-5 text-[var(--ink-secondary)]">{word}</span>
-                      <span className="min-w-0 flex-1 truncate text-sm leading-6">{label}</span>
+                      <span className="min-w-0 flex-1 truncate text-sm leading-6" title={label}>{label}</span>
                       {duration && <span className="shrink-0 font-mono text-xs leading-6 tabular-nums text-[var(--ink-secondary)]">{duration}</span>}
                     </span>
                     {diagnostics.length > 0 && (
@@ -444,7 +444,7 @@ export default function AgentDiveView({ agentRef, agentSeed, agents, previews, e
             Now
           </button>
           <button type="submit" disabled={!steerText.trim() || busy}
-            className="shrink-0 min-h-11 rounded-lg bg-[var(--oculus)] px-3 text-xs font-semibold text-white cursor-pointer cr-press disabled:opacity-40">
+            className="shrink-0 min-h-11 rounded-lg bg-[var(--oculus)] px-3 text-xs font-semibold text-[var(--oculus-ink)] cursor-pointer cr-press disabled:opacity-40">
             Send
           </button>
           <button type="button" onClick={stop} disabled={busy}
@@ -456,7 +456,7 @@ export default function AgentDiveView({ agentRef, agentSeed, agents, previews, e
         {failed && change && <div className="space-y-2">
           <div className="flex min-w-0 items-center gap-1.5">
             <button type="button" onClick={() => setRescueOpen((prev) => !prev)} aria-expanded={rescueOpen} disabled={busy}
-              className="shrink-0 min-h-11 rounded-lg bg-[var(--oculus)] px-3 text-xs font-semibold text-white cursor-pointer cr-press disabled:opacity-40">
+              className="shrink-0 min-h-11 rounded-lg bg-[var(--oculus)] px-3 text-xs font-semibold text-[var(--oculus-ink)] cursor-pointer cr-press disabled:opacity-40">
               Rescue
             </button>
             <button type="button" onClick={retry} disabled={busy}
@@ -484,7 +484,7 @@ export default function AgentDiveView({ agentRef, agentSeed, agents, previews, e
         {change?.status === "landed" && <div className="flex items-center gap-1.5">
           {undoArmed ? <>
             <button type="button" onClick={confirmUndo} disabled={busy}
-              className="min-h-11 rounded-lg bg-[var(--crimson)] px-3 text-xs font-semibold text-white cursor-pointer cr-press disabled:opacity-40">
+              className="min-h-11 rounded-lg bg-[var(--crimson)] px-3 text-xs font-semibold text-[var(--crimson-ink)] cursor-pointer cr-press disabled:opacity-40">
               Confirm undo?
             </button>
             <button type="button" onClick={() => setUndoArmed(false)}
@@ -498,7 +498,7 @@ export default function AgentDiveView({ agentRef, agentSeed, agents, previews, e
         </div>}
 
         {change?.status === "ready" && <button type="button" onClick={land} disabled={busy}
-          className="min-h-11 rounded-lg border border-emerald-500/50 bg-emerald-500/10 px-3 text-xs font-semibold text-emerald-600 dark:text-emerald-400 cursor-pointer cr-press disabled:opacity-40">
+          className="min-h-11 rounded-lg border border-emerald-500/50 bg-emerald-500/10 px-3 text-xs font-semibold text-emerald-800 dark:text-emerald-400 cursor-pointer cr-press disabled:opacity-40">
           Land
         </button>}
       </div>

@@ -3,8 +3,8 @@ import { Dialog, shortModelName } from "../ui";
 
 const pctColor = (pct?: number) => {
   if (pct === undefined) return { bar: "bg-[var(--ink-muted)]", text: "text-[var(--ink-secondary)]" };
-  if (pct >= 40) return { bar: "bg-emerald-500", text: "text-emerald-600 dark:text-emerald-400" };
-  if (pct >= 15) return { bar: "bg-amber-500", text: "text-amber-600 dark:text-amber-400" };
+  if (pct >= 40) return { bar: "bg-emerald-500", text: "text-emerald-800 dark:text-emerald-400" };
+  if (pct >= 15) return { bar: "bg-amber-500", text: "text-[var(--amber)]" };
   return { bar: "bg-[var(--crimson)]", text: "text-[var(--crimson)]" };
 };
 
@@ -70,7 +70,7 @@ export default function QuotasDrawer({ onClose, status, refreshing, onRefresh, o
               <div className="flex min-w-0 items-center gap-2">
                 <span className="min-w-0 truncate text-sm font-medium text-[var(--ink-primary)]">{q.label || q.pool}</span>
                 {q.plan && <span className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--stone-2)] px-1.5 py-0.5 text-[11px] text-[var(--ink-secondary)]">{q.plan}</span>}
-                {q.stale && <span className="shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[11px] text-amber-600 dark:text-amber-400">Stale</span>}
+                {q.stale && <span className="shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[11px] text-[var(--amber)]">Stale</span>}
               </div>
               <span className={`shrink-0 text-sm font-semibold tabular-nums ${color.text}`}>{pct === undefined ? "Unknown" : `${Math.round(pct)}%`}</span>
             </div>
@@ -93,7 +93,7 @@ export default function QuotasDrawer({ onClose, status, refreshing, onRefresh, o
               {active && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--oculus)]" aria-label="Active" />}
               <span className="min-w-0 truncate text-sm text-[var(--ink-primary)]">{shortModelName(t.logical_model)}</span>
               {t.cost_tier && <span className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--stone-2)] px-1.5 py-0.5 text-[11px] text-[var(--ink-secondary)]">{t.cost_tier}</span>}
-              {t.stale && <span className="shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[11px] text-amber-600 dark:text-amber-400">Stale</span>}
+              {t.stale && <span className="shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[11px] text-[var(--amber)]">Stale</span>}
             </div>
             <span className={`shrink-0 text-sm tabular-nums ${color.text}`}>{Math.round(t.remaining_pct)}%</span>
           </div>;

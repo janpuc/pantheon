@@ -31,7 +31,7 @@ export function CodeBlock({ label, code, children, className = "" }: CodeBlockPr
           type="button"
           onClick={() => void handleCopy()}
           aria-label="Copy code"
-          className="inline-flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-xs hover:text-[var(--oculus)] hover:bg-[var(--stone-2)] focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--oculus)] transition-colors duration-120 cursor-pointer"
+          className="inline-flex min-h-11 items-center gap-1 rounded-[2px] px-2 text-xs hover:text-[var(--oculus)] hover:bg-[var(--stone-2)] focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--oculus)] transition-colors duration-120 cursor-pointer"
         >
           {copied ? <Check className="w-3 h-3 text-[var(--oculus)]" /> : <Copy className="w-3 h-3" />}
           <span>{copied ? "Copied" : "Copy"}</span>

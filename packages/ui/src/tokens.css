@@ -8,12 +8,14 @@
   --hairline-strong: rgba(15, 17, 23, 0.20);
   --ink-primary: #111319;
   --ink-secondary: #4c5362;
-  --ink-muted: #707786;
-  --oculus: #0891b2;
+  /* ink-muted and the accents are dark enough to clear 4.5:1 on stone-0 and stone-1 */
+  --ink-muted: #5b6273;
+  --oculus: #0b6a84;
   --oculus-ink: #ffffff;
-  --oculus-dim: rgba(8, 145, 178, 0.10);
-  --amber: #d97706;
-  --crimson: #dc2626;
+  --oculus-dim: rgba(11, 106, 132, 0.10);
+  --amber: #984509;
+  --crimson: #b91c1c;
+  --crimson-ink: #ffffff;
   --oculus-rim: inset 0 1px 0 rgba(255, 255, 255, 0.85);
 }
 
@@ -25,13 +27,15 @@
   --hairline: rgba(244, 244, 246, 0.08);
   --hairline-strong: rgba(244, 244, 246, 0.16);
   --ink-primary: #f2f4f8;
-  --ink-secondary: #9ba3b4;
-  --ink-muted: #636b7c;
+  --ink-secondary: #a6adbd;
+  /* ink-muted is one step brighter than stone-2 so timestamps still clear 4.5:1 */
+  --ink-muted: #8b93a5;
   --oculus: #22d3ee;
   --oculus-ink: #061318;
   --oculus-dim: rgba(34, 211, 238, 0.10);
   --amber: #f59e0b;
-  --crimson: #ef4444;
+  --crimson: #f87171;
+  --crimson-ink: #07080b;
   --oculus-rim: inset 0 1px 0 rgba(255, 255, 255, 0.07);
 }
 
@@ -68,8 +72,8 @@
 
 /* Oculus Light Beam signature motion system */
 .oculus-tone-oculus {
-  --beam-core: #0284c7; --beam-peak: #bae6fd; --beam-glow: rgba(8, 145, 178, 0.18);
-  --beam-text-base: #4c5362; --beam-text-peak: #0284c7;
+  --beam-core: var(--oculus); --beam-peak: #bae6fd; --beam-glow: rgba(8, 145, 178, 0.18);
+  --beam-text-base: #4c5362; --beam-text-peak: var(--oculus);
 }
 .dark .oculus-tone-oculus {
   --beam-core: #38bdf8; --beam-peak: #e0f2fe; --beam-glow: rgba(56, 189, 248, 0.22);
