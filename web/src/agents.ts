@@ -549,3 +549,24 @@ export function applyProjectEvent(projects: Project[], event: V2Event): Project[
   if (!incoming.name && !incoming.stage && !incoming.updated_at) return projects;
   return [...projects, next];
 }
+
+// formatTokenCount renders a token count the way the TUI footer does.
+export function formatTokenCount(n?: number): string {
+  if (!n || n <= 0) return "";
+  if (n < 1000) return `${n} tok`;
+  if (n < 1_000_000) return `${(n / 1000).toFixed(1)}k tok`;
+  return `${(n / 1_000_000).toFixed(2)}M tok`;
+}
+
+// formatCacheHitPct is the share of input tokens served from the cache.
+export function formatCacheHitPct(input?: number, cached?: number): string {
+  if (!input || input <= 0 || !cached || cached <= 0) return "";
+  const pct = Math.min(100, Math.round((cached / input) * 100));
+  return `${pct}% cached`;
+}
+
+// authoritativeLiveURL prefers the Space record and never falls back once a Space exists.
+export function authoritativeLiveURL(space?: Project, fallback?: string): string {
+  if (space) return (space.live_url || "").trim();
+  return (fallback || "").trim();
+}

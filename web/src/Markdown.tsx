@@ -26,7 +26,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
     const key = `${keyPrefix}-${idx++}`;
     if (raw.startsWith("`") && raw.endsWith("`")) {
       nodes.push(
-        <code key={key} className="font-mono text-[12px] px-1.5 py-0.5 bg-[var(--oculus-dim)] text-[var(--oculus)]">
+        <code key={key} className="break-all rounded bg-[var(--oculus-dim)] px-1.5 py-0.5 font-mono text-[12px] text-[var(--oculus)] [overflow-wrap:anywhere]">
           {raw.slice(1, -1)}
         </code>
       );
@@ -81,7 +81,7 @@ export const Markdown = memo(function Markdown({ content, streaming }: MarkdownP
       i++;
       while (i < lines.length && !lines[i].trim().startsWith("```")) codeLines.push(lines[i++]);
       if (i < lines.length) i++;
-      blocks.push(<CodeBlock key={`b-${blockIdx++}`} label={lang} code={codeLines.join("\n")} />);
+      blocks.push(<div key={`b-${blockIdx++}`} className="min-w-0 max-w-full"><CodeBlock label={lang} code={codeLines.join("\n")} className="min-w-0 max-w-full" /></div>);
       continue;
     }
 
@@ -102,8 +102,8 @@ export const Markdown = memo(function Markdown({ content, streaming }: MarkdownP
       while (i < lines.length && lines[i].includes("|") && lines[i].trim() !== "") rows.push(parseTableRow(lines[i++]));
       const key = `t-${blockIdx++}`;
       blocks.push(
-        <div key={key} className="my-2.5 overflow-x-auto border border-[var(--hairline)]">
-          <table className="w-full text-left text-xs">
+        <div key={key} className="my-2.5 min-w-0 max-w-full overflow-x-auto overscroll-x-contain rounded-lg border border-[var(--hairline)]">
+          <table className="min-w-full text-left text-xs">
             <thead className="bg-[var(--stone-0)] border-b border-[var(--hairline)] text-[var(--ink-secondary)]">
               <tr>{headers.map((h, hi) => <th key={hi} className="px-2.5 py-1.5 font-medium">{renderInline(h, `${key}-h-${hi}`)}</th>)}</tr>
             </thead>
@@ -166,6 +166,6 @@ export const Markdown = memo(function Markdown({ content, streaming }: MarkdownP
     );
   }
 
-  if (blocks.length === 0 && streaming) return <div className="py-0.5"><span className="cr-cursor" /></div>;
-  return <div className="space-y-1">{blocks}</div>;
+  if (blocks.length === 0 && streaming) return <div className="min-w-0 max-w-full py-0.5"><span className="cr-cursor" /></div>;
+  return <div className="min-w-0 max-w-full space-y-1 break-words [overflow-wrap:anywhere]">{blocks}</div>;
 });

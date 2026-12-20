@@ -1,16 +1,24 @@
 @import "tailwindcss";
+@source not "../dist";
 @source "../../packages/ui/src";
 @import "../../packages/ui/src/tokens.css";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
-  html, body {
+  html, body, #root {
     height: 100%;
+    width: 100%;
+    overflow: hidden;
     overscroll-behavior: none;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
     -webkit-text-size-adjust: 100%;
+  }
+  body {
+    position: fixed;
+    inset: 0;
+    margin: 0;
   }
   html {
     font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
@@ -29,9 +37,36 @@
   button, a, select, input, textarea { touch-action: manipulation; }
 }
 
+/* iOS standalone shell: lays out by the visual viewport and never rubber-bands. */
+.cr-app-shell {
+  height: var(--app-height, 100dvh);
+  max-height: var(--app-height, 100dvh);
+  width: 100%;
+  overflow: hidden;
+}
+
+.cr-scroll {
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.cr-safe-top { padding-top: env(safe-area-inset-top, 0px); }
+.cr-safe-bottom { padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px)); }
+.cr-safe-bottom-kb { padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px)); }
+html[data-kb-open="1"] .cr-safe-bottom-kb { padding-bottom: 0.375rem; }
+.cr-safe-x {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+/* Keep iOS Safari from auto-zooming when a field takes focus. */
+@media (max-width: 639px) {
+  input, textarea, select { font-size: 16px; }
+}
+
 .cr-chamfer { clip-path: polygon(0 5px, 5px 0, 100% 0, 100% calc(100% - 5px), calc(100% - 5px) 100%, 0 100%); }
-.cr-safe-top { padding-top: env(safe-area-inset-top); }
-.cr-safe-bottom { padding-bottom: max(0.5rem, env(safe-area-inset-bottom)); }
 .cr-press { transition: transform 90ms cubic-bezier(0.16, 1, 0.3, 1), opacity 110ms ease, background-color 120ms ease, border-color 120ms ease; }
 .cr-press:active { transform: translateY(0.5px); }
 

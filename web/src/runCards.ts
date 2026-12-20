@@ -157,6 +157,7 @@ export function runCardEndLine(card: RunCard): string {
 // runPhaseWords says in plain words what a run does in a phase.
 export function runPhaseWords(phase?: string): string {
   const p = (phase || "").toLowerCase();
+  if (/deploy|release|ship/.test(p)) return "Deploying";
   if (/sandbox|claim|prepare|setup|plan/.test(p)) return "Preparing a workspace";
   if (/verify|sensor|test|check|review|audit/.test(p)) return "Checking the change";
   if (/generate|agent|code|write|implement/.test(p)) return "Writing the change";
@@ -173,12 +174,18 @@ export function runStepWords(step?: RunStep): string {
   switch (tool) {
     case "edit_file":
     case "write_file": return file ? `Editing ${file}` : "Editing files";
-    case "read_file": return file ? `Reading ${file}` : "Reading files";
+    case "read_file":
+    case "read_output": return file ? `Reading ${file}` : "Reading files";
     case "list_files": return "Listing files";
+    case "find_files": return "Finding files";
     case "search": return "Searching files";
+    case "spot": return "Scanning code";
+    case "tools": return "Finding tools";
+    case "code": return "Running script";
     case "run_sensors": return "Running tests";
     case "run": return /\b(test|vitest|pytest)\b/.test(arg) ? "Running tests" : "Running a command";
     case "preview":
+    case "publish_preview":
     case "check_page": return "Checking the page";
     case "git_diff": return "Reviewing edits";
     case "query_logs": return "Checking logs";
@@ -195,4 +202,147 @@ export function runCardNow(change: ForgeChange | undefined, step: RunStep | unde
     case "frozen": return "Paused";
   }
   return step ? runStepWords(step) : runPhaseWords(change?.current_step);
+}
+
+// Agent View helpers mirror internal/tui/agentview.go so Web step lines match the TUI.
+
+// stripUntrustedFences drops untrusted output fence lines so a reader sees the real message.
+export function stripUntrustedFences(text?: string): string {
+  const lines = (text || "").split("\n").filter((line) => {
+    const trimmed = line.trim();
+    return !(trimmed.startsWith("<<UNTRUSTED_OUTPUT") || trimmed.startsWith("<<END_UNTRUSTED_OUTPUT"));
+  });
+  return lines.join("\n").trim();
+}
+
+function firstNonEmptyLine(text?: string): string {
+  for (const line of (text || "").split("\n")) {
+    const trimmed = line.trim();
+    if (trimmed) return trimmed;
+  }
+  return "";
+}
+
+function firstNonEmptyText(...values: string[]): string {
+  for (const value of values) {
+    const trimmed = (value || "").trim();
+    if (trimmed) return trimmed;
+  }
+  return "";
+}
+
+const AGENT_STEP_WORDS: Record<string, string> = {
+  write_file: "write",
+  edit_file: "edit",
+  read_file: "read",
+  search: "search",
+  list_files: "list",
+  find_files: "find",
+  spot: "spot",
+  read_output: "read",
+  git_diff: "diff",
+  tools: "tools",
+  shell: "run",
+  run: "run",
+  bash: "run",
+  exec: "run",
+  run_sensors: "check",
+  publish_preview: "page",
+  preview: "page",
+  ask_advisor: "advise",
+  ask_user: "ask",
+  fork_agent: "helper",
+  code: "code",
+  finish: "finish",
+};
+
+// agentTool is the tool of a step and the rest of its summary.
+export function agentTool(step?: RunStep): { tool: string; rest: string } {
+  const stepName = (step?.step_name || "").trim();
+  const summary = (step?.summary || "").trim();
+  if (stepName.startsWith("agent_tools")) {
+    const at = summary.search(/\s/);
+    if (at < 0) return { tool: summary.toLowerCase(), rest: "" };
+    return { tool: summary.slice(0, at).toLowerCase(), rest: summary.slice(at + 1).trim() };
+  }
+  return {
+    tool: stepName.toLowerCase(),
+    rest: summary.startsWith(stepName) ? summary.slice(stepName.length).trim() : summary,
+  };
+}
+
+// agentStepWord names a step in one short word, phase first and tool name second.
+export function agentStepWord(step?: RunStep): string {
+  switch ((step?.phase || "").trim()) {
+    case "verify": return "check";
+    case "finish": return "done";
+    case "sandbox": return "setup";
+    case "deploy": return "deploy";
+  }
+  const { tool } = agentTool(step);
+  const mapped = AGENT_STEP_WORDS[tool];
+  if (mapped) return mapped;
+  const fallback = tool || (step?.phase || "").trim() || "step";
+  return fallback.slice(0, 10);
+}
+
+// agentStepCarriesSummary reports whether a phase renders as a step line labeled by its summary.
+export function agentStepCarriesSummary(phase?: string): boolean {
+  switch ((phase || "").trim()) {
+    case "verify":
+    case "finish":
+    case "sandbox":
+    case "deploy":
+      return true;
+    default:
+      return false;
+  }
+}
+
+// stepSensorFailed detects a sensor call that succeeded at the transport layer but failed sensors.
+export function stepSensorFailed(step?: RunStep): boolean {
+  if (agentStepWord(step) !== "check") return false;
+  return firstNonEmptyLine(stripUntrustedFences(step?.stdout_tail)) === "All sensors passed: false";
+}
+
+export function stepFailed(step?: RunStep): boolean {
+  const status = (step?.status || "").trim().toLowerCase();
+  if (status === "failed" || status === "error") return true;
+  return stepSensorFailed(step);
+}
+
+const DIAGNOSTIC_HINTS = ["failed", "error", "panic", "timeout", "deadline"];
+
+// stepDiagnosticLines picks the lines a reader needs from a failed step.
+export function stepDiagnosticLines(step?: RunStep, maxLines = 3): string[] {
+  const raw = firstNonEmptyText(
+    stripUntrustedFences(step?.stderr_tail),
+    stripUntrustedFences(step?.stdout_tail),
+    (step?.detail || "").trim()
+  );
+  if (!raw) return [];
+  const all = raw
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && line !== "All sensors passed: false");
+  if (all.length === 0) return [];
+  const picked: string[] = [];
+  for (const line of all) {
+    const low = line.toLowerCase();
+    if (DIAGNOSTIC_HINTS.some((hint) => low.includes(hint))) {
+      picked.push(line);
+      if (picked.length >= maxLines) return picked;
+    }
+  }
+  if (picked.length > 0) return picked;
+  return all.slice(-maxLines);
+}
+
+// stepDetailText is the expanded output of a step.
+export function stepDetailText(step?: RunStep): string {
+  return firstNonEmptyText(
+    stripUntrustedFences(step?.stdout_tail),
+    stripUntrustedFences(step?.stderr_tail),
+    (step?.detail || "").trim()
+  );
 }

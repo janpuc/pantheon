@@ -71,66 +71,71 @@ export function SignInScreen({ auth, tokenInput, authError, onTokenChange, onSub
   }
 
   return (
-    <div className="relative min-h-dvh flex items-center justify-center p-6 bg-[#07080b] text-[#f4f4f6] overflow-hidden">
+    <div className="cr-app-shell cr-scroll cr-safe-top cr-safe-bottom-kb relative bg-[#07080b] text-[#f4f4f6]">
       <img src="/hero-backdrop.jpg" alt="" aria-hidden="true" className="absolute inset-0 w-full h-full object-cover object-center opacity-55 select-none pointer-events-none" />
       <div aria-hidden="true" className="absolute inset-0 bg-gradient-to-b from-[#07080b]/80 via-[#07080b]/60 to-[#07080b]/92 pointer-events-none" />
-      <div className="relative z-10 w-full max-w-sm basalt-rim border border-white/12 bg-[#0d0f15]/92 backdrop-blur-md p-7 shadow-2xl">
-        <div className="flex items-center gap-3 mb-6">
-          <img src="/icon.svg" alt="Pantheon" className="w-9 h-9" />
-          <div>
-            <h1 className="font-display text-lg font-semibold tracking-tight text-[#f2f4f8]">Pantheon</h1>
-            <SignInMotif />
+      <div className="relative z-10 flex min-h-full items-center justify-center p-4 sm:p-6">
+        <div className="w-full max-w-sm basalt-rim border border-white/12 bg-[#0d0f15]/92 backdrop-blur-md p-6 sm:p-7 shadow-2xl">
+          <div className="flex items-center gap-3 mb-6">
+            <img src="/icon.svg" alt="Pantheon" className="w-9 h-9" />
+            <div>
+              <h1 className="font-display text-lg font-semibold tracking-tight text-[#f2f4f8]">Pantheon</h1>
+              <SignInMotif />
+            </div>
           </div>
-        </div>
 
-        {auth.mode === "oidc" && (
-          <a href={auth.login_url} className="w-full mb-3 flex items-center justify-center gap-2 bg-[#22d3ee] text-[#061318] cr-chamfer text-sm font-semibold py-2.5 px-4 hover:opacity-90 transition">
-            <ShieldCheck className="w-4 h-4" /> Continue with SSO
-          </a>
-        )}
+          {auth.mode === "oidc" && (
+            <a href={auth.login_url} className="w-full min-h-11 mb-3 flex items-center justify-center gap-2 bg-[#22d3ee] text-[#061318] cr-chamfer text-sm font-semibold py-2.5 px-4 hover:opacity-90 transition">
+              <ShieldCheck className="w-4 h-4" /> Continue with SSO
+            </a>
+          )}
 
-        {passkeySupported && (
-          <div className="mb-5 space-y-2">
+          {passkeySupported && (
+            <div className="mb-5 space-y-2">
+              <button
+                type="button"
+                disabled={passkeyBusy}
+                onClick={() => void handlePasskeySignIn()}
+                className={
+                  auth.mode === "oidc"
+                    ? "w-full min-h-11 flex items-center justify-center gap-2 border border-white/14 bg-[#07080b]/80 py-2.5 px-4 text-sm font-medium text-[#f2f4f8] hover:border-[#22d3ee]/60 hover:bg-white/6 transition cursor-pointer disabled:opacity-50"
+                    : "w-full min-h-11 flex items-center justify-center gap-2 bg-[#22d3ee] text-[#061318] cr-chamfer text-sm font-semibold py-2.5 px-4 hover:opacity-90 transition cursor-pointer disabled:opacity-50"
+                }
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>{passkeyBusy ? "Verifying passkey" : "Sign in with Passkey"}</span>
+              </button>
+              {passkeyError && <p className="text-xs text-[#ef4444] break-words [overflow-wrap:anywhere]">{passkeyError}</p>}
+            </div>
+          )}
+
+          <form onSubmit={onSubmit} className="space-y-3">
+            <label className="block text-xs font-medium text-[#9ba3b4]">
+              {auth.mode === "oidc" || passkeySupported ? "Or sign in with an API token" : "API token"}
+            </label>
+            <input
+              type="password"
+              value={tokenInput}
+              onChange={(e) => onTokenChange(e.target.value)}
+              placeholder="Paste token"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              className="w-full min-h-11 border border-white/14 bg-[#07080b]/90 px-3 py-2 text-[16px] sm:text-sm text-[#f2f4f8] placeholder:text-[#636b7c] focus:outline-none focus:border-[#22d3ee]"
+            />
+            {authError && <p className="text-xs text-[#ef4444] break-words [overflow-wrap:anywhere]">{authError}</p>}
             <button
-              type="button"
-              disabled={passkeyBusy}
-              onClick={() => void handlePasskeySignIn()}
+              type="submit"
               className={
-                auth.mode === "oidc"
-                  ? "w-full flex items-center justify-center gap-2 border border-white/14 bg-[#07080b]/80 py-2.5 px-4 text-sm font-medium text-[#f2f4f8] hover:border-[#22d3ee]/60 hover:bg-white/6 transition cursor-pointer disabled:opacity-50"
-                  : "w-full flex items-center justify-center gap-2 bg-[#22d3ee] text-[#061318] cr-chamfer text-sm font-semibold py-2.5 px-4 hover:opacity-90 transition cursor-pointer disabled:opacity-50"
+                auth.mode === "oidc" || passkeySupported
+                  ? "w-full min-h-11 border border-white/14 py-2 text-sm font-medium text-[#f2f4f8] hover:bg-white/6 transition cursor-pointer"
+                  : "w-full min-h-11 bg-[#22d3ee] text-[#061318] cr-chamfer text-sm font-semibold py-2.5 px-4 hover:opacity-90 transition cursor-pointer"
               }
             >
-              <KeyRound className="w-4 h-4" />
-              <span>{passkeyBusy ? "Verifying passkey" : "Sign in with Passkey"}</span>
+              Sign in with token
             </button>
-            {passkeyError && <p className="text-xs text-[#ef4444]">{passkeyError}</p>}
-          </div>
-        )}
-
-        <form onSubmit={onSubmit} className="space-y-3">
-          <label className="block text-xs font-medium text-[#9ba3b4]">
-            {auth.mode === "oidc" || passkeySupported ? "Or sign in with an API token" : "API token"}
-          </label>
-          <input
-            type="password"
-            value={tokenInput}
-            onChange={(e) => onTokenChange(e.target.value)}
-            placeholder="Paste token"
-            className="w-full border border-white/14 bg-[#07080b]/90 px-3 py-2 text-sm text-[#f2f4f8] placeholder:text-[#636b7c] focus:outline-none focus:border-[#22d3ee]"
-          />
-          {authError && <p className="text-xs text-[#ef4444]">{authError}</p>}
-          <button
-            type="submit"
-            className={
-              auth.mode === "oidc" || passkeySupported
-                ? "w-full border border-white/14 py-2 text-sm font-medium text-[#f2f4f8] hover:bg-white/6 transition cursor-pointer"
-                : "w-full bg-[#22d3ee] text-[#061318] cr-chamfer text-sm font-semibold py-2.5 px-4 hover:opacity-90 transition cursor-pointer"
-            }
-          >
-            Sign in with token
-          </button>
-        </form>
+          </form>
+        </div>
       </div>
     </div>
   );

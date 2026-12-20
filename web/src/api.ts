@@ -33,6 +33,8 @@ export interface VAPIDInfo { enabled: boolean; public_key: string; subject?: str
 export interface RunItem {
   id: string; project_id: string; engine: string; role?: string; model: string; route_reason?: string;
   worker_driver: string; status: string; steps: number; started_at: string;
+  finished_at?: string;
+  input_tokens?: number; cached_tokens?: number; output_tokens?: number; cost_usd?: number;
   verdict?: { success: boolean; summary: string; artifact_id?: string; files_created?: string[]; sensors?: SensorVerdict[] };
 }
 export interface RunStep {
@@ -250,6 +252,9 @@ export interface ForgeChange {
   step_total?: number;
   current_step?: string;
   elapsed_ms?: number;
+  status_reason?: string;
+  deleted_files?: string[];
+  tokens?: number;
 }
 
 export interface SpaceSymbol {
@@ -638,6 +643,100 @@ export async function resolveForgeChange(id: string, notes?: string): Promise<Fo
   const init: ApiFetchOptions = notes && notes.trim() ? { method: "POST", json: { notes: notes.trim() } } : { method: "POST" };
   const res = await apiFetch<{ change: ForgeChange }>(`/api/v1/forge/changes/${encodeURIComponent(id)}/resolve`, init);
   return res.change;
+}
+
+export interface RescueForgeChangeRequest {
+  note?: string;
+  model?: string;
+  brief?: string;
+}
+
+export interface RescueForgeChangeResult {
+  change?: ForgeChange;
+  run?: RunItem;
+}
+
+// rescueForgeChange starts a fresh run seeded with a failed change's remaining files.
+export async function rescueForgeChange(id: string, req?: RescueForgeChangeRequest): Promise<RescueForgeChangeResult> {
+  const res = await apiFetch<RescueForgeChangeResult>(`/api/v1/forge/changes/${encodeURIComponent(id)}/rescue`, {
+    method: "POST",
+    json: req || {},
+  });
+  return res || {};
+}
+
+export interface SpacePushResult {
+  space_id: string;
+  branch?: string;
+  commit?: string;
+  remote?: string;
+  pushed?: boolean;
+  up_to_date?: boolean;
+  [key: string]: unknown;
+}
+
+// pushSpace pushes accumulated commits on a Space main branch to its upstream remote.
+export function pushSpace(spaceId: string): Promise<SpacePushResult> {
+  return apiFetch<SpacePushResult>(`/api/v1/spaces/${encodeURIComponent(spaceId.trim())}/push`, { method: "POST" });
+}
+
+export interface SpaceSyncResult {
+  space_id: string;
+  commit?: string;
+  remote?: string;
+  updated?: boolean;
+  [key: string]: unknown;
+}
+
+// syncSpace fast-forwards a Space local main branch from its upstream remote.
+export function syncSpace(spaceId: string): Promise<SpaceSyncResult> {
+  return apiFetch<SpaceSyncResult>(`/api/v1/spaces/${encodeURIComponent(spaceId.trim())}/sync`, { method: "POST" });
+}
+
+export interface SpaceTagResult {
+  space_id: string;
+  tag?: string;
+  commit?: string;
+  remote?: string;
+  pushed?: boolean;
+  [key: string]: unknown;
+}
+
+// tagSpace pushes main and an annotated version tag to the Space upstream remote.
+export function tagSpace(spaceId: string, tag: string, message?: string): Promise<SpaceTagResult> {
+  const trimmed = message?.trim();
+  return apiFetch<SpaceTagResult>(`/api/v1/spaces/${encodeURIComponent(spaceId.trim())}/tag`, {
+    method: "POST",
+    json: { tag: tag.trim(), ...(trimmed ? { message: trimmed } : {}) },
+  });
+}
+
+export interface CreateProjectInput {
+  id: string;
+  name?: string;
+  repo_url?: string;
+  default_branch?: string;
+  delivery?: string;
+}
+
+// createProject creates or updates a Space record.
+export function createProject(input: CreateProjectInput): Promise<Project> {
+  return apiFetch<Project>("/api/v1/projects", { method: "POST", json: input });
+}
+
+// deleteProject removes a Space with its tasks, runs and claims.
+export function deleteProject(id: string): Promise<{ deleted: string }> {
+  return apiFetch<{ deleted: string }>(`/api/v1/projects/${encodeURIComponent(id.trim())}`, { method: "DELETE" });
+}
+
+// updateProjectDelivery sets the verified change delivery mode for a Space.
+export async function updateProjectDelivery(id: string, delivery: string): Promise<Project> {
+  const res = await apiFetch<{ project?: Project } | Project>(
+    `/api/v1/projects/${encodeURIComponent(id.trim())}/delivery`,
+    { method: "POST", json: { delivery } }
+  );
+  const wrapped = res as { project?: Project };
+  return (wrapped && wrapped.project ? wrapped.project : (res as Project)) as Project;
 }
 
 export async function searchSpaceSymbols(spaceId: string, q?: string): Promise<SpaceSymbol[]> {

@@ -10,7 +10,7 @@ interface UseGhostOpts {
   setForkMode: (v: boolean) => void;
   composer: string;
   setComposer: (v: string) => void;
-  composerInputRef: RefObject<HTMLInputElement | null>;
+  composerInputRef: RefObject<HTMLInputElement | HTMLTextAreaElement | null>;
   composerHistory: string[];
   projectIds: string[];
 }
@@ -177,7 +177,7 @@ export function useGhostAutocomplete(opts: UseGhostOpts) {
     if (accepted) applyAccept(composer + accepted, rest);
   };
 
-  const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+  const handleKeyDown = (e: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     if (forkMode && (e.key === "Escape" || (e.key === "Backspace" && composer === ""))) { e.preventDefault(); e.stopPropagation(); setForkMode(false); return; }
     if (!ghostSuffix) return;
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); dismissGhost(); }
