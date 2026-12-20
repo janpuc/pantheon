@@ -22,6 +22,9 @@ type FileFinding struct {
 }
 
 var (
+	// jwtTokenRe matches a three segment JWT.
+	jwtTokenRe = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`)
+
 	// Rules is the single canonical secret-detection table for the entire repository.
 	Rules = []Rule{
 		{ID: "private-key-header", Label: "Private key", Pattern: regexp.MustCompile(`-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |[A-Z0-9 ]*)?PRIVATE KEY-----`)},
@@ -34,7 +37,7 @@ var (
 		{ID: "slack-token", Label: "Slack token", Pattern: regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z-]{16,}\b`)},
 		{ID: "onepassword-service-token", Label: "1Password token", Pattern: regexp.MustCompile(`\bops_eyJ[A-Za-z0-9_\-]{30,}\b`)},
 		{ID: "onepassword-secret-key", Label: "1Password secret key", Pattern: regexp.MustCompile(`\bA3-[A-Z0-9]{6}-[A-Z0-9]{6}-[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}\b`)},
-		{ID: "jwt-token", Label: "JWT token", Pattern: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`)},
+		{ID: "jwt-token", Label: "JWT token", Pattern: jwtTokenRe},
 		{ID: "bearer-header", Label: "Bearer token", Pattern: regexp.MustCompile(`(?i)\bAuthorization\s*:\s*Bearer\s+[A-Za-z0-9._~+/=-]{12,}`)},
 		{ID: "generic-bearer-literal", Label: "credential value", Pattern: regexp.MustCompile(`(?i)\b(?:api_key|api_secret|access_token|secret_key|password)\s*[:=]\s*["'][A-Za-z0-9_\-\/+]{20,}["']`)},
 	}
@@ -45,15 +48,83 @@ var (
 	// greedy character classes already end the token. Group 2 is the token.
 	redactTokenRe  = regexp.MustCompile(`(^|[^A-Za-z0-9])((?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_\-]{20,}|AIza[0-9A-Za-z\-_]{20,})`)
 	redactAssignRe = regexp.MustCompile(`(?i)((?:api[_-]?key|token|secret|password)["']?\s*[=:]\s*["']?)([A-Za-z0-9._\-+/=]{16,})`)
-	entropyAssign  = regexp.MustCompile(`(?i)(?:^|[\s,;({])(?:[a-z0-9_]*_)?(?:password|passwd|pwd|secret|api_key|apikey|token)\s*[:=]\s*["']?([^\s"';,]{12,128})["']?`)
+	// dottedCodeIdentRe matches an unquoted Go or JS selector chain such as
+	// srvCfg.Brain.EmbedAPIKey. Those are code references, never credential
+	// values, and rewriting them corrupts source files.
+	dottedCodeIdentRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$`)
+	// jwtValueRe matches a JWT shaped value inside a match that reaches past the
+	// token itself, so a JWT assigned to a token key is still redacted.
+	jwtValueRe    = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`)
+	entropyAssign = regexp.MustCompile(`(?i)(?:^|[\s,;({])(?:[a-z0-9_]*_)?(?:password|passwd|pwd|secret|api_key|apikey|token)\s*[:=]\s*["']?([^\s"';,]{12,128})["']?`)
 )
+
+// redactionSpan locates the exact byte range one rule replaces inside a match.
+type redactionSpan func([]int) (int, int)
+
+// groupSpan replaces capture group n of a match.
+func groupSpan(n int) redactionSpan {
+	return func(loc []int) (int, int) { return loc[2*n], loc[2*n+1] }
+}
+
+// bearerSpan replaces the token that follows the "Authorization: Bearer "
+// prefix, so the prefix itself survives redaction.
+func bearerSpan(loc []int) (int, int) { return loc[3], loc[1] }
+
+// redactionRule binds one RedactText rule to the span it rewrites. RedactText and
+// FindRedaction both walk this table, which keeps the two in lockstep.
+type redactionRule struct {
+	name    string
+	repl    string
+	pattern *regexp.Regexp
+	span    redactionSpan
+	skip    func(string) bool
+}
+
+// redactionRules lists the RedactText patterns in the order RedactText applies them.
+var redactionRules = []redactionRule{
+	{name: "bearer-token", repl: "[REDACTED]", pattern: redactBearerRe, span: bearerSpan},
+	{name: "api-token", repl: "[REDACTED_TOKEN]", pattern: redactTokenRe, span: groupSpan(2), skip: skipCodeIdent},
+	{name: "credential-assignment", repl: "[REDACTED]", pattern: redactAssignRe, span: groupSpan(2), skip: skipCodeIdent},
+}
 
 // RedactText scrubs credentials and bearer tokens from logs or terminal output.
 func RedactText(text string) string {
-	out := redactBearerRe.ReplaceAllString(text, "${1}[REDACTED]")
-	out = redactTokenRe.ReplaceAllString(out, "${1}[REDACTED_TOKEN]")
-	out = redactAssignRe.ReplaceAllString(out, "${1}[REDACTED]")
+	out := text
+	for _, r := range redactionRules {
+		out = replaceSpans(out, r)
+	}
 	return out
+}
+
+// skipCodeIdent reports whether a matched value is an unquoted dotted code
+// identifier such as srvCfg.Brain.EmbedAPIKey rather than a literal credential.
+// A JWT also fits the identifier shape, so the JWT check keeps it redactable.
+func skipCodeIdent(value string) bool {
+	return dottedCodeIdentRe.MatchString(value) && !jwtValueRe.MatchString(value)
+}
+
+// replaceSpans replaces each span the rule selects and preserves every other
+// byte of text untouched.
+func replaceSpans(text string, rule redactionRule) string {
+	var b strings.Builder
+	last := 0
+	for _, loc := range rule.pattern.FindAllStringSubmatchIndex(text, -1) {
+		start, end := rule.span(loc)
+		if start < 0 || end < 0 || start < last || start == end {
+			continue
+		}
+		if rule.skip != nil && rule.skip(text[start:end]) {
+			continue
+		}
+		b.WriteString(text[last:start])
+		b.WriteString(rule.repl)
+		last = end
+	}
+	if last == 0 {
+		return text
+	}
+	b.WriteString(text[last:])
+	return b.String()
 }
 
 // Redaction locates the first span RedactText would rewrite.
@@ -62,29 +133,14 @@ type Redaction struct {
 	Rule string
 }
 
-// redactionRules names the RedactText patterns in the order RedactText applies them.
-var redactionRules = []struct {
-	name    string
-	pattern *regexp.Regexp
-}{
-	{"bearer-token", redactBearerRe},
-	{"api-token", redactTokenRe},
-	{"credential-assignment", redactAssignRe},
-}
-
 // FindRedaction reports the earliest span RedactText would rewrite, with its
 // 1-based line and rule name. It finds a span exactly when RedactText changes text.
 func FindRedaction(text string) (Redaction, bool) {
 	first, rule := -1, ""
 	for _, r := range redactionRules {
-		loc := r.pattern.FindStringSubmatchIndex(text)
-		if loc == nil {
+		start := firstRewriteStart(text, r)
+		if start < 0 {
 			continue
-		}
-		start := loc[0]
-		if r.pattern == redactTokenRe {
-			// Group 1 is the separator before the token, which may be a newline.
-			start = loc[4]
 		}
 		if first < 0 || start < first {
 			first, rule = start, r.name
@@ -94,6 +150,22 @@ func FindRedaction(text string) (Redaction, bool) {
 		return Redaction{}, false
 	}
 	return Redaction{Line: strings.Count(text[:first], "\n") + 1, Rule: rule}, true
+}
+
+// firstRewriteStart returns the offset of the first span RedactText would
+// rewrite for rule, or -1 when the rule rewrites nothing in text.
+func firstRewriteStart(text string, rule redactionRule) int {
+	for _, loc := range rule.pattern.FindAllStringSubmatchIndex(text, -1) {
+		start, end := rule.span(loc)
+		if start < 0 || end < 0 || start == end {
+			continue
+		}
+		if rule.skip != nil && rule.skip(text[start:end]) {
+			continue
+		}
+		return start
+	}
+	return -1
 }
 
 // ScanLabels inspects text and returns deduplicated human-readable secret labels (used by pre-upload OCR/file scan).
