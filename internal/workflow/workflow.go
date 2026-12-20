@@ -1780,7 +1780,7 @@ func (m *Manager) finalizeForgeChange(ctx context.Context, in RunInput, diffPatc
 			if in.BaseCommit != "" {
 				headFiles, ferr = m.Forge.ReadCommitPaths(ctx, in.ProjectID, in.BaseCommit, paths)
 			} else {
-				headFiles, ferr = m.Forge.ReadHeadFiles(ctx, in.ProjectID)
+				headFiles, ferr = m.Forge.ReadHeadPaths(ctx, in.ProjectID, paths)
 			}
 			if ferr == nil {
 				before = make(map[string]string, len(paths))
