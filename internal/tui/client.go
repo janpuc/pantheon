@@ -1125,18 +1125,6 @@ type Sketch struct {
 	UpdatedAt            time.Time      `json:"updated_at,omitempty"`
 }
 
-type SketchInput struct {
-	Prompt string `json:"prompt"`
-	Model  string `json:"model,omitempty"`
-	Kind   string `json:"kind,omitempty"`
-}
-
-type PromoteSketchInput struct {
-	SpaceID string `json:"space_id,omitempty"`
-	Name    string `json:"name,omitempty"`
-	Stage   string `json:"stage,omitempty"`
-}
-
 // ArenaVariant is one parallel child Agent in a Creative Arena.
 type ArenaVariant struct {
 	AgentID              string `json:"agent_id"`
@@ -1167,19 +1155,6 @@ type Arena struct {
 	Remixes         []ArenaVariant `json:"remixes,omitempty"`
 	CreatedAt       time.Time      `json:"created_at,omitempty"`
 	UpdatedAt       time.Time      `json:"updated_at,omitempty"`
-}
-
-type ArenaInput struct {
-	SpaceID string   `json:"space_id"`
-	Prompt  string   `json:"prompt"`
-	Models  []string `json:"models,omitempty"`
-	Count   int      `json:"count,omitempty"`
-}
-
-type ArenaPickInput struct {
-	WinnerAgentID  string   `json:"winner_agent_id,omitempty"`
-	RemixPrompt    string   `json:"remix_prompt,omitempty"`
-	SourceAgentIDs []string `json:"source_agent_ids,omitempty"`
 }
 
 // GuardOverrideInput grants one single-use override for an exact hard-denied command.
@@ -1345,66 +1320,6 @@ func (c *Client) AnswerBlocked(ctx context.Context, id, answer string) error {
 		return fmt.Errorf("blocked item id is required")
 	}
 	return c.post(ctx, "/api/v1/blocked/"+url.PathEscape(ref)+"/answer", map[string]any{"answer": answer})
-}
-
-// StartSketch launches one throwaway Sketch with no Space ceremony.
-func (c *Client) StartSketch(ctx context.Context, in SketchInput) (*Sketch, error) {
-	return apiDo[*Sketch](c, ctx, http.MethodPost, "/api/v1/sketches", in)
-}
-
-// ListSketches returns persisted Sketches ordered newest first.
-func (c *Client) ListSketches(ctx context.Context) ([]Sketch, error) {
-	return apiKey[[]Sketch](c, ctx, http.MethodGet, "/api/v1/sketches", nil, "sketches")
-}
-
-// IterateSketch runs a follow-up Sketch generation and refreshes its living Preview.
-func (c *Client) IterateSketch(ctx context.Context, id, message string) (*Sketch, error) {
-	ref := strings.TrimSpace(id)
-	if ref == "" {
-		return nil, fmt.Errorf("sketch id is required")
-	}
-	return apiDo[*Sketch](c, ctx, http.MethodPost, "/api/v1/sketches/"+url.PathEscape(ref)+"/iterate", map[string]any{"message": message})
-}
-
-// PromoteSketch transactionally promotes a Sketch into a real Space.
-func (c *Client) PromoteSketch(ctx context.Context, id string, in PromoteSketchInput) (*Sketch, error) {
-	ref := strings.TrimSpace(id)
-	if ref == "" {
-		return nil, fmt.Errorf("sketch id is required")
-	}
-	return apiDo[*Sketch](c, ctx, http.MethodPost, "/api/v1/sketches/"+url.PathEscape(ref)+"/promote", in)
-}
-
-// DiscardSketch expires a Sketch Preview and marks the Sketch discarded.
-func (c *Client) DiscardSketch(ctx context.Context, id string) (*Sketch, error) {
-	ref := strings.TrimSpace(id)
-	if ref == "" {
-		return nil, fmt.Errorf("sketch id is required")
-	}
-	return apiDo[*Sketch](c, ctx, http.MethodDelete, "/api/v1/sketches/"+url.PathEscape(ref), nil)
-}
-
-// StartArena launches two or three parallel variants across distinct model families.
-func (c *Client) StartArena(ctx context.Context, in ArenaInput) (*Arena, error) {
-	return apiDo[*Arena](c, ctx, http.MethodPost, "/api/v1/arenas", in)
-}
-
-// GetArena loads one persisted Arena with its variants and Previews.
-func (c *Client) GetArena(ctx context.Context, id string) (*Arena, error) {
-	ref := strings.TrimSpace(id)
-	if ref == "" {
-		return nil, fmt.Errorf("arena id is required")
-	}
-	return apiDo[*Arena](c, ctx, http.MethodGet, "/api/v1/arenas/"+url.PathEscape(ref), nil)
-}
-
-// PickArena records a winning variant or launches a remix Agent.
-func (c *Client) PickArena(ctx context.Context, id string, in ArenaPickInput) (*Arena, error) {
-	ref := strings.TrimSpace(id)
-	if ref == "" {
-		return nil, fmt.Errorf("arena id is required")
-	}
-	return apiDo[*Arena](c, ctx, http.MethodPost, "/api/v1/arenas/"+url.PathEscape(ref)+"/pick", in)
 }
 
 // GuardOverride grants a single-use override for one exact hard-denied command.

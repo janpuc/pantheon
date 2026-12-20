@@ -62,10 +62,32 @@ func (r *remoteProvider) SummarizeTitle(ctx context.Context, req TabTitleRequest
 	)
 }
 
+// ocrBounded runs fn in a goroutine and returns ctx.Err() when the context is done first.
+func ocrBounded(ctx context.Context, fn func() (string, error)) (string, error) {
+	type ocrResult struct {
+		text string
+		err  error
+	}
+	done := make(chan ocrResult, 1)
+	go func() {
+		text, err := fn()
+		done <- ocrResult{text: text, err: err}
+	}()
+	select {
+	case res := <-done:
+		return res.text, res.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
 func (r *remoteProvider) OCRImage(ctx context.Context, imagePath string) (string, error) {
 	// If compiled with native Vision.framework (e.g. darwin/arm64 on macOS 15 with provider=remote), use it directly.
 	if r.status.VisionAvailable {
-		if text, err := ocrImageAppleNative(imagePath); err == nil && strings.TrimSpace(text) != "" {
+		ocrCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		text, err := ocrBounded(ocrCtx, func() (string, error) { return ocrImageAppleNative(imagePath) })
+		cancel()
+		if err == nil && strings.TrimSpace(text) != "" {
 			return text, nil
 		}
 	}

@@ -103,6 +103,7 @@ func (k KeyMap) First(c KeyContext, action string) string {
 }
 
 func (k KeyMap) Resolve(c KeyContext, chord string) string {
+	chord = normalizeChord(chord)
 	switch chord {
 	case "esc":
 		return "back"
@@ -154,6 +155,19 @@ func EnhancedChord(chord string) bool {
 	return chord == "shift+enter" || chord == "ctrl+enter" || chord == "ctrl+tab"
 }
 
+// normalizeChord folds a shift+<letter> chord into the uppercase letter the terminal actually sends.
+func normalizeChord(chord string) string {
+	tail, ok := strings.CutPrefix(chord, "shift+")
+	if !ok {
+		return chord
+	}
+	r := []rune(tail)
+	if len(r) != 1 || !unicode.IsLetter(r[0]) {
+		return chord
+	}
+	return string(unicode.ToUpper(r[0]))
+}
+
 func barePrintable(chord string) bool {
 	r := []rune(chord)
 	return chord == "space" || len(r) == 1 && unicode.IsPrint(r[0])
@@ -203,6 +217,11 @@ func resolveKeys(overrides map[string][]string) (KeyMap, []string) {
 			notices = append(notices, name+" is fixed")
 			continue
 		}
+		normalized := make([]string, 0, len(v))
+		for _, chord := range v {
+			normalized = append(normalized, normalizeChord(chord))
+		}
+		v = normalized
 		valid := true
 		for _, chord := range v {
 			if err := validateChord(b, chord); err != nil {

@@ -52,6 +52,33 @@ func TestKeyOverridesConflictFallbackAndFixedKeys(t *testing.T) {
 	}
 }
 
+func TestShiftLetterChordsNormalizeAndConflict(t *testing.T) {
+	if got := normalizeChord("shift+g"); got != "G" {
+		t.Fatalf("shift+g must normalize to G, got %q", got)
+	}
+	for _, chord := range []string{"shift+tab", "shift+enter", "shift+up", "ctrl+g", "g"} {
+		if got := normalizeChord(chord); got != chord {
+			t.Errorf("%q must stay unchanged, got %q", chord, got)
+		}
+	}
+
+	keys, notices := resolveKeys(map[string][]string{"keys.question.write": {"shift+g"}})
+	if len(notices) != 0 {
+		t.Fatalf("a lone shift+g override must be valid, got %v", notices)
+	}
+	if keys.Resolve(Question, "shift+g") != "write" || keys.Resolve(Question, "G") != "write" {
+		t.Fatal("shift+g and G must both dispatch to write")
+	}
+
+	keys, notices = resolveKeys(map[string][]string{"keys.agent.top": {"shift+g"}, "keys.agent.follow": {"G"}})
+	if !slices.ContainsFunc(notices, func(s string) bool { return strings.Contains(s, "conflicts with") && strings.Contains(s, "G") }) {
+		t.Fatalf("shift+g and G must conflict, got %v", notices)
+	}
+	if keys.Resolve(Agent, "G") != "follow" || keys.Resolve(Agent, "shift+g") != "follow" {
+		t.Fatal("a conflicting override must fall back to the defaults")
+	}
+}
+
 func TestConfigurationDocumentsDefaultKeyMap(t *testing.T) {
 	docs, err := os.ReadFile("../../docs/configuration.md")
 	if err != nil {
