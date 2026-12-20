@@ -1259,11 +1259,6 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 		reg("repo", repo)
 	}
 	reg("pantheon", map[string]hostMethod{
-		// pushSpace is not exposed on this surface today. A worker run must never push a Space,
-		// so the name is refused here for any caller that lands on it.
-		"pushSpace": bindHostMethod(1, false, func(hostArgs) (any, error) {
-			return nil, fmt.Errorf("pantheon.pushSpace is not available to Code Mode, use the Forge to deliver a change")
-		}),
 		"get": {minArgs: 1, fn: func(a hostArgs) (any, error) {
 			if e.APIGet == nil {
 				return nil, fmt.Errorf("pantheon.get is not available here")

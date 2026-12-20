@@ -145,8 +145,8 @@ func TestWorkerRunCannotMutateSpaces(t *testing.T) {
 			t.Fatalf("%s: refusal must name the helper, got %v", tc.name, err)
 		}
 	}
-	if forge.landed+forge.undone+flow.live != 0 {
-		t.Fatalf("worker run reached the backend: land=%d undo=%d live=%d", forge.landed, forge.undone, flow.live)
+	if forge.pushed+forge.landed+forge.undone+flow.live != 0 {
+		t.Fatalf("worker run reached the backend: push=%d land=%d undo=%d live=%d", forge.pushed, forge.landed, forge.undone, flow.live)
 	}
 }
 
@@ -160,8 +160,11 @@ func TestChatTurnCanStillLandChanges(t *testing.T) {
 	if _, err := eng.ExecuteCode(ctx, ExecRequest{ProjectID: "clock", Code: `return pantheon.landChange("clock#1");`}); err != nil {
 		t.Fatalf("chat turn must keep landChange: %v", err)
 	}
-	if forge.landed != 1 {
-		t.Fatalf("landChange backend calls = %d, want 1", forge.landed)
+	if _, err := eng.ExecuteCode(ctx, ExecRequest{ProjectID: "clock", Code: `return pantheon.pushSpace("clock");`}); err != nil {
+		t.Fatalf("chat turn must keep pushSpace: %v", err)
+	}
+	if forge.landed != 1 || forge.pushed != 1 {
+		t.Fatalf("chat backend calls = land:%d push:%d, want 1 each", forge.landed, forge.pushed)
 	}
 }
 
@@ -242,7 +245,12 @@ console.log(cyc);`})
 }
 
 // countingForge and countingFlow prove a refused helper never reached the backend.
-type countingForge struct{ landed, undone int }
+type countingForge struct{ pushed, landed, undone int }
+
+func (f *countingForge) PushSpace(context.Context, string) (any, error) {
+	f.pushed++
+	return nil, nil
+}
 
 func (f *countingForge) LandChange(context.Context, string) (any, error) {
 	f.landed++
