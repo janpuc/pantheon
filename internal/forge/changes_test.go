@@ -524,6 +524,63 @@ func TestSyncSpaceRejectsDivergedLocalCommits(t *testing.T) {
 	assertSpaceLockFree(t, m, "diverged")
 }
 
+func TestSyncSpaceReplacesSyntheticSeedCommit(t *testing.T) {
+	ctx := t.Context()
+	m, store := newTestForge(t)
+	spaceID := "fresh"
+	remote := t.TempDir()
+	if _, err := runGit(ctx, remote, nil, "init", "--bare", "-b", "main"); err != nil {
+		t.Fatal(err)
+	}
+	upstreamHead := commitToClonedRepo(t, remote, "Initialize upstream", map[string]string{"README.md": "# upstream\n"})
+	if err := store.UpsertProject(ctx, &brain.Project{
+		ID: spaceID, Name: spaceID, Stage: brain.StageBuilding,
+		RepoURL: "https://github.com/example/" + spaceID, Delivery: brain.DeliveryAuto,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m.MirrorEndpoint = func(_ context.Context, _ string) (string, error) { return remote, nil }
+
+	repoPath, err := m.EnsureRepo(ctx, spaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedHead, err := m.HeadCommit(ctx, spaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if subject, err := runGit(ctx, "", nil, "--git-dir", repoPath, "log", "-1", "--format=%s", seedHead); err != nil || strings.TrimSpace(string(subject)) != "Initialize space "+spaceID {
+		t.Fatalf("seeded main is not the synthetic seed commit: %q err=%v", string(subject), err)
+	}
+
+	res, err := m.SyncSpace(ctx, spaceID)
+	if err != nil || !res.Updated || res.Commit != upstreamHead {
+		t.Fatalf("SyncSpace over a seeded main = %+v, %v; want an update to %s", res, err, upstreamHead)
+	}
+	head, err := m.HeadCommit(ctx, spaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head != upstreamHead {
+		t.Fatalf("local main = %s after replacing the seed commit, want %s", head, upstreamHead)
+	}
+
+	localHead := commitToClonedRepo(t, repoPath, "Unpushed local work", map[string]string{"local.txt": "local\n"})
+	_ = commitToClonedRepo(t, remote, "Upstream work", nil)
+	res, err = m.SyncSpace(ctx, spaceID)
+	if err == nil || !strings.Contains(err.Error(), "diverged") {
+		t.Fatalf("SyncSpace = %+v, %v; want a divergence refusal for a real local commit", res, err)
+	}
+	head, err = m.HeadCommit(ctx, spaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head != localHead {
+		t.Fatalf("local main moved to %s on a divergent sync, want untouched %s", head, localHead)
+	}
+	assertSpaceLockFree(t, m, spaceID)
+}
+
 func TestTagSpaceRejectsInvalidVersionTags(t *testing.T) {
 	ctx := t.Context()
 	m, store := newTestForge(t)

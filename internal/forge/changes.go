@@ -362,13 +362,42 @@ func (m *Manager) SyncSpace(ctx context.Context, spaceID string) (*SyncResult, e
 		return res, nil
 	}
 	if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "merge-base", "--is-ancestor", head, fetched); err != nil {
-		return nil, fmt.Errorf("local main %s of Space %q diverged from upstream main %s and holds commits that were never pushed, so sync stopped without moving main", head, spaceID, fetched)
+		// A Space that was just initialized only holds the synthetic seed commit, so
+		// nothing local can be lost by replacing main with the upstream history.
+		if !isSyntheticSeedCommit(ctx, repoPath, spaceID, head) {
+			return nil, fmt.Errorf("local main %s of Space %q diverged from upstream main %s and holds commits that were never pushed, so sync stopped without moving main", head, spaceID, fetched)
+		}
 	}
 	if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "update-ref", "refs/heads/main", fetched, head); err != nil {
 		return nil, fmt.Errorf("fast-forward main to %s: %w", fetched, err)
 	}
 	res.Commit, res.Updated = fetched, true
 	return res, nil
+}
+
+// isSyntheticSeedCommit reports whether commit is the root commit that seedMainBranch
+// created when the Space repository was initialized, which carries no user work.
+func isSyntheticSeedCommit(ctx context.Context, repoPath, spaceID, commit string) bool {
+	commit = strings.TrimSpace(commit)
+	if commit == "" {
+		return false
+	}
+	parents, err := runGit(ctx, "", nil, "--git-dir", repoPath, "rev-list", "--parents", "-n", "1", commit)
+	if err != nil {
+		return false
+	}
+	if fields := strings.Fields(string(parents)); len(fields) != 1 {
+		return false
+	}
+	author, err := runGit(ctx, "", nil, "--git-dir", repoPath, "log", "-1", "--format=%ae", commit)
+	if err != nil || strings.TrimSpace(string(author)) != "forge@pantheon.local" {
+		return false
+	}
+	subject, err := runGit(ctx, "", nil, "--git-dir", repoPath, "log", "-1", "--format=%s", commit)
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(string(subject)) == "Initialize space "+spaceID
 }
 
 // fetchUpstreamMain fetches upstream main into FETCH_HEAD and returns the fetched commit.

@@ -515,6 +515,7 @@ func main() {
 			logger.Warn("could not reconcile run cleanup", "err", err)
 		}
 	})
+	logger.Info("orphan sandbox sweeper enabled", "interval", "5m")
 	runPeriodic(ctx, 5*time.Minute, 30*time.Second, 0, func(rctx context.Context) {
 		n, err := wfManager.SweepOrphanSandboxes(rctx, 5*time.Minute)
 		if err != nil {
