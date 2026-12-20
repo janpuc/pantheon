@@ -344,6 +344,100 @@ func TestAgentSandboxDriverFallbackToK8sJobOnMissingCRD(t *testing.T) {
 	}
 }
 
+func newSweepClaim(name, ns, runID string, created time.Time, managed bool) *unstructured.Unstructured {
+	labels := map[string]any{}
+	if managed {
+		labels["app.kubernetes.io/managed-by"] = "pantheon"
+		labels["pantheon.dev/run-id"] = runID
+	}
+	return &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "extensions.agents.x-k8s.io/v1beta1",
+			"kind":       "SandboxClaim",
+			"metadata": map[string]any{
+				"name":              name,
+				"namespace":         ns,
+				"labels":            labels,
+				"creationTimestamp": created.UTC().Format(time.RFC3339),
+			},
+		},
+	}
+}
+
+func TestAgentSandboxDriverSweepOrphanClaims(t *testing.T) {
+	now := time.Now()
+	_, dynClient := newFakeSandboxClients(
+		newSweepClaim("pantheon-c-run-active", "ai", "run-active", now.Add(-2*time.Hour), true),
+		newSweepClaim("pantheon-c-run-young", "ai", "run-young", now.Add(-5*time.Second), true),
+		newSweepClaim("pantheon-c-run-orphan-a", "ai", "run-orphan-a", now.Add(-2*time.Hour), true),
+		newSweepClaim("pantheon-c-run-orphan-b", "ai", "run-orphan-b", now.Add(-3*time.Hour), true),
+		newSweepClaim("claim-not-managed", "ai", "run-unmanaged", now.Add(-2*time.Hour), false),
+	)
+
+	drv := NewAgentSandboxDriverWithClients(nil, dynClient, nil, AgentSandboxConfig{Namespace: "ai"})
+
+	// The active run ID is passed in raw form and matched against its sanitized label value.
+	// Only the two old orphan claims are removed: the active one and the young one stay,
+	// and the unmanaged claim is never listed.
+	deleted, err := drv.SweepOrphanClaims(context.Background(), map[string]bool{"Run/Active": true}, time.Minute)
+	if err != nil {
+		t.Fatalf("SweepOrphanClaims failed: %v", err)
+	}
+	if deleted != 2 {
+		t.Fatalf("expected 2 deleted claims, got %d", deleted)
+	}
+
+	remaining := map[string]bool{}
+	list, err := dynClient.Resource(sandboxClaimGVR).Namespace("ai").List(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatalf("list remaining claims: %v", err)
+	}
+	for _, item := range list.Items {
+		remaining[item.GetName()] = true
+	}
+	for _, want := range []string{"pantheon-c-run-active", "pantheon-c-run-young", "claim-not-managed"} {
+		if !remaining[want] {
+			t.Fatalf("expected claim %s to be kept, remaining: %v", want, remaining)
+		}
+	}
+	for _, gone := range []string{"pantheon-c-run-orphan-a", "pantheon-c-run-orphan-b"} {
+		if remaining[gone] {
+			t.Fatalf("expected claim %s to be deleted", gone)
+		}
+	}
+
+	// A second sweep with the same inputs finds nothing left to delete.
+	deleted, err = drv.SweepOrphanClaims(context.Background(), map[string]bool{"run-active": true}, time.Minute)
+	if err != nil {
+		t.Fatalf("second SweepOrphanClaims failed: %v", err)
+	}
+	if deleted != 0 {
+		t.Fatalf("expected no further deletions, got %d", deleted)
+	}
+
+	// A driver without a dynamic client is a no-op.
+	nilDriver := NewAgentSandboxDriverWithClients(nil, nil, nil, AgentSandboxConfig{Namespace: "ai"})
+	if deleted, err := nilDriver.SweepOrphanClaims(context.Background(), nil, 0); err != nil || deleted != 0 {
+		t.Fatalf("expected nil-client sweep to be a no-op, got deleted=%d err=%v", deleted, err)
+	}
+}
+
+func TestAgentSandboxDriverSweepOrphanClaimsMissingCRD(t *testing.T) {
+	_, dynClient := newFakeSandboxClients()
+	dynClient.PrependReactor("list", "sandboxclaims", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		return true, nil, &meta.NoResourceMatchError{PartialResource: sandboxClaimGVR}
+	})
+
+	drv := NewAgentSandboxDriverWithClients(nil, dynClient, nil, AgentSandboxConfig{Namespace: "ai"})
+	deleted, err := drv.SweepOrphanClaims(context.Background(), map[string]bool{"run-a": true}, time.Minute)
+	if err != nil {
+		t.Fatalf("expected missing CRD to be ignored, got error: %v", err)
+	}
+	if deleted != 0 {
+		t.Fatalf("expected 0 deletions when the CRD is missing, got %d", deleted)
+	}
+}
+
 func readyPodStatus() corev1.PodStatus {
 	return corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}
 }
