@@ -44,6 +44,72 @@ func callTool(t *testing.T, tools *Toolset, name string, args map[string]any, is
 	return out
 }
 
+func TestNewToolRejectsUnexpectedArgumentWithValidNames(t *testing.T) {
+	tools, _ := localToolset(t, Options{})
+	out, failed, _ := tools.Dispatch(t.Context(), "read_file", `{"path":"go.mod","file":"go.mod"}`)
+	if !failed {
+		t.Fatalf("read_file accepted an unexpected argument: %q", out)
+	}
+	for _, want := range []string{`"file"`, "valid arguments are", "limit_lines", "offset_line", "path"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("rejected key error %q missing %q", out, want)
+		}
+	}
+	if strings.Contains(out, "unexpected argument\"") {
+		t.Fatalf("rejected key error is bare: %q", out)
+	}
+	out, failed, _ = tools.Dispatch(t.Context(), "run_sensors", `{"zeta":1,"alpha":2}`)
+	if !failed || !strings.Contains(out, `unexpected arguments "alpha", "zeta"`) || !strings.Contains(out, "takes no arguments") {
+		t.Fatalf("run_sensors unexpected argument error = %q, failed %v", out, failed)
+	}
+}
+
+func TestNewToolCoercesStringifiedIntegers(t *testing.T) {
+	tools, dir := localToolset(t, Options{})
+	body := "alpha\nbravo\n"
+	if err := os.WriteFile(filepath.Join(dir, "coerce.txt"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, failed, _ := tools.Dispatch(t.Context(), "read_file", `{"path":"coerce.txt","offset_line":"2","limit_lines":"5"}`)
+	if failed {
+		t.Fatalf("stringified integers were rejected: %q", out)
+	}
+	if !strings.Contains(out, "Total lines: 2") || !strings.Contains(out, "bravo") || strings.Contains(out, "alpha") {
+		t.Fatalf("stringified offset and limit were not applied: %q", out)
+	}
+	out, failed, _ = tools.Dispatch(t.Context(), "read_file", `{"path":"coerce.txt","offset_line":"two"}`)
+	if !failed || !strings.Contains(out, "invalid arguments") {
+		t.Fatalf("non numeric integer argument was accepted: %q, failed %v", out, failed)
+	}
+}
+
+func TestCodeToolDescriptionListsToolArguments(t *testing.T) {
+	for _, want := range []string{
+		"repo.read_file({path, offset_line?, limit_lines?})",
+		"repo.search({pattern, path?, glob?, max_results?})",
+		"top-level tool calls",
+		"tools and use",
+	} {
+		if !strings.Contains(codeToolDescription, want) {
+			t.Fatalf("codeToolDescription missing %q: %s", want, codeToolDescription)
+		}
+	}
+	// The listed names must match the arguments the repo tools declare.
+	declared := map[string][]string{
+		"read_file": {"limit_lines", "offset_line", "path"},
+		"search":    {"glob", "max_results", "path", "pattern"},
+	}
+	for _, d := range (&Toolset{}).tools() {
+		want, ok := declared[d.name]
+		if !ok {
+			continue
+		}
+		if got := validArgumentNames(d.arguments); !slices.Equal(got, want) {
+			t.Fatalf("%s arguments = %v, want %v", d.name, got, want)
+		}
+	}
+}
+
 func TestDispatchPathConfinement(t *testing.T) {
 	tools, dir := localToolset(t, Options{})
 	if err := os.Symlink(t.TempDir(), filepath.Join(dir, "outside")); err != nil {

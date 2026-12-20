@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -77,8 +78,12 @@ type Toolset struct {
 
 // codeToolDescription steers agents to batch work in one script instead of one tool per turn.
 const codeToolDescription = "Run one JavaScript script that does many things at once. Prefer it whenever a step needs more than one call. " +
-	"Namespaces: repo (list_files, find_files, read_file, search, spot, git_diff, read_output with the same arguments as the tools, for example await repo.read_file({path: \"go.mod\"}) or await repo.find_files({query: \"handoff verify\"})), " +
+	"Only repo tools are JavaScript functions inside code. tools and use are top-level tool calls, never functions inside a code script. " +
+	"Namespaces: repo (list_files, find_files, read_file, search, spot, git_diff, read_output), " +
 	"pantheon (notes, runs, Spaces and pantheon.get(path) for read only API paths), mcp (connected servers, discover them with mcp.discover), web, llm and artifacts. " +
+	"Exact parameter names: repo.read_file({path, offset_line?, limit_lines?}), repo.search({pattern, path?, glob?, max_results?}), repo.list_files({path?, max_depth?}), " +
+	"repo.find_files({query, path?, limit?}), repo.spot({path, query, limit?}), repo.read_output({id, offset_line?, limit_lines?}), repo.git_diff({stat_only?}). " +
+	"Patterns, paths and queries go in the named fields, not as bare positional arguments. " +
 	"Run independent calls in parallel with Promise.all and return only what you need."
 
 // coreTools are the only tools in the request schema, the same on every turn so the provider
@@ -155,6 +160,10 @@ func newTool[A any](name, description string, fn func(context.Context, A) (strin
 		if len(raw) == 0 {
 			raw = []byte("{}")
 		}
+		raw, err := coerceStringifiedInts(raw, args)
+		if err != nil {
+			return "", fmt.Errorf("arguments must be a JSON object")
+		}
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
 			return "", fmt.Errorf("arguments must be a JSON object")
@@ -170,7 +179,19 @@ func newTool[A any](name, description string, fn func(context.Context, A) (strin
 			delete(fields, arg.name)
 		}
 		if len(fields) > 0 {
-			return "", fmt.Errorf("unexpected argument")
+			rejected := make([]string, 0, len(fields))
+			for name := range fields {
+				rejected = append(rejected, fmt.Sprintf("%q", name))
+			}
+			slices.Sort(rejected)
+			label := "argument"
+			if len(rejected) > 1 {
+				label = "arguments"
+			}
+			if valid := validArgumentNames(args); len(valid) > 0 {
+				return "", fmt.Errorf("unexpected %s %s: valid arguments are %s", label, strings.Join(rejected, ", "), strings.Join(valid, ", "))
+			}
+			return "", fmt.Errorf("unexpected %s %s: this tool takes no arguments", label, strings.Join(rejected, ", "))
 		}
 		var parsed A
 		if err := json.Unmarshal(raw, &parsed); err != nil {
@@ -178,6 +199,54 @@ func newTool[A any](name, description string, fn func(context.Context, A) (strin
 		}
 		return fn(ctx, parsed)
 	}}
+}
+
+// validArgumentNames lists the declared argument names in sorted order.
+func validArgumentNames(args []argument) []string {
+	names := make([]string, 0, len(args))
+	for _, arg := range args {
+		names = append(names, arg.name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// coerceStringifiedInts turns a quoted integer such as "120" into the bare JSON number 120
+// for every argument declared as an integer. Non-numeric strings stay quoted, so the typed
+// unmarshal still reports the usual type error for them.
+func coerceStringifiedInts(raw []byte, args []argument) ([]byte, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return raw, nil
+	}
+	changed := false
+	for _, arg := range args {
+		if arg.kind != "integer" {
+			continue
+		}
+		value, ok := fields[arg.name]
+		if !ok || len(value) == 0 || value[0] != '"' {
+			continue
+		}
+		var text string
+		if err := json.Unmarshal(value, &text); err != nil {
+			continue
+		}
+		text = strings.TrimSpace(text)
+		if text == "" {
+			continue
+		}
+		n, err := strconv.ParseInt(text, 10, 64)
+		if err != nil {
+			continue
+		}
+		fields[arg.name] = json.RawMessage(strconv.FormatInt(n, 10))
+		changed = true
+	}
+	if !changed {
+		return raw, nil
+	}
+	return json.Marshal(fields)
 }
 
 func (d tool) parameters() map[string]any {
