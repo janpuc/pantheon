@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/router"
@@ -63,5 +64,56 @@ func TestRescueForgeChangeEndpointSeedsFilesAndRejectsLanded(t *testing.T) {
 	}
 	if captured.SeedFiles["internal/demo/a.go"] != "package demo\n" || len(captured.SeedDeleted) != 1 || captured.SeedDeleted[0] != "internal/demo/old.go" {
 		t.Fatalf("unexpected seeded input: files=%+v deleted=%+v", captured.SeedFiles, captured.SeedDeleted)
+	}
+}
+
+// TestRescueForgeChangeResolvesFreshBudget guards the budget the retried run starts with.
+// A failed auto run records the bundle-attempt budget of three steps, so copying it into the
+// rescue input made every rescued agent stop at "the agent's 3-turn limit".
+func TestRescueForgeChangeResolvesFreshBudget(t *testing.T) {
+	srv, h := newTestForgeServer(t, "")
+	ctx, store := t.Context(), srv.Brain.Store
+	if err := store.UpsertProject(ctx, &brain.Project{ID: "demo", Name: "Demo"}); err != nil {
+		t.Fatal(err)
+	}
+	var captured workflow.RunInput
+	srv.Workflows = workflow.NewManager(workflow.Manager{
+		Brain:       srv.Brain,
+		Forge:       srv.Forge,
+		Router:      router.New(store, "test/code-model"),
+		RunExecutor: func(in workflow.RunInput) { captured = in },
+	})
+
+	prior := &brain.Run{
+		ID: "run-auto-3", ProjectID: "demo", Status: "failed", Mode: "auto", Brief: "Fix the failing check.",
+		Budget:    brain.RunBudget{MaxSteps: 3, MaxWallSec: 600},
+		StartedAt: time.Now().UTC(),
+	}
+	if err := store.ReserveQueuedRun(ctx, prior); err != nil {
+		t.Fatal(err)
+	}
+	failed := &brain.ForgeChange{
+		ID: "chg-auto", SpaceID: "demo", Status: brain.ForgeStatusFailed, RunID: prior.ID,
+		Title: "Auto rescue", Brief: "Fix the failing check.", StatusReason: "agent step limit reached",
+	}
+	if err := store.UpsertForgeChange(ctx, failed); err != nil {
+		t.Fatal(err)
+	}
+
+	w := forgeRequest(h, http.MethodPost, "/api/v1/forge/changes/"+failed.ID+"/rescue", `{}`)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("rescue failed: status=%d body=%s", w.Code, w.Body)
+	}
+	if captured.AutoAgentBudget == nil {
+		t.Fatalf("rescued auto run has no agent budget: %+v", captured)
+	}
+	if got := captured.AutoAgentBudget.MaxSteps; got < 60 {
+		t.Fatalf("rescued agent budget kept the bundle step limit: MaxSteps=%d", got)
+	}
+	if got := captured.AutoAgentBudget.MaxSteps; got != 200 {
+		t.Fatalf("rescued agent budget should resolve the agent turn default, got MaxSteps=%d", got)
+	}
+	if got := captured.Budget.MaxSteps; got != 3 {
+		t.Fatalf("auto run budget should still resolve the bundle attempt default, got MaxSteps=%d", got)
 	}
 }

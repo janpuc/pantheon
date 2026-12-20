@@ -328,10 +328,11 @@ func (s *Server) retryForgeInput(ctx context.Context, ch *brain.ForgeChange, sup
 		return workflow.RunInput{}, errStatus(http.StatusServiceUnavailable, "The worker is not available.")
 	}
 	brief := ch.Brief
-	var budget brain.RunBudget
+	// The prior run's budget is deliberately not copied. A failed auto run records the
+	// bundle-attempt MaxSteps of 3, and reusing it makes the retried agent reject work after
+	// three turns. Leaving Budget zero lets StartRun resolve fresh mode and agent defaults.
 	if run, err := s.Brain.Store.GetRun(ctx, ch.RunID); err == nil {
 		brief = firstNonEmptyStr(brief, run.Brief)
-		budget = run.Budget
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return workflow.RunInput{}, err
 	}
@@ -350,7 +351,7 @@ func (s *Server) retryForgeInput(ctx context.Context, ch *brain.ForgeChange, sup
 			role = router.RoleDeep
 		}
 	}
-	return workflow.RunInput{ProjectID: ch.SpaceID, Brief: brief, Title: ch.Title, Model: model, Role: string(role), RetryOf: ch.ID, Budget: budget}, nil
+	return workflow.RunInput{ProjectID: ch.SpaceID, Brief: brief, Title: ch.Title, Model: model, Role: string(role), RetryOf: ch.ID}, nil
 }
 
 func (s *Server) handleRetryForgeChange() http.HandlerFunc {
