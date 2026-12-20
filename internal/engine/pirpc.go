@@ -355,7 +355,7 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 	if scanErr != nil && !errors.Is(scanErr, errStopScan) {
 		return nil, fmt.Errorf("read pi-rpc stdout: %w", scanErr)
 	}
-	if text.Len() == 0 && len(traces) == 0 {
+	if text.Len() == 0 && thinking.Len() == 0 && len(traces) == 0 {
 		if msg := strings.TrimSpace(stderr.String()); msg != "" {
 			return nil, fmt.Errorf("pi-rpc exited with no output: %s", msg)
 		}

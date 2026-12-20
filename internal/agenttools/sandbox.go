@@ -126,7 +126,20 @@ func (t *Toolset) gitDiff(ctx context.Context, args gitDiffArgs) (string, error)
 }
 
 func (t *Toolset) diff(ctx context.Context, args ...string) (string, error) {
+	// git add -N must never touch the real index, so the diff runs against a throwaway copy
+	// of it. The copy is removed on every path, including errors.
 	cmd := []string{"sh", "-ec", `
+index=$(git rev-parse --git-path index)
+case "$index" in
+	/*) ;;
+	*) index="$PWD/$index" ;;
+esac
+tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/pantheon-agenttools-index.XXXXXX")
+tmp=$tmpdir/index
+cleanup() { rm -rf "$tmpdir"; }
+trap cleanup EXIT INT TERM
+[ -f "$index" ] && cp "$index" "$tmp"
+export GIT_INDEX_FILE=$tmp
 if [ -n "$1" ]; then
 	base=$(git rev-parse --verify --end-of-options "$1^{commit}")
 else
@@ -134,7 +147,7 @@ else
 fi
 git add -N -- .
 shift
-exec git --literal-pathspecs --no-pager diff --no-ext-diff --no-textconv --no-color "$base" "$@"
+git --literal-pathspecs --no-pager diff --no-ext-diff --no-textconv --no-color "$base" "$@"
 `, "agenttools", t.opts.BaseCommit}
 	return t.output(ctx, append(cmd, args...), runtime.ExecOpts{})
 }
