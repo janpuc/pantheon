@@ -244,10 +244,12 @@ func (m *Manager) landChange(ctx context.Context, changeID, actor, repairOf, rep
 	}
 	_, _ = m.Store.ResolveTasksForForgeChange(ctx, ch.SpaceID, ch.RunID, "landed")
 
-	// Best-effort bidirectional remote mirror push (never fails the local Land).
+	// Auto-mirror to remote only when the Space explicitly uses publish or deploy delivery.
+	// Ordinary land/auto Spaces accumulate verified commits locally on main until PushSpace is called.
 	if proj, err := m.Store.GetProject(ctx, ch.SpaceID); err == nil && proj != nil {
 		rawURL := strings.TrimSpace(proj.MirrorURL())
-		if strings.HasPrefix(rawURL, "https://") {
+		mode := proj.Delivery.Effective(strings.HasPrefix(rawURL, "https://"))
+		if (mode == brain.DeliveryPublish || mode == brain.DeliveryDeploy) && strings.HasPrefix(rawURL, "https://") {
 			if err := m.mirrorPushMain(ctx, repoPath, rawURL, ch.PostLandOpID); err != nil {
 				res.MirrorError = redactToken(err.Error(), m.GitToken)
 				m.Logger.Warn("forge mirror push failed", "space", ch.SpaceID, "err", res.MirrorError)
@@ -261,6 +263,42 @@ func (m *Manager) landChange(ctx context.Context, changeID, actor, repairOf, rep
 		m.postManualChangeCard(ctx, ch, "delivered", ch.PostLandOpID, res.MirrorError)
 	}
 	return res, nil
+}
+
+// PushResult summarizes an explicit push of a Space's main branch to its upstream remote.
+type PushResult struct {
+	SpaceID string `json:"space_id"`
+	Commit  string `json:"commit"`
+	Remote  string `json:"remote"`
+	Pushed  bool   `json:"pushed"`
+}
+
+// PushSpace pushes the Space's current main HEAD to its configured upstream Git remote.
+func (m *Manager) PushSpace(ctx context.Context, spaceID string) (*PushResult, error) {
+	spaceID = strings.TrimSpace(spaceID)
+	if spaceID == "" {
+		return nil, fmt.Errorf("space_id is required")
+	}
+	proj, err := m.Store.GetProject(ctx, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	rawURL := strings.TrimSpace(proj.MirrorURL())
+	if !strings.HasPrefix(rawURL, "https://") {
+		return nil, fmt.Errorf("Space %q has no HTTPS upstream repo_url to push to", spaceID)
+	}
+	repoPath, err := m.EnsureRepo(ctx, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	head, err := m.HeadCommit(ctx, spaceID)
+	if err != nil {
+		return nil, fmt.Errorf("read HEAD commit: %w", err)
+	}
+	if err := m.mirrorPushMain(ctx, repoPath, rawURL, head); err != nil {
+		return nil, fmt.Errorf("push %s to remote: %s", spaceID, redactToken(err.Error(), m.GitToken))
+	}
+	return &PushResult{SpaceID: spaceID, Commit: head, Remote: rawURL, Pushed: true}, nil
 }
 
 func (m *Manager) postManualChangeCard(ctx context.Context, ch *brain.ForgeChange, state, commit, mirrorError string) {

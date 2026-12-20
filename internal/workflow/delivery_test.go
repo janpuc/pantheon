@@ -113,7 +113,7 @@ func TestRedCIStartsOneRepairThenReverts(t *testing.T) {
 			}
 			git("clone", "--bare", repo, remote)
 			m.Forge.MirrorEndpoint = func(context.Context, string) (string, error) { return remote, nil }
-			if err := m.Brain.Store.UpsertProject(ctx, &brain.Project{ID: in.ProjectID, Delivery: brain.DeliveryAuto, RepoURL: "https://github.com/example/fixture.git"}); err != nil {
+			if err := m.Brain.Store.UpsertProject(ctx, &brain.Project{ID: in.ProjectID, Delivery: brain.DeliveryPublish, RepoURL: "https://github.com/example/fixture.git"}); err != nil {
 				t.Fatal(err)
 			}
 			var watched []string

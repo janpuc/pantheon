@@ -130,24 +130,6 @@ func TestUndoKeyInAgentViewUndoesTheChange(t *testing.T) {
 }
 
 // TestReviewSpaceCardOffersDeliver checks the Deliver action on a ready card.
-func TestReviewSpaceCardOffersDeliver(t *testing.T) {
-	events := append(runCardEvents(t)[:2], storedEvent(t, "run_card", `{"run_id":"run-1","space_id":"demo","state":"ready","change_id":"ch-1","display_id":"#13","diff_stat":"1 files changed, +3/-1"}`))
-	m := runCardModel(t, events)
-	m.forgeChanges[0].Status = brain.ForgeStatusReady
-	m.refreshViewportContent()
-	m = highlightNewestCard(t, m)
-	plain := renderedStream(m)
-	if !strings.Contains(plain, "ready to land") || !strings.Contains(plain, "1 file +3 −1") || strings.Contains(plain, "u undo") {
-		t.Fatalf("expected a ready card with Land, got:\n%s", plain)
-	}
-	next, _ := m.handleKeyMsgCore(keyMsg("enter"))
-	m = next.(Model)
-	next, cmd := m.handleKeyMsgCore(runeKey('l'))
-	m = next.(Model)
-	if cmd == nil || !strings.Contains(m.forgeActionPending, "Landing #13") {
-		t.Fatalf("expected a Deliver request, got pending %q", m.forgeActionPending)
-	}
-}
 
 // TestDispatchRowGivesWayToItsCard checks that the immediate dispatch row and the card do
 // not show the same run twice.

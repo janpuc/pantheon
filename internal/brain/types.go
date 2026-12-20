@@ -217,26 +217,22 @@ func (d DeliveryMode) Valid() bool {
 	return false
 }
 
-// Effective resolves legacy aliases into the explicit 4-step delivery modes.
-// auto resolves to publish for repo-backed Spaces and land for local-only Spaces.
-// review resolves to manual.
-func (d DeliveryMode) Effective(remoteBacked bool) DeliveryMode {
+// Effective resolves legacy aliases into the explicit delivery modes.
+// auto and empty resolve to land for every Space: verified work commits straight onto
+// the Space's main branch without stopping for approval and without auto-pushing to GitHub.
+// Only explicit publish or deploy auto-pushes to the remote.
+func (d DeliveryMode) Effective(_ bool) DeliveryMode {
 	switch DeliveryMode(strings.ToLower(strings.TrimSpace(string(d)))) {
 	case DeliveryManual, DeliveryReview:
 		return DeliveryManual
-	case DeliveryLand:
+	case DeliveryLand, DeliveryAuto, "":
 		return DeliveryLand
 	case DeliveryPublish:
 		return DeliveryPublish
 	case DeliveryDeploy:
 		return DeliveryDeploy
-	case DeliveryAuto, "":
-		if remoteBacked {
-			return DeliveryPublish
-		}
-		return DeliveryLand
 	}
-	return DeliveryManual
+	return DeliveryLand
 }
 
 // LiveCheck declares the revision-bound health probe for a Space's deploy step.

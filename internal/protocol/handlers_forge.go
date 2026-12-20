@@ -383,6 +383,20 @@ func (s *Server) handleRetryForgeChange() http.HandlerFunc {
 	})
 }
 
+func (s *Server) handlePushSpace() http.HandlerFunc {
+	return ep(http.StatusOK, func(r *http.Request) (any, error) {
+		if s.Forge == nil {
+			return nil, errStatus(http.StatusServiceUnavailable, "forge is not configured")
+		}
+		id := strings.TrimSpace(r.PathValue("id"))
+		res, err := s.Forge.PushSpace(r.Context(), id)
+		if err != nil {
+			return nil, wrapNotFound(err, "space", id, http.StatusBadGateway)
+		}
+		return res, nil
+	})
+}
+
 func (s *Server) handleRestoreForgeChange() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
 		ctx, id := r.Context(), forgeRequestReference(r, "id")

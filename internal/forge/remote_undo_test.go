@@ -15,7 +15,7 @@ func TestUndoChangeOnAMirrorPushesRevertWithoutForce(t *testing.T) {
 	m, store := newTestForge(t)
 	ctx := t.Context()
 	const space = "mirror"
-	if err := store.UpsertProject(ctx, &brain.Project{ID: space, RepoURL: "https://github.com/example/space.git"}); err != nil {
+	if err := store.UpsertProject(ctx, &brain.Project{ID: space, RepoURL: "https://github.com/example/space.git", Delivery: brain.DeliveryPublish}); err != nil {
 		t.Fatal(err)
 	}
 	repo, err := m.EnsureRepo(ctx, space)

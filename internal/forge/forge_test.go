@@ -604,9 +604,10 @@ func TestLandEmptyCommitAndBestEffortMirrorRedaction(t *testing.T) {
 	// Configure a Space with an unreachable HTTPS mirror URL; local Land must still succeed
 	// and never leak the token into MirrorError.
 	if err := store.UpsertProject(ctx, &brain.Project{
-		ID:      "mirror-space",
-		Name:    "Mirror Space",
-		RepoURL: "https://127.0.0.1:1/nonexistent/repo.git",
+		ID:       "mirror-space",
+		Name:     "Mirror Space",
+		RepoURL:  "https://127.0.0.1:1/nonexistent/repo.git",
+		Delivery: brain.DeliveryPublish,
 	}); err != nil {
 		t.Fatalf("UpsertProject: %v", err)
 	}
