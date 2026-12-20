@@ -301,12 +301,14 @@ func (m *Manager) PushSpace(ctx context.Context, spaceID string) (*PushResult, e
 	if err != nil {
 		return nil, fmt.Errorf("read HEAD commit: %w", err)
 	}
-	outgoing, err := m.outgoingChangedFiles(ctx, repoPath, rawURL, head)
-	if err != nil {
-		return nil, err
-	}
-	if blocked := excludedOutgoingPaths(proj.DeliveryExcludePaths, outgoing); len(blocked) > 0 {
-		return nil, fmt.Errorf("push %s blocked by delivery exclude paths: %s", spaceID, strings.Join(blocked, ", "))
+	if len(proj.DeliveryExcludePaths) > 0 {
+		outgoing, err := m.outgoingChangedFiles(ctx, repoPath, rawURL, head)
+		if err != nil {
+			return nil, err
+		}
+		if blocked := excludedOutgoingPaths(proj.DeliveryExcludePaths, outgoing); len(blocked) > 0 {
+			return nil, fmt.Errorf("push %s blocked by delivery exclude paths: %s", spaceID, strings.Join(blocked, ", "))
+		}
 	}
 	if err := m.mirrorPushMain(ctx, repoPath, rawURL, head); err != nil {
 		return nil, fmt.Errorf("push %s to remote: %s", spaceID, redactToken(err.Error(), m.GitToken))
@@ -463,7 +465,7 @@ func commitChangeToMain(ctx context.Context, repoPath, preOpID string, ch *brain
 		}
 	}
 
-	if _, err := runGit(ctx, tmpDir, nil, "add", "-A"); err != nil {
+	if _, err := runGit(ctx, tmpDir, nil, "-c", "core.excludesFile=/dev/null", "add", "-A"); err != nil {
 		return "", fmt.Errorf("stage change files: %w", err)
 	}
 
@@ -498,49 +500,46 @@ func landFilePath(root, rel string) (string, error) {
 	return dst, nil
 }
 
+func (m *Manager) mirrorRemoteArgs(ctx context.Context, repoPath, rawURL string) (string, []string, error) {
+	args := []string{"--git-dir", repoPath}
+	if m.MirrorEndpoint != nil {
+		remote, err := m.MirrorEndpoint(ctx, rawURL)
+		if err != nil {
+			return "", nil, err
+		}
+		return remote, args, nil
+	}
+	u, pin, err := pinnedHTTPSRemote(ctx, rawURL)
+	if err != nil {
+		return "", nil, err
+	}
+	if m.GitToken != "" && strings.EqualFold(u.Host, "github.com") {
+		u.User = url.UserPassword("x-access-token", m.GitToken)
+	}
+	args = append(args, "-c", pin, "-c", "http.proxy=", "-c", "http.followRedirects=false", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always")
+	return u.String(), args, nil
+}
+
 func (m *Manager) mirrorPushMain(ctx context.Context, repoPath, rawURL, commit string) error {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	args := []string{"--git-dir", repoPath}
-	remote := ""
-	if m.MirrorEndpoint != nil {
-		var err error
-		remote, err = m.MirrorEndpoint(ctx, rawURL)
-		if err != nil {
-			return err
-		}
-	} else {
-		u, pin, err := pinnedHTTPSRemote(ctx, rawURL)
-		if err != nil {
-			return err
-		}
-		if m.GitToken != "" && strings.EqualFold(u.Host, "github.com") {
-			u.User = url.UserPassword("x-access-token", m.GitToken)
-		}
-		remote = u.String()
-		args = append(args, "-c", pin, "-c", "http.proxy=", "-c", "http.followRedirects=false", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always")
+	remote, args, err := m.mirrorRemoteArgs(ctx, repoPath, rawURL)
+	if err != nil {
+		return err
 	}
-	_, err := runGit(ctx, "", nil, append(args, "push", "--", remote, commit+":refs/heads/main")...)
+	_, err = runGit(ctx, "", nil, append(args, "push", "--", remote, commit+":refs/heads/main")...)
 	return err
 }
 
 // outgoingChangedFiles returns the files main has that the upstream remote does not.
 func (m *Manager) outgoingChangedFiles(ctx context.Context, repoPath, rawURL, head string) ([]string, error) {
-	remote := rawURL
-	if m.MirrorEndpoint != nil {
-		resolved, err := m.MirrorEndpoint(ctx, rawURL)
-		if err != nil {
-			return nil, err
-		}
-		remote = resolved
-	} else {
-		u, _, err := pinnedHTTPSRemote(ctx, rawURL)
-		if err != nil {
-			return nil, err
-		}
-		remote = u.String()
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	remote, baseArgs, err := m.mirrorRemoteArgs(ctx, repoPath, rawURL)
+	if err != nil {
+		return nil, err
 	}
-	out, err := runGit(ctx, "", nil, "--git-dir", repoPath, "ls-remote", "--heads", remote, "refs/heads/main")
+	out, err := runGit(ctx, "", nil, append(append([]string(nil), baseArgs...), "ls-remote", "--heads", remote, "refs/heads/main")...)
 	if err != nil {
 		return nil, fmt.Errorf("list remote main: %s", redactToken(err.Error(), m.GitToken))
 	}
@@ -551,7 +550,7 @@ func (m *Manager) outgoingChangedFiles(ctx context.Context, repoPath, rawURL, he
 			return nil, nil
 		}
 		if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "cat-file", "-e", remoteHead+"^{commit}"); err != nil {
-			args := []string{"--git-dir", repoPath, "fetch", "--no-tags", "--quiet", remote, "refs/heads/main"}
+			args := append(append([]string(nil), baseArgs...), "fetch", "--no-tags", "--quiet", remote, "refs/heads/main")
 			if _, err := runGit(ctx, "", nil, args...); err != nil {
 				return nil, fmt.Errorf("fetch remote main: %s", redactToken(err.Error(), m.GitToken))
 			}

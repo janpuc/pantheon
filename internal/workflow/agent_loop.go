@@ -28,7 +28,7 @@ import (
 
 const (
 	genAttemptTimeout       = 420 * time.Second
-	maxAgentTurns           = 60
+	maxAgentTurns           = 200
 	fullAgentToolOutputs    = 24
 	agentNoEditTurns        = 12
 	agentFinishReserveTurns = 3

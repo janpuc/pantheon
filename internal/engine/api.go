@@ -21,7 +21,10 @@ import (
 	"github.com/janpuc/pantheon/internal/telemetry"
 )
 
-const defaultAPIStreamIdleTimeout = 180 * time.Second
+const (
+	defaultAPIStreamIdleTimeout = 180 * time.Second
+	defaultTurnMaxOutputTokens  = 32768
+)
 
 type ProviderEndpoint struct {
 	BaseURL       string
@@ -670,8 +673,16 @@ func (a *APIAdapter) buildChatPayload(req TurnRequest, wireModel string, msgs []
 	if req.MaxTokens > 0 && (maxOutput <= 0 || req.MaxTokens < maxOutput) {
 		maxOutput = req.MaxTokens
 	}
-	if req.apiMaxOutputTokens > 0 && (maxOutput <= 0 || req.apiMaxOutputTokens < maxOutput) {
-		maxOutput = req.apiMaxOutputTokens
+	if req.apiMaxOutputTokens > 0 {
+		turnCap := req.apiMaxOutputTokens
+		// Without an explicit per-model output limit, cap a single agent turn at 32768
+		// tokens so a 200k run budget never triggers provider max_tokens range errors.
+		if options.MaxOutputTokens <= 0 && turnCap > defaultTurnMaxOutputTokens {
+			turnCap = defaultTurnMaxOutputTokens
+		}
+		if maxOutput <= 0 || turnCap < maxOutput {
+			maxOutput = turnCap
+		}
 	}
 	if maxOutput > 0 {
 		payload["max_tokens"] = maxOutput

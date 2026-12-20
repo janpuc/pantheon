@@ -280,6 +280,7 @@ func TestPushSpaceHoldsSpaceLockAcrossExcludeCheckAndPush(t *testing.T) {
 	proj := &brain.Project{
 		ID: spaceID, Name: spaceID, Stage: brain.StageBuilding,
 		RepoURL: "https://github.com/example/locked", Delivery: brain.DeliveryAuto,
+		DeliveryExcludePaths: []string{"secret/"},
 	}
 	if err := store.UpsertProject(ctx, proj); err != nil {
 		t.Fatal(err)

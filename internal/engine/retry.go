@@ -175,7 +175,7 @@ func (e *EngineError) RefusedModel() bool {
 }
 
 func explicitModelRefusal(detail string) bool {
-	return containsAny(detail, "missingsessionid", "missing_session_id", "missing x-opencode-session", "model_not_found", "model_unavailable", "model refused") ||
+	return containsAny(detail, "missingsessionid", "missing_session_id", "missing x-opencode-session", "model_not_found", "model_unavailable", "model refused", "invalid_parameter_error", "range of max_tokens") ||
 		modelUnavailableRe.MatchString(detail)
 }
 
