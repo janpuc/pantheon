@@ -434,6 +434,31 @@ func TestComputeStructuralDiffBehaviorVsWhitespace(t *testing.T) {
 	}
 }
 
+func TestDifftCommandBoundsMemoryAndConcurrency(t *testing.T) {
+	cmd := difftCommand(context.Background(), "/usr/bin/difft", "a", "b")
+	args := strings.Join(cmd.Args, " ")
+	for _, want := range []string{"--color=never", "--display=inline", "--graph-limit=" + difftGraphLimit, "--byte-limit=" + difftByteLimit} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("difftCommand args %q missing %q", args, want)
+		}
+	}
+	foundRayon := false
+	for _, kv := range cmd.Env {
+		if kv == "RAYON_NUM_THREADS=1" {
+			foundRayon = true
+			break
+		}
+	}
+	if !foundRayon {
+		t.Fatalf("expected RAYON_NUM_THREADS=1 in difftCommand env")
+	}
+
+	got := normalizeStructuralTokens("a + b // comment\n  + c /* block */ ;")
+	if got != "a+b+c;" {
+		t.Fatalf("normalizeStructuralTokens = %q, want %q", got, "a+b+c;")
+	}
+}
+
 func TestIndexFilesSearchLatencyAndSymbolContext(t *testing.T) {
 	ctx := context.Background()
 	_, store := newTestForge(t)

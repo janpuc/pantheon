@@ -10,10 +10,30 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 	"unicode"
 )
 
-const maxDiffOutputBytes = 64 * 1024
+const (
+	maxDiffOutputBytes = 64 * 1024
+	difftGraphLimit    = "100000"
+	difftByteLimit     = "262144"
+	difftTimeout       = 15 * time.Second
+)
+
+// difftMu serializes difftastic subprocesses so concurrent finalizations cannot
+// stack tree-sitter graph allocations inside a 1 GiB server container.
+var difftMu sync.Mutex
+
+func difftCommand(ctx context.Context, difftBin string, extraArgs ...string) *exec.Cmd {
+	args := make([]string, 0, 4+len(extraArgs))
+	args = append(args, "--color=never", "--display=inline", "--graph-limit="+difftGraphLimit, "--byte-limit="+difftByteLimit)
+	args = append(args, extraArgs...)
+	cmd := exec.CommandContext(ctx, difftBin, args...)
+	cmd.Env = append(os.Environ(), "RAYON_NUM_THREADS=1")
+	return cmd
+}
 
 // StructuralDiffResult holds both syntactic AST diff output and line-level unified diff stats.
 type StructuralDiffResult struct {
@@ -104,7 +124,13 @@ func runDifftastic(ctx context.Context, difftBin string, paths []string, beforeF
 		return false, "No changes.", true
 	}
 
-	checkCmd := exec.CommandContext(ctx, difftBin, "--color=never", "--display=inline", "--check-only", "--exit-code", beforeDir, afterDir)
+	difftMu.Lock()
+	defer difftMu.Unlock()
+
+	diffCtx, cancel := context.WithTimeout(ctx, difftTimeout)
+	defer cancel()
+
+	checkCmd := difftCommand(diffCtx, difftBin, "--check-only", "--exit-code", beforeDir, afterDir)
 	checkErr := checkCmd.Run()
 	behaviorChanged := false
 	if checkErr != nil {
@@ -116,7 +142,7 @@ func runDifftastic(ctx context.Context, difftBin string, paths []string, beforeF
 		}
 	}
 
-	inlineCmd := exec.CommandContext(ctx, difftBin, "--color=never", "--display=inline", beforeDir, afterDir)
+	inlineCmd := difftCommand(diffCtx, difftBin, beforeDir, afterDir)
 	var stdout bytes.Buffer
 	inlineCmd.Stdout = &stdout
 	if err := inlineCmd.Run(); err != nil {
@@ -171,14 +197,13 @@ func computePureGoStructuralDiff(paths []string, beforeFiles, afterFiles map[str
 // normalizeStructuralTokens strips line and block comments (preserving string literals)
 // and collapses whitespace so indentation/formatting-only edits compare equal.
 func normalizeStructuralTokens(src string) string {
-	var out strings.Builder
-	out.Grow(len(src))
+	out := make([]byte, 0, len(src))
 
 	n := len(src)
 	inSpace := false
 	emitSpace := func() {
-		if out.Len() > 0 && !inSpace {
-			out.WriteByte(' ')
+		if len(out) > 0 && !inSpace {
+			out = append(out, ' ')
 			inSpace = true
 		}
 	}
@@ -190,14 +215,14 @@ func normalizeStructuralTokens(src string) string {
 		if ch == '"' || ch == '\'' || ch == '`' {
 			quote := ch
 			inSpace = false
-			out.WriteByte(ch)
+			out = append(out, ch)
 			i++
 			for i < n {
 				c := src[i]
-				out.WriteByte(c)
+				out = append(out, c)
 				i++
 				if c == '\\' && quote != '`' && i < n {
-					out.WriteByte(src[i])
+					out = append(out, src[i])
 					i++
 					continue
 				}
@@ -253,24 +278,21 @@ func normalizeStructuralTokens(src string) string {
 		// while separating identifier/number tokens with spaces.
 		if isIdentByte(ch) {
 			inSpace = false
-			out.WriteByte(ch)
+			out = append(out, ch)
 			i++
 			continue
 		}
 
 		// Punctuation: trim preceding space if any and emit punctuation cleanly.
-		s := out.String()
-		if len(s) > 0 && s[len(s)-1] == ' ' {
-			trimmed := s[:len(s)-1]
-			out.Reset()
-			out.WriteString(trimmed)
+		if len(out) > 0 && out[len(out)-1] == ' ' {
+			out = out[:len(out)-1]
 		}
-		out.WriteByte(ch)
+		out = append(out, ch)
 		inSpace = true // suppress space directly after punctuation too
 		i++
 	}
 
-	return strings.TrimSpace(out.String())
+	return strings.TrimSpace(string(out))
 }
 
 func isIdentByte(b byte) bool {

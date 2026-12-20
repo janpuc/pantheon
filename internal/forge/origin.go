@@ -235,6 +235,18 @@ func (m *Manager) ReadHeadFiles(ctx context.Context, spaceID string) (map[string
 	return m.readHeadFilesUnlocked(ctx, repoPath)
 }
 
+// ReadHeadPaths reads only the requested paths from refs/heads/main.
+func (m *Manager) ReadHeadPaths(ctx context.Context, spaceID string, paths []string) (map[string]string, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	repoPath, err := m.RepoPath(spaceID)
+	if err != nil {
+		return nil, err
+	}
+	return m.readFilesAt(ctx, repoPath, "refs/heads/main", paths, nil)
+}
+
 func (m *Manager) readHeadFilesUnlocked(ctx context.Context, repoPath string) (map[string]string, error) {
 	return m.readFilesAt(ctx, repoPath, "refs/heads/main", nil, nil)
 }
