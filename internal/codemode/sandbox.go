@@ -294,6 +294,7 @@ type RunSteerer interface {
 type ForgeController interface {
 	LandChange(ctx context.Context, changeID string) (any, error)
 	UndoChange(ctx context.Context, changeID string) (any, error)
+	PushSpace(ctx context.Context, spaceID string) (any, error)
 	GitLog(ctx context.Context, spaceID string, limit int) (string, error)
 	GitShow(ctx context.Context, spaceID, ref string) (string, error)
 	GitRead(ctx context.Context, spaceID, path, ref string) (string, error)
@@ -533,6 +534,8 @@ declare const pantheon: {
   landChange(changeRef: string): { change: any; symbols_indexed: number; mirrored: boolean };
   /** Accepts a full ID, space#number, or #number in the current Space. */
   undoChange(changeRef: string): any;
+  /** Push accumulated commits on the Space's main branch to its upstream Git remote. */
+  pushSpace(spaceId?: string): { space_id: string; commit: string; remote: string; pushed: boolean };
   searchSymbols(spaceId: string, query?: string, limit?: number): Array<{ file_path: string; symbol_name: string; kind: string; signature?: string; line: number; callers?: string[] }>;
   readSkill(name: string): { name: string; content: string } | null;
   webFetch(url: string, maxChars?: number): { url: string; status: number; content_type: string; title?: string; text: string; truncated?: boolean };
@@ -1581,6 +1584,16 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 				return nil, fmt.Errorf("pantheon.undoChange requires non-empty changeId")
 			}
 			return e.Forge.UndoChange(ctx, brain.QualifyForgeReference(id, req.ProjectID))
+		}),
+		"pushSpace": bindHostMethod(0, false, func(a hostArgs) (any, error) {
+			if e.Forge == nil {
+				return nil, fmt.Errorf("forge manager not configured")
+			}
+			spaceID := firstStr(a.trimStr(0, ""), req.ProjectID)
+			if spaceID == "" {
+				return nil, fmt.Errorf("pantheon.pushSpace requires a non-empty spaceId")
+			}
+			return e.Forge.PushSpace(ctx, spaceID)
 		}),
 		"searchSymbols": {minArgs: 1, softBrain: true, emptyList: true, fn: func(a hostArgs) (any, error) {
 			spaceID := firstStr(a.trimStr(0, ""), req.ProjectID)

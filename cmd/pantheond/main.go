@@ -779,3 +779,7 @@ func (a *forgeCodeModeAdapter) LandChange(ctx context.Context, changeID string) 
 func (a *forgeCodeModeAdapter) UndoChange(ctx context.Context, changeID string) (any, error) {
 	return a.Manager.UndoChange(ctx, changeID)
 }
+
+func (a *forgeCodeModeAdapter) PushSpace(ctx context.Context, spaceID string) (any, error) {
+	return a.Manager.PushSpace(ctx, spaceID)
+}

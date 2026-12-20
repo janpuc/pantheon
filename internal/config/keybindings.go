@@ -72,7 +72,6 @@ var bindings = []Binding{
 	{Agent, "open", "Open the helper", []string{"enter"}, false, false},
 	{Agent, "open_url", "Open the preview or live site", []string{"o"}, false, false},
 	{Agent, "undo", "Undo the change", []string{"u"}, false, false},
-	{Agent, "land", "Land the change", []string{"l"}, false, false},
 	{Agent, "line_up", "Scroll up", []string{"up", "k"}, false, false},
 	{Agent, "line_down", "Scroll down", []string{"down", "j"}, false, false},
 	{Agent, "page_down", "Scroll down a page", []string{"pgdown", "space"}, false, false},
