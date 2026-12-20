@@ -49,12 +49,24 @@ func agentStepWord(st brain.RunStep) string {
 		return "done"
 	case "sandbox":
 		return "setup"
+	case "deploy":
+		return "deploy"
 	}
 	name, _ := agentTool(st)
 	if w, ok := agentStepWords[name]; ok {
 		return w
 	}
 	return clipText(defaultIfEmpty(name, defaultIfEmpty(st.Phase, "step")), 7)
+}
+
+// agentStepCarriesSummary reports whether a phase renders as a step line labeled by its
+// Summary instead of by a tool name. Verify, finish, sandbox and deploy are work steps.
+func agentStepCarriesSummary(phase string) bool {
+	switch phase {
+	case "verify", "finish", "sandbox", "deploy":
+		return true
+	}
+	return false
 }
 
 func formatTokens(n int) string {
@@ -214,12 +226,23 @@ func stripUntrustedFences(s string) string {
 }
 
 // stepSensorFailed detects when a run_sensors tool call succeeded at the transport layer
-// but reported one or more failing sensors ("All sensors passed: false").
+// but reported one or more failing sensors ("All sensors passed: false"). The verdict is
+// the first non-empty line of the output, so a later mention of the phrase never counts.
 func stepSensorFailed(st brain.RunStep) bool {
 	if agentStepWord(st) != "check" {
 		return false
 	}
-	return strings.Contains(st.StdoutTail, "All sensors passed: false")
+	return firstNonEmptyLine(stripUntrustedFences(st.StdoutTail)) == "All sensors passed: false"
+}
+
+// firstNonEmptyLine is the first line with content after trimming each line.
+func firstNonEmptyLine(s string) string {
+	for line := range strings.SplitSeq(s, "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			return t
+		}
+	}
+	return ""
 }
 
 // stepDiagnostic extracts up to maxLines meaningful diagnostic lines from a failed step.
@@ -268,7 +291,7 @@ func (m Model) agentStepLines(st brain.RunStep, width int) []string {
 	glyph := pick(failed, theme.BadgeErr.Render("×"), pick(running, theme.CyanPill.Render("○"), theme.BadgeOK.Render("✓")))
 	word := agentStepWord(st)
 	_, label := agentTool(st)
-	if st.Phase == "verify" || st.Phase == "finish" || st.Phase == "sandbox" {
+	if agentStepCarriesSummary(st.Phase) {
 		label = strings.TrimSpace(st.Summary)
 	}
 	if label == "" && len(st.FilesTouched) > 0 {
@@ -393,7 +416,7 @@ func (m Model) focusedAgentDocument(width int) string {
 			}
 			continue
 		}
-		if st.Phase != "tool" && st.Phase != "" && st.Phase != "verify" && st.Phase != "sandbox" {
+		if st.Phase != "tool" && st.Phase != "" && !agentStepCarriesSummary(st.Phase) {
 			continue
 		}
 		entries = append(entries, agentEntry{st.StartedAt, m.agentStepLines(st, width)})

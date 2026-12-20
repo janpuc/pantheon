@@ -272,3 +272,98 @@ func (f *countingFlow) MakeSpaceLive(context.Context, MakeLiveInput) (any, error
 	f.live++
 	return nil, nil
 }
+
+// rescueRunRecorder captures the run request a rescued change starts.
+type rescueRunRecorder struct{ last *StartRunRequest }
+
+func (r *rescueRunRecorder) StartRun(_ context.Context, req StartRunRequest) (*brain.Run, error) {
+	r.last = &req
+	return &brain.Run{ID: "rescue-run", ProjectID: req.ProjectID, Status: "running"}, nil
+}
+
+// A rescued change must reach the run starter with the files its failed run left behind.
+func TestRescueRunSeedsFailedChangeFiles(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := brain.OpenStore(ctx, brain.DriverSQLite, filepath.Join(dir, "rescue.db"), filepath.Join(dir, "art"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ch := &brain.ForgeChange{
+		ID: "chg-broken", SpaceID: "clock", Title: "Add the timer card", Brief: "Add a timer card to the Space.",
+		Status: brain.ForgeStatusFailed, StatusReason: "go test failed in internal/clock",
+		Files:        map[string]string{"clock/card.go": "package clock\n", "clock/view.go": "package clock\n"},
+		DeletedFiles: []string{"clock/old.go"},
+	}
+	if err := store.UpsertForgeChange(ctx, ch); err != nil {
+		t.Fatal(err)
+	}
+	recorder := &rescueRunRecorder{}
+	eng := NewEngine(brain.NewEngine(store, "", ""), nil, nil)
+	defer eng.Close()
+	eng.Runs = recorder
+	res, err := eng.ExecuteCode(ctx, ExecRequest{ProjectID: "clock", Code: `return pantheon.rescueRun("` + ch.DisplayID + `", { note: "keep the card small" });`})
+	if err != nil {
+		t.Fatalf("rescueRun: %v", err)
+	}
+	if recorder.last == nil {
+		t.Fatal("rescueRun did not start a run")
+	}
+	if res == nil {
+		t.Fatal("rescueRun returned nil result")
+	}
+	resMap, ok := res.Result.(map[string]any)
+	runMap, _ := resMap["run"].(map[string]any)
+	if !ok || runMap["id"] != "rescue-run" {
+		t.Fatalf("rescueRun result = %+v, want started run rescue-run", res.Result)
+	}
+	req := recorder.last
+	if len(req.SeedFiles) != 2 || req.SeedFiles["clock/card.go"] != "package clock\n" {
+		t.Fatalf("SeedFiles = %+v, want both modified files", req.SeedFiles)
+	}
+	if len(req.SeedDeleted) != 1 || req.SeedDeleted[0] != "clock/old.go" {
+		t.Fatalf("SeedDeleted = %+v, want the deleted file", req.SeedDeleted)
+	}
+	if req.ProjectID != "clock" || req.RetryOf != ch.ID || req.Role == "" {
+		t.Fatalf("request = %+v, want the Space, the retried change and a role", req)
+	}
+	for _, want := range []string{"Rescue summary", "go test failed in internal/clock", "clock/card.go", "clock/old.go", "keep the card small", "Add a timer card to the Space."} {
+		if !strings.Contains(req.Prompt, want) {
+			t.Fatalf("rescue brief %q missing %q", req.Prompt, want)
+		}
+	}
+}
+
+// A worker run mutates only its own branch, so rescueRun must be refused before it reaches the
+// run starter.
+func TestWorkerRunCannotRescueChanges(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := brain.OpenStore(ctx, brain.DriverSQLite, filepath.Join(dir, "rescue-worker.db"), filepath.Join(dir, "art"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ch := &brain.ForgeChange{
+		ID: "chg-broken", SpaceID: "clock", Brief: "Add a timer card.",
+		Status: brain.ForgeStatusFailed, StatusReason: "go vet failed", Files: map[string]string{"clock/card.go": "package clock\n"},
+	}
+	if err := store.UpsertForgeChange(ctx, ch); err != nil {
+		t.Fatal(err)
+	}
+	recorder := &rescueRunRecorder{}
+	eng := NewEngine(brain.NewEngine(store, "", ""), nil, nil)
+	defer eng.Close()
+	eng.Runs = recorder
+	_, err = eng.ExecuteCode(ctx, ExecRequest{RunID: "run-1", ProjectID: "clock", Code: `return pantheon.rescueRun("clock#1");`})
+	if err == nil {
+		t.Fatal("worker run must be refused from calling rescueRun")
+	}
+	if !strings.Contains(err.Error(), "pantheon.rescueRun") {
+		t.Fatalf("refusal must name the helper, got %v", err)
+	}
+	if recorder.last != nil {
+		t.Fatal("worker run reached the run starter")
+	}
+}

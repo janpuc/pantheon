@@ -25,6 +25,7 @@ func TestAPIAdapterClassifiesWorkErrorsAndRefusals(t *testing.T) {
 		{"malformed tool request", `{"error":{"message":"Malformed tool arguments for content_filter","type":"invalid_request_error"}}`, ErrCodeWorkError, http.StatusBadRequest},
 		{"invalid request", `{"error":{"message":"Invalid field: content_filter"}}`, ErrCodeInvalidRequest, http.StatusBadRequest},
 		{"explicit provider rejection", `{"error":{"code":"model_not_found","type":"invalid_request_error"}}`, ErrCodeProviderError, http.StatusBadRequest},
+		{"provider max_tokens range rejection", `{"error":{"code":"invalid_parameter_error","message":"Range of max_tokens should be [1, 131072]","type":"invalid_request_error"}}`, ErrCodeProviderError, http.StatusBadRequest},
 		{"finish filter", `{"choices":[{"finish_reason":"content_filter","message":{"content":""}}]}`, ErrCodeProviderError, http.StatusOK},
 		{"refusal", `{"choices":[{"finish_reason":"stop","message":{"refusal":"I cannot help with that"}}]}`, ErrCodeProviderError, http.StatusOK},
 		{"data inspection success status", `{"error":{"code":"data_inspection_failed"}}`, ErrCodeProviderError, http.StatusOK},
@@ -56,6 +57,25 @@ func TestAPIAdapterClassifiesWorkErrorsAndRefusals(t *testing.T) {
 				check("bundle", err)
 			}
 		})
+	}
+}
+
+func TestBuildChatPayloadCapsUnconfiguredTurnMaxTokens(t *testing.T) {
+	adapter := NewAPIAdapter("http://example.invalid", "", nil)
+	raw, err := adapter.buildChatPayload(TurnRequest{Model: "alibaba/glm-5.4", apiMaxOutputTokens: 200000}, "alibaba/glm-5.4", []Message{{Role: "user", Content: "hi"}}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"max_tokens":32768`) {
+		t.Fatalf("expected unconfigured turn max_tokens to clamp to 32768, got %s", raw)
+	}
+	adapter.ModelOptions = map[string]APIModelOptions{"alibaba/glm-5.4": {MaxOutputTokens: 65536}}
+	raw, err = adapter.buildChatPayload(TurnRequest{Model: "alibaba/glm-5.4", apiMaxOutputTokens: 200000}, "alibaba/glm-5.4", []Message{{Role: "user", Content: "hi"}}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"max_tokens":65536`) {
+		t.Fatalf("expected explicit MaxOutputTokens to win, got %s", raw)
 	}
 }
 

@@ -130,6 +130,60 @@ func TestAgentStepWordsNameReadOnlyRepoTools(t *testing.T) {
 
 func slicesClone(s []brain.RunStep) []brain.RunStep { return append([]brain.RunStep(nil), s...) }
 
+// A deploy step is a work step: it appears in the focused transcript with its summary, like
+// verify, finish and sandbox.
+func TestAgentViewShowsDeployStepsWithTheirSummary(t *testing.T) {
+	m := agentViewModel(t, 100, 30, 0)
+	m.focusedAgentDetail.Steps = []brain.RunStep{
+		{Seq: 1, Phase: "verify", StepName: "verify", Status: "done", Summary: "go test ./... passed", StartedAt: testClock.Add(-6 * time.Second)},
+		{Seq: 2, Phase: "deploy", StepName: "spark_to_live", Status: "done", Summary: "Deploying the landed build", StartedAt: testClock.Add(-4 * time.Second)},
+		{Seq: 3, Phase: "finish", StepName: "finish", Status: "done", Summary: "Run finished", StartedAt: testClock.Add(-2 * time.Second)},
+	}
+	doc := stripOSCAndCSI(m.focusedAgentDocument(100))
+	for _, want := range []string{"Deploying the landed build", "go test ./... passed", "Run finished"} {
+		if !strings.Contains(doc, want) {
+			t.Fatalf("expected %q in the agent document:\n%s", want, doc)
+		}
+	}
+	if w := agentStepWord(brain.RunStep{Phase: "deploy", StepName: "spark_to_live"}); w != "deploy" {
+		t.Fatalf("a deploy step must read %q, got %q", "deploy", w)
+	}
+}
+
+// The failing sensor verdict is the first non-empty line of the output, so fences and blank
+// lines before it are ignored and a later mention of the phrase never counts.
+func TestStepSensorFailedReadsTheFirstNonEmptyLine(t *testing.T) {
+	step := func(stdout string) brain.RunStep {
+		return brain.RunStep{Phase: "tool", StepName: "run_sensors", Status: "done", StdoutTail: stdout}
+	}
+	failed := []string{
+		"All sensors passed: false\ngo-test: failed (exit 1)",
+		"\n\n   All sensors passed: false  \ngo-test: failed (exit 1)",
+		"<<UNTRUSTED_OUTPUT nonce=abc>>\n\nAll sensors passed: false\ngo-test: failed (exit 1)\n<<END_UNTRUSTED_OUTPUT nonce=abc>>",
+	}
+	for _, out := range failed {
+		if !stepSensorFailed(step(out)) {
+			t.Fatalf("expected a failed sensor verdict for %q", out)
+		}
+	}
+	passed := []string{
+		"All sensors passed: true\nall good",
+		"go-fmt: passed (exit 0)\nAll sensors passed: false",
+		"All sensors passed: false and more text after it",
+		"",
+	}
+	for _, out := range passed {
+		if stepSensorFailed(step(out)) {
+			t.Fatalf("expected no failed sensor verdict for %q", out)
+		}
+	}
+	other := step("All sensors passed: false")
+	other.StepName, other.Summary = "shell", "shell make"
+	if stepSensorFailed(other) {
+		t.Fatal("only a sensor run step reports a sensor verdict")
+	}
+}
+
 // Typing in the agent view does nothing, and 60 columns still reads.
 func TestAgentViewTakesNoTypingAndFitsNarrow(t *testing.T) {
 	m := agentViewModel(t, 60, 24, 0)

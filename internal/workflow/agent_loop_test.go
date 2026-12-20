@@ -373,7 +373,7 @@ func TestAgentToolStepStoresRedactedArgumentsAndOutput(t *testing.T) {
 
 func TestResolveRunBudget(t *testing.T) {
 	m := &Manager{}
-	want := brain.RunBudget{MaxSteps: 60, MaxWallSec: 2700, MaxTokens: 200000, MaxInputTokens: 8000000, MaxCostUSD: 2, MaxStrikes: 3}
+	want := brain.RunBudget{MaxSteps: 200, MaxWallSec: 2700, MaxTokens: 200000, MaxInputTokens: 8000000, MaxCostUSD: 2, MaxStrikes: 3}
 	if got := m.resolveRunBudget(serverconfig.WorkerModeAgent, brain.RunBudget{}); got != want {
 		t.Fatalf("agent budget = %+v, want %+v", got, want)
 	}

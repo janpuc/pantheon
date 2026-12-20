@@ -275,6 +275,13 @@ type StartRunRequest struct {
 	ParentRunID      string
 	InheritedPurpose string
 	MCPRoutePolicy   *brain.ProjectManifest
+	Title            string
+	Model            string
+	Role             string
+	RetryOf          string
+	// SeedFiles and SeedDeleted carry a rescued run's edits into a fresh workspace.
+	SeedFiles   map[string]string
+	SeedDeleted []string
 }
 
 type RunCanceller interface {
@@ -536,6 +543,8 @@ declare const pantheon: {
   undoChange(changeRef: string): any;
   /** Push accumulated commits on the Space's main branch to its upstream Git remote. */
   pushSpace(spaceId?: string): { space_id: string; commit: string; remote: string; pushed: boolean };
+  /** Rescue a failed change. Accepts a full ID, space#number, or #number in the current Space. */
+  rescueRun(changeRef: string, opts?: { note?: string; model?: string }): { change: any; run: any };
   searchSymbols(spaceId: string, query?: string, limit?: number): Array<{ file_path: string; symbol_name: string; kind: string; signature?: string; line: number; callers?: string[] }>;
   readSkill(name: string): { name: string; content: string } | null;
   webFetch(url: string, maxChars?: number): { url: string; status: number; content_type: string; title?: string; text: string; truncated?: boolean };
@@ -935,6 +944,50 @@ func firstStr(vals ...string) string {
 	return ""
 }
 
+// rescueBrief puts the failure reason and the seeded files ahead of the original brief, so a
+// rescued run starts from what the failed attempt left behind.
+func rescueBrief(ch *brain.ForgeChange, note string) string {
+	var b strings.Builder
+	label := firstStr(strings.TrimSpace(ch.DisplayID), ch.ID)
+	b.WriteString("Rescue summary for change " + label)
+	if title := strings.TrimSpace(ch.Title); title != "" {
+		b.WriteString(" \"" + title + "\"")
+	}
+	b.WriteString(".\n")
+	reason := firstStr(strings.TrimSpace(ch.StatusReason), "the previous run did not record a reason")
+	b.WriteString("Failure reason: " + reason + "\n")
+	writeSeedFileList(&b, "Seeded modified files", mapKeys(ch.Files))
+	deleted := append([]string(nil), ch.DeletedFiles...)
+	sort.Strings(deleted)
+	writeSeedFileList(&b, "Seeded deleted files", deleted)
+	if note != "" {
+		b.WriteString("Note from the user: " + note + "\n")
+	}
+	b.WriteString("\nOriginal brief:\n" + strings.TrimSpace(ch.Brief))
+	return b.String()
+}
+
+func writeSeedFileList(b *strings.Builder, label string, names []string) {
+	if len(names) == 0 {
+		b.WriteString(label + ": none\n")
+		return
+	}
+	b.WriteString(label + ":\n")
+	for _, name := range names {
+		b.WriteString("- " + name + "\n")
+	}
+}
+
+// mapKeys returns the keys of a file map in a stable order.
+func mapKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 func jsonArg[T any](a hostArgs, i int) (T, error) {
 	var out T
 	return out, a.jsonInto(i, &out)
@@ -960,6 +1013,7 @@ var workerWriteOnly = map[string]string{
 	"pushSpace":     "pantheon.pushSpace",
 	"landChange":    "pantheon.landChange",
 	"undoChange":    "pantheon.undoChange",
+	"rescueRun":     "pantheon.rescueRun",
 	"makeSpaceLive": "pantheon.makeSpaceLive",
 }
 
@@ -1635,6 +1689,58 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 				return nil, fmt.Errorf("pantheon.pushSpace requires a non-empty spaceId")
 			}
 			return e.Forge.PushSpace(ctx, spaceID)
+		}),
+		"rescueRun": bindHostMethod(1, true, func(a hostArgs) (any, error) {
+			id := a.trimStr(0, "")
+			if id == "" {
+				return nil, fmt.Errorf("pantheon.rescueRun requires non-empty changeRef")
+			}
+			var opts struct {
+				Note  string `json:"note"`
+				Model string `json:"model"`
+			}
+			if a.has(1) {
+				if err := a.jsonInto(1, &opts); err != nil {
+					return nil, fmt.Errorf("invalid rescueRun options: %w", err)
+				}
+			}
+			ch, err := e.Brain.Store.GetForgeChange(ctx, brain.QualifyForgeReference(id, req.ProjectID))
+			if err != nil {
+				return nil, fmt.Errorf("load change %s: %w", id, err)
+			}
+			switch ch.Status {
+			case brain.ForgeStatusFailed, brain.ForgeStatusAbandoned, brain.ForgeStatusDeclined:
+			default:
+				return nil, fmt.Errorf("pantheon.rescueRun needs a failed, abandoned or declined change, %s is %s", ch.DisplayID, ch.Status)
+			}
+			request := StartRunRequest{
+				ProjectID: ch.SpaceID, Title: ch.Title, Model: strings.TrimSpace(opts.Model),
+				Role: string(router.RoleCode), RetryOf: ch.ID,
+				SeedFiles: make(map[string]string, len(ch.Files)), SeedDeleted: append([]string(nil), ch.DeletedFiles...),
+			}
+			for name, content := range ch.Files {
+				request.SeedFiles[name] = content
+			}
+			request.Prompt = rescueBrief(ch, strings.TrimSpace(opts.Note))
+			if e.Runs != nil {
+				run, err := e.Runs.StartRun(ctx, request)
+				if err == nil && run != nil && (run.Status == "running" || run.Status == "succeeded") {
+					observeRunDispatch(ctx, run)
+				}
+				if err != nil {
+					return nil, err
+				}
+				rescued, gerr := e.Brain.Store.GetForgeChangeByRun(ctx, run.ID)
+				if gerr != nil {
+					rescued = nil
+				}
+				return map[string]any{"change": rescued, "run": run}, nil
+			}
+			if !hasBrain {
+				return nil, fmt.Errorf("run starter not configured")
+			}
+			run := &brain.Run{ID: brain.NewID(), ProjectID: ch.SpaceID, Status: "queued", Brief: request.Prompt, StartedAt: time.Now().UTC()}
+			return map[string]any{"change": nil, "run": run}, e.Brain.Store.UpsertRun(ctx, run)
 		}),
 		"searchSymbols": {minArgs: 1, softBrain: true, emptyList: true, fn: func(a hostArgs) (any, error) {
 			spaceID := firstStr(a.trimStr(0, ""), req.ProjectID)

@@ -79,6 +79,10 @@ type RunInput struct {
 	HardTask        bool                    `json:"hard_task,omitempty"`
 	ParentID        string                  `json:"parent_id,omitempty"`
 	MCPRoutePolicy  *brain.ProjectManifest  `json:"mcp_route_policy,omitempty"`
+	// SeedFiles and SeedDeleted carry a rescued run's edits into a fresh
+	// workspace so the prior work shows up in git diff from the first step.
+	SeedFiles   map[string]string `json:"seed_files,omitempty"`
+	SeedDeleted []string          `json:"seed_deleted,omitempty"`
 }
 
 // StageInput transitions a project through ProjectObject.

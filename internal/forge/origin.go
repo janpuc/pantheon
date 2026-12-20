@@ -724,12 +724,16 @@ func gitEnv() []string {
 	for _, kv := range env {
 		if strings.HasPrefix(kv, "GIT_DIR=") ||
 			strings.HasPrefix(kv, "GIT_WORK_TREE=") ||
-			strings.HasPrefix(kv, "GIT_INDEX_FILE=") {
+			strings.HasPrefix(kv, "GIT_INDEX_FILE=") ||
+			strings.HasPrefix(kv, "GIT_CONFIG_GLOBAL=") ||
+			strings.HasPrefix(kv, "GIT_CONFIG_NOSYSTEM=") {
 			continue
 		}
 		filtered = append(filtered, kv)
 	}
 	return append(filtered,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_AUTHOR_NAME=Pantheon Forge",
 		"GIT_AUTHOR_EMAIL=forge@pantheon.local",
 		"GIT_COMMITTER_NAME=Pantheon Forge",

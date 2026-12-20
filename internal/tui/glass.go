@@ -889,18 +889,21 @@ func (m Model) spaceBannerLines(width int) []string {
 	return lines
 }
 
+// liveURL is the live site of a Space. A Space record, including the open detail, is
+// authoritative: its LiveURL wins even when it is empty after an undeploy. Only a Space
+// with no record at all falls back to the newest live RunCard in the transcript.
 func (m Model) liveURL(spaceID string) string {
+	for _, p := range m.spaces {
+		if p.ID == spaceID {
+			return strings.TrimSpace(p.LiveURL)
+		}
+	}
+	if m.spaceDetail != nil && m.spaceDetail.Project.ID == spaceID {
+		return strings.TrimSpace(m.spaceDetail.Project.LiveURL)
+	}
 	for i := len(m.items) - 1; i >= 0; i-- {
 		if c := m.items[i].RunCard; c != nil && c.State == "live" && c.SpaceID == spaceID && c.PreviewURL != "" {
 			return c.PreviewURL
-		}
-	}
-	if m.spaceDetail != nil && m.spaceDetail.Project.ID == spaceID && m.spaceDetail.Project.LiveURL != "" {
-		return m.spaceDetail.Project.LiveURL
-	}
-	for _, p := range m.spaces {
-		if p.ID == spaceID {
-			return p.LiveURL
 		}
 	}
 	return ""
