@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/janpuc/pantheon/internal/brain"
@@ -113,4 +114,153 @@ func TestWorkerCannotAnswerBlockedAndRuntimeErrorDoesNotRerun(t *testing.T) {
 	if err != nil || len(claims) != 1 {
 		t.Fatalf("runtime error must not re-run side effects, claims = %d, err = %v", len(claims), err)
 	}
+}
+
+// A worker run mutates its own branch in a sandbox. It must never push, land, undo or
+// publish the Space, and the refusal must name the helper that was blocked.
+func TestWorkerRunCannotMutateSpaces(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := brain.OpenStore(ctx, brain.DriverSQLite, filepath.Join(dir, "worker.db"), filepath.Join(dir, "art"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	eng := NewEngine(brain.NewEngine(store, "", ""), nil, nil)
+	defer eng.Close()
+	forge, flow := &countingForge{}, &countingFlow{}
+	eng.Forge, eng.Flow = forge, flow
+
+	for _, tc := range []struct{ name, code string }{
+		{"pushSpace", `return pantheon.pushSpace("clock", { remote: "origin" });`},
+		{"landChange", `return pantheon.landChange("clock#1");`},
+		{"undoChange", `return pantheon.undoChange("clock#1");`},
+		{"makeSpaceLive", `return pantheon.makeSpaceLive("clock", { dry_run: true });`},
+	} {
+		_, err := eng.ExecuteCode(ctx, ExecRequest{RunID: "run-1", ProjectID: "clock", Code: tc.code})
+		if err == nil {
+			t.Fatalf("%s: worker run must be refused", tc.name)
+		}
+		if !strings.Contains(err.Error(), "pantheon."+tc.name) {
+			t.Fatalf("%s: refusal must name the helper, got %v", tc.name, err)
+		}
+	}
+	if forge.landed+forge.undone+flow.live != 0 {
+		t.Fatalf("worker run reached the backend: land=%d undo=%d live=%d", forge.landed, forge.undone, flow.live)
+	}
+}
+
+// A chat turn keeps the delivery helpers, so the guard stays scoped to worker runs.
+func TestChatTurnCanStillLandChanges(t *testing.T) {
+	ctx := context.Background()
+	eng := NewEngine(nil, nil, nil)
+	defer eng.Close()
+	forge := &countingForge{}
+	eng.Forge = forge
+	if _, err := eng.ExecuteCode(ctx, ExecRequest{ProjectID: "clock", Code: `return pantheon.landChange("clock#1");`}); err != nil {
+		t.Fatalf("chat turn must keep landChange: %v", err)
+	}
+	if forge.landed != 1 {
+		t.Fatalf("landChange backend calls = %d, want 1", forge.landed)
+	}
+}
+
+// A bare expression needs the second eval. A runtime throw or a rejected Promise does not,
+// and must surface its own error without running the script twice.
+func TestEvalFallsBackOnlyOnSyntaxErrors(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := brain.OpenStore(ctx, brain.DriverSQLite, filepath.Join(dir, "eval.db"), filepath.Join(dir, "art"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	eng := NewEngine(brain.NewEngine(store, "", ""), nil, nil)
+	defer eng.Close()
+
+	// A bare object literal is a statement level syntax error and a valid expression, the one
+	// shape the second eval exists for.
+	res, err := eng.ExecuteCode(ctx, ExecRequest{Code: `{"answer": 42}`})
+	if err != nil {
+		t.Fatalf("object literal expression must fall back: %v", err)
+	}
+	m, ok := res.Result.(map[string]any)
+	if !ok || m["answer"] != float64(42) {
+		t.Fatalf("object literal result = %+v, want answer 42", res.Result)
+	}
+
+	_, err = eng.ExecuteCode(ctx, ExecRequest{ProjectID: "clock", Code: `pantheon.post("runtime once"); throw new Error("boom");`})
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("runtime error must surface, got %v", err)
+	}
+	_, err = eng.ExecuteCode(ctx, ExecRequest{ProjectID: "clock", Code: `pantheon.post("rejected once"); await Promise.reject(new Error("nope"));`})
+	if err == nil || !strings.Contains(err.Error(), "nope") {
+		t.Fatalf("rejected Promise must surface, got %v", err)
+	}
+	claims, err := store.ListClaims(ctx, "project:clock", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range claims {
+		if c.Statement == "runtime once" || c.Statement == "rejected once" {
+			continue
+		}
+		if c.Statement == "syntax fallback" {
+			t.Fatalf("a two statement script must not run twice: %+v", c)
+		}
+	}
+	counts := map[string]int{}
+	for _, c := range claims {
+		counts[c.Statement]++
+	}
+	if counts["runtime once"] != 1 || counts["rejected once"] != 1 {
+		t.Fatalf("side effects re-ran: %+v", counts)
+	}
+}
+
+// console.log must format objects and cycles in JS, so the Go callback only sees strings.
+func TestConsoleLogFormatsObjectsInJS(t *testing.T) {
+	ctx := context.Background()
+	eng := NewEngine(nil, nil, nil)
+	defer eng.Close()
+	res, err := eng.ExecuteCode(ctx, ExecRequest{Code: `console.log({a: 1, b: "two"});
+console.log([1, 2, 3]);
+const cyc = {name: "loop"};
+cyc.self = cyc;
+console.log(cyc);`})
+	if err != nil {
+		t.Fatalf("console.log of objects must not fail: %v", err)
+	}
+	if res == nil {
+		t.Fatal("missing result")
+	}
+	for _, want := range []string{`{"a":1,"b":"two"}`, `[1,2,3]`, `[object Object]`} {
+		if !strings.Contains(res.Stdout, want) {
+			t.Fatalf("stdout %q missing %q", res.Stdout, want)
+		}
+	}
+}
+
+// countingForge and countingFlow prove a refused helper never reached the backend.
+type countingForge struct{ landed, undone int }
+
+func (f *countingForge) LandChange(context.Context, string) (any, error) {
+	f.landed++
+	return nil, nil
+}
+func (f *countingForge) UndoChange(context.Context, string) (any, error) {
+	f.undone++
+	return nil, nil
+}
+func (f *countingForge) GitLog(context.Context, string, int) (string, error)     { return "", nil }
+func (f *countingForge) GitShow(context.Context, string, string) (string, error) { return "", nil }
+func (f *countingForge) GitRead(context.Context, string, string, string) (string, error) {
+	return "", nil
+}
+
+type countingFlow struct{ live int }
+
+func (f *countingFlow) MakeSpaceLive(context.Context, MakeLiveInput) (any, error) {
+	f.live++
+	return nil, nil
 }
