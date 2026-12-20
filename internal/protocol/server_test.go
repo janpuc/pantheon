@@ -65,15 +65,29 @@ func TestServerEndpointsAuthAndEmbeddedPWA(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// 1. Embedded PWA serves HTTP 200.
-	resp, err := http.Get(ts.URL + "/")
-	if err != nil || resp.StatusCode != 200 {
-		t.Fatalf("GET /: status=%v err=%v", resp, err)
+	// 1. Embedded PWA serves HTTP 200 with no-store on shell/SW/manifest/SPA fallback and immutable on /assets/*.
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{"/", "no-store"},
+		{"/sw.js", "no-store"},
+		{"/manifest.webmanifest", "no-store"},
+		{"/spaces/nonexistent-spa-route", "no-store"},
+	} {
+		resp, err := http.Get(ts.URL + tc.path)
+		if err != nil || resp.StatusCode != 200 {
+			t.Fatalf("GET %s: status=%v err=%v", tc.path, resp, err)
+		}
+		cc := resp.Header.Get("Cache-Control")
+		resp.Body.Close()
+		if !strings.Contains(cc, tc.want) {
+			t.Fatalf("GET %s: expected Cache-Control containing %q, got %q", tc.path, tc.want, cc)
+		}
 	}
-	resp.Body.Close()
 
 	// 2. /healthz and /metrics are accessible without auth.
-	resp, err = http.Get(ts.URL + "/healthz")
+	resp, err := http.Get(ts.URL + "/healthz")
 	if err != nil || resp.StatusCode != 200 {
 		t.Fatalf("GET /healthz failed: %v", err)
 	}

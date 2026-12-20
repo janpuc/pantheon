@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Check, Globe } from "lucide-react";
+import { Check, Globe, MessageSquare, Search } from "lucide-react";
 import { createProject, formatApiError, type AgentV2, type ForgeChange, type Project } from "../api";
 import { agentDisplayName, agentStatusTone, formatAgentElapsed, isAgentActive } from "../agents";
 import { isTouchPrimary } from "../hooks/useVisualViewport";
@@ -9,18 +9,16 @@ import { spaceStageLabel } from "../utils";
 const FAILED_CHANGE_STATUSES = new Set(["failed", "abandoned", "declined"]);
 
 const fieldClass =
-  "w-full min-h-11 rounded-lg border border-[var(--hairline)] bg-[var(--stone-0)] px-3 py-2 text-[16px] sm:text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-[var(--oculus)]";
+  "w-full min-h-11 rounded-xl border border-[var(--hairline)] bg-[var(--stone-0)] px-3.5 py-2 text-[16px] sm:text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-[var(--oculus)]";
 
-const rowClass = "cr-press flex w-full min-w-0 items-center gap-2 px-2.5 text-left rounded-lg hover:bg-[var(--stone-2)] cursor-pointer active:scale-[0.995]";
+const rowClass = "cr-press flex w-full min-w-0 items-center gap-2.5 px-3.5 text-left hover:bg-[var(--stone-2)] cursor-pointer";
 
 const sectionLabel = "px-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-secondary)]";
 
-// activeAgentsInSpace lists the agents still working inside one Space.
 export function activeAgentsInSpace(agents: AgentV2[], spaceId: string): AgentV2[] {
   return agents.filter((agent) => agent.space_id === spaceId && isAgentActive(agent.status));
 }
 
-// spaceHasFailedChange is true when any change in the Space needs a rescue.
 export function spaceHasFailedChange(changes: ForgeChange[], spaceId: string): boolean {
   if (!spaceId) return false;
   return changes.some((change) => change.space_id === spaceId && FAILED_CHANGE_STATUSES.has((change.status || "").toLowerCase()));
@@ -55,7 +53,6 @@ export default function SpaceSheet({ projects, agents, changes, current, previou
 
   const search = query.trim().toLowerCase();
 
-  // Keep desktop focus on the search field without ever popping the iOS keyboard.
   useEffect(() => {
     if (creating || touch) return;
     searchRef.current?.focus();
@@ -134,19 +131,19 @@ export default function SpaceSheet({ projects, agents, changes, current, previou
       open
       onClose={onClose}
       closeOnEscape={false}
-      title={creating ? "New Space" : "Go into"}
+      title={creating ? "New Space" : "Spaces"}
       headerRight={
         <button
           type="button"
           onClick={() => setCreating((value) => !value)}
-          className="cr-press inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg px-2.5 text-sm font-medium text-[var(--oculus)] hover:bg-[var(--stone-2)] cursor-pointer active:scale-[0.99]"
+          className="cr-press inline-flex min-h-10 shrink-0 items-center justify-center rounded-full px-3 text-xs font-semibold text-[var(--oculus)] hover:bg-[var(--stone-2)] cursor-pointer active:scale-[0.98]"
         >
           {creating ? "Back" : "+ New"}
         </button>
       }
     >
       {creating ? (
-        <form onSubmit={submitCreate} className="flex-1 min-h-0 cr-scroll p-4 space-y-3">
+        <form onSubmit={submitCreate} className="flex-1 min-h-0 cr-scroll p-4 space-y-3.5">
           <label className="block space-y-1">
             <span className="text-xs font-medium text-[var(--ink-secondary)]">Space ID</span>
             <input
@@ -184,7 +181,7 @@ export default function SpaceSheet({ projects, agents, changes, current, previou
           </label>
           <div className="space-y-1">
             <span className="text-xs font-medium text-[var(--ink-secondary)]">Delivery</span>
-            <div className="grid grid-cols-2 gap-2" role="group" aria-label="Delivery mode">
+            <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[var(--hairline)] bg-[var(--stone-0)] p-1.5" role="group" aria-label="Delivery mode">
               {([["auto", "Auto"], ["review", "Review"]] as const).map(([value, label]) => {
                 const active = delivery === value;
                 return (
@@ -193,10 +190,10 @@ export default function SpaceSheet({ projects, agents, changes, current, previou
                     type="button"
                     aria-pressed={active}
                     onClick={() => setDelivery(value)}
-                    className={`cr-press inline-flex min-h-11 items-center justify-center rounded-lg border px-3 text-sm cursor-pointer active:scale-[0.99] ${
+                    className={`cr-press inline-flex min-h-10 items-center justify-center rounded-xl text-sm font-medium cursor-pointer ${
                       active
-                        ? "border-[var(--oculus)]/50 bg-[var(--oculus-dim)] font-semibold text-[var(--oculus)]"
-                        : "border-[var(--hairline)] bg-[var(--stone-0)] text-[var(--ink-secondary)]"
+                        ? "bg-[var(--oculus-dim)] font-semibold text-[var(--oculus)]"
+                        : "text-[var(--ink-secondary)]"
                     }`}
                   >
                     {label}
@@ -206,14 +203,14 @@ export default function SpaceSheet({ projects, agents, changes, current, previou
             </div>
           </div>
           {error && (
-            <p role="alert" className="rounded-lg border border-[var(--crimson)]/40 bg-[var(--crimson)]/10 px-3 py-2 text-xs text-[var(--crimson)] break-words [overflow-wrap:anywhere]">
+            <p role="alert" className="rounded-xl border border-[var(--crimson)]/40 bg-[var(--crimson)]/10 px-3 py-2 text-xs text-[var(--crimson)] break-words [overflow-wrap:anywhere]">
               {error}
             </p>
           )}
           <button
             type="submit"
             disabled={busy}
-            className="cr-press inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-[var(--oculus)] px-4 text-sm font-semibold text-[var(--stone-0)] hover:opacity-90 cursor-pointer active:scale-[0.99] disabled:opacity-50"
+            className="cr-press inline-flex min-h-12 w-full items-center justify-center rounded-full bg-[var(--oculus)] px-4 text-sm font-semibold text-[var(--oculus-ink)] hover:opacity-90 cursor-pointer active:scale-[0.99] disabled:opacity-50"
           >
             {busy ? "Creating" : "Create Space"}
           </button>
@@ -223,88 +220,111 @@ export default function SpaceSheet({ projects, agents, changes, current, previou
           onSubmit={(e) => { e.preventDefault(); destinations[index]?.run(); }}
           className="flex-1 min-h-0 flex flex-col"
         >
-          <div className="shrink-0 px-3 pt-3 pb-2">
-            <input
-              ref={searchRef}
-              autoFocus={!touch}
-              value={query}
-              onChange={(e) => { setQuery(e.target.value); setSelected(0); }}
-              onKeyDown={(e) => onArrow(e.key)}
-              aria-label="Find a Space or Agent"
-              placeholder="Find a Space or Agent"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
-              className={`${fieldClass} bg-[var(--stone-1)]`}
-            />
+          <div className="shrink-0 px-4 pt-3 pb-2.5">
+            <div className="relative">
+              <Search size={15} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--ink-muted)]" aria-hidden="true" />
+              <input
+                ref={searchRef}
+                autoFocus={!touch}
+                value={query}
+                onChange={(e) => { setQuery(e.target.value); setSelected(0); }}
+                onKeyDown={(e) => onArrow(e.key)}
+                aria-label="Find a Space or Agent"
+                placeholder="Search Spaces or Agents"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                className={`${fieldClass} pl-9`}
+              />
+            </div>
           </div>
-          <div className="flex-1 min-h-0 cr-scroll px-3 pb-3 space-y-3">
-            <button
-              id={activeKey === "stream" ? `space-sheet-item-${index}` : undefined}
-              type="button"
-              onClick={() => onSpace("")}
-              className={`${rowClass} min-h-11 ${activeKey === "stream" ? "bg-[var(--stone-2)]" : ""}`}
-            >
-              <span className="min-w-0 flex-1 truncate text-sm">Stream</span>
-              {current === "" && <Check size={16} className="shrink-0 text-[var(--oculus)]" aria-label="Current Space" />}
-            </button>
+
+          <div className="flex-1 min-h-0 cr-scroll px-4 pb-4 space-y-4">
+            <div className="overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--stone-0)]">
+              <button
+                id={activeKey === "stream" ? `space-sheet-item-${index}` : undefined}
+                type="button"
+                onClick={() => onSpace("")}
+                className={`${rowClass} min-h-13 ${current === "" ? "bg-[var(--oculus-dim)]/50" : ""}`}
+              >
+                <MessageSquare size={16} className="shrink-0 text-[var(--oculus)]" aria-hidden="true" />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-medium text-[var(--ink-primary)]">Stream</span>
+                  <span className="block truncate text-[11px] text-[var(--ink-secondary)]">General chat across Spaces</span>
+                </span>
+                {current === "" && <Check size={16} className="shrink-0 text-[var(--oculus)]" aria-label="Current Space" />}
+              </button>
+            </div>
 
             <section className="space-y-1.5">
               <h4 className={sectionLabel}>Spaces</h4>
-              {!sortedProjects.length && <p className="px-1 py-2 text-sm text-[var(--ink-secondary)]">{search ? "No Space matches that search" : "No Spaces yet"}</p>}
-              {sortedProjects.map((project) => {
-                const key = `space:${project.id}`;
-                const live = activeAgentsInSpace(agents, project.id).length;
-                const failed = spaceHasFailedChange(changes, project.id);
-                const isCurrent = project.id === current;
-                return (
-                  <button
-                    key={project.id}
-                    id={activeKey === key ? `space-sheet-item-${index}` : undefined}
-                    type="button"
-                    onClick={() => onSpace(project.id)}
-                    className={`${rowClass} min-h-12 py-1.5 ${activeKey === key ? "bg-[var(--stone-2)]" : ""}`}
-                  >
-                    <span className="min-w-0 flex-1 truncate text-sm text-[var(--ink-primary)]">{project.name || project.id}</span>
-                    <span className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--stone-2)] px-1.5 py-0.5 text-[11px] text-[var(--ink-secondary)]">
-                      {spaceStageLabel(project)}
-                    </span>
-                    {live > 0 && (
-                      <span className="shrink-0 rounded-full border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--oculus)]">
-                        {live}
-                      </span>
-                    )}
-                    {failed && <span aria-label="Failed change" className="h-2 w-2 shrink-0 rounded-full bg-[var(--crimson)]" />}
-                    {project.live_url && <Globe size={13} className="shrink-0 text-[var(--oculus)]" aria-label="Live URL" />}
-                    {isCurrent && <Check size={16} className="shrink-0 text-[var(--oculus)]" aria-label="Current Space" />}
-                  </button>
-                );
-              })}
+              {!sortedProjects.length ? (
+                <p className="px-1 py-2 text-sm text-[var(--ink-secondary)]">{search ? "No Space matches that search" : "No Spaces yet"}</p>
+              ) : (
+                <div className="overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--stone-0)] divide-y divide-[var(--hairline)]">
+                  {sortedProjects.map((project) => {
+                    const key = `space:${project.id}`;
+                    const live = activeAgentsInSpace(agents, project.id).length;
+                    const failed = spaceHasFailedChange(changes, project.id);
+                    const isCurrent = project.id === current;
+                    return (
+                      <button
+                        key={project.id}
+                        id={activeKey === key ? `space-sheet-item-${index}` : undefined}
+                        type="button"
+                        onClick={() => onSpace(project.id)}
+                        className={`${rowClass} min-h-13 py-2 ${isCurrent ? "bg-[var(--oculus-dim)]/50" : ""}`}
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm font-medium text-[var(--ink-primary)]">{project.name || project.id}</span>
+                          {project.name && project.name.toLowerCase() !== project.id.toLowerCase() && (
+                            <span className="block truncate font-mono text-[11px] text-[var(--ink-muted)]">{project.id}</span>
+                          )}
+                        </span>
+                        <span className="shrink-0 rounded-full border border-[var(--hairline)] bg-[var(--stone-1)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)]">
+                          {spaceStageLabel(project)}
+                        </span>
+                        {live > 0 && (
+                          <span className="shrink-0 rounded-full bg-[var(--oculus)] px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--oculus-ink)]">
+                            {live}
+                          </span>
+                        )}
+                        {failed && <span aria-label="Failed change" className="h-2 w-2 shrink-0 rounded-full bg-[var(--crimson)]" />}
+                        {project.live_url && <Globe size={13} className="shrink-0 text-[var(--oculus)]" aria-label="Live URL" />}
+                        {isCurrent && <Check size={16} className="shrink-0 text-[var(--oculus)]" aria-label="Current Space" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </section>
 
-            <section className="space-y-1.5">
-              <h4 className={sectionLabel}>Active Agents</h4>
-              {!activeAgents.length && <p className="px-1 py-2 text-sm text-[var(--ink-secondary)]">No active Agents</p>}
-              {activeAgents.map((agent) => {
-                const key = `agent:${agent.id}`;
-                return (
-                  <button
-                    key={agent.id}
-                    id={activeKey === key ? `space-sheet-item-${index}` : undefined}
-                    type="button"
-                    onClick={() => onAgent(agent.id)}
-                    className={`${rowClass} min-h-12 py-1.5 ${activeKey === key ? "bg-[var(--stone-2)]" : ""}`}
-                  >
-                    <span className={`h-2 w-2 shrink-0 rounded-full bg-current ${agentStatusTone(agent.status)}`} aria-hidden="true" />
-                    <span className="min-w-0 flex-1 truncate text-sm text-[var(--ink-primary)]">{agentDisplayName(agent)}</span>
-                    <span className="min-w-0 shrink truncate font-mono text-[11px] text-[var(--ink-secondary)]">{agent.space_id || "Stream"}</span>
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-muted)]">
-                      {formatAgentElapsed(agent.started_at, agent.finished_at)}
-                    </span>
-                  </button>
-                );
-              })}
-            </section>
+            {activeAgents.length > 0 && (
+              <section className="space-y-1.5">
+                <h4 className={sectionLabel}>Active Agents</h4>
+                <div className="overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--stone-0)] divide-y divide-[var(--hairline)]">
+                  {activeAgents.map((agent) => {
+                    const key = `agent:${agent.id}`;
+                    return (
+                      <button
+                        key={agent.id}
+                        id={activeKey === key ? `space-sheet-item-${index}` : undefined}
+                        type="button"
+                        onClick={() => onAgent(agent.id)}
+                        className={`${rowClass} min-h-13 py-2`}
+                      >
+                        <span className={`h-2 w-2 shrink-0 rounded-full bg-current ${agentStatusTone(agent.status)}`} aria-hidden="true" />
+                        <span className="min-w-0 flex-1 truncate text-sm font-medium text-[var(--ink-primary)]">{agentDisplayName(agent)}</span>
+                        <span className="min-w-0 shrink truncate font-mono text-[11px] text-[var(--ink-secondary)]">{agent.space_id || "Stream"}</span>
+                        <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-muted)]">
+                          {formatAgentElapsed(agent.started_at, agent.finished_at)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
           </div>
         </form>
       )}
