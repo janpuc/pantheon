@@ -383,6 +383,92 @@ func (s *Server) handleRetryForgeChange() http.HandlerFunc {
 	})
 }
 
+// forgeRescueBrief puts the failed attempt ahead of the original brief so a rescued run
+// starts from what the last attempt left instead of from nothing.
+func forgeRescueBrief(ch *brain.ForgeChange, original, note string) string {
+	var b strings.Builder
+	b.WriteString("Rescue summary for change " + firstNonEmptyStr(strings.TrimSpace(ch.DisplayID), ch.ID))
+	if title := strings.TrimSpace(ch.Title); title != "" {
+		b.WriteString(" \"" + title + "\"")
+	}
+	b.WriteString(".\n")
+	b.WriteString("Failure reason: " + firstNonEmptyStr(strings.TrimSpace(ch.StatusReason), "the previous run did not record a reason") + "\n")
+	writeRescueFileList(&b, "Seeded modified files", sortedMapKeys(ch.Files))
+	writeRescueFileList(&b, "Seeded deleted files", sortedCopy(ch.DeletedFiles))
+	if n := strings.TrimSpace(note); n != "" {
+		b.WriteString("Note from the user: " + n + "\n")
+	}
+	b.WriteString("\nOriginal brief:\n" + strings.TrimSpace(original))
+	return b.String()
+}
+
+func writeRescueFileList(b *strings.Builder, label string, names []string) {
+	if len(names) == 0 {
+		b.WriteString(label + ": none\n")
+		return
+	}
+	b.WriteString(label + ":\n")
+	for _, name := range names {
+		b.WriteString("- " + name + "\n")
+	}
+}
+
+// sortedCopy returns the names in a stable order so the rescue brief reads the same twice.
+func sortedCopy(names []string) []string {
+	out := append([]string(nil), names...)
+	slices.Sort(out)
+	return out
+}
+
+// sortedMapKeys returns the keys of a file map in a stable order.
+func sortedMapKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// handleRescueForgeChange starts a new run for a failed change, seeded with the files the
+// failed run left so its work survives in the fresh workspace.
+func (s *Server) handleRescueForgeChange() http.HandlerFunc {
+	return ep(http.StatusAccepted, func(r *http.Request) (any, error) {
+		ctx, id := r.Context(), forgeRequestReference(r, "id")
+		ch, err := s.Brain.Store.GetForgeChange(ctx, id)
+		if err != nil {
+			return nil, wrapNotFound(err, "forge change", id, http.StatusInternalServerError)
+		}
+		if ch.Status != brain.ForgeStatusFailed && ch.Status != brain.ForgeStatusAbandoned && ch.Status != brain.ForgeStatusDeclined {
+			return nil, errStatus(http.StatusConflict, "Only failed, abandoned or declined changes can be rescued here.")
+		}
+		var request struct {
+			Note  string `json:"note"`
+			Model string `json:"model"`
+			Brief string `json:"brief"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil && !errors.Is(err, io.EOF) {
+			return nil, errStatus(http.StatusBadRequest, "The rescue request is not valid JSON.")
+		}
+		in, err := s.retryForgeInput(ctx, ch, request.Brief, strings.TrimSpace(request.Model), router.RoleCode)
+		if err != nil {
+			return nil, err
+		}
+		in.SeedFiles = make(map[string]string, len(ch.Files))
+		for name, content := range ch.Files {
+			in.SeedFiles[name] = content
+		}
+		in.SeedDeleted = append([]string(nil), ch.DeletedFiles...)
+		in.Brief = forgeRescueBrief(ch, in.Brief, request.Note)
+		run, err := s.Workflows.StartRun(ctx, in)
+		if err != nil {
+			return nil, err
+		}
+		rescued, err := s.Brain.Store.GetForgeChangeByRun(ctx, run.ID)
+		return map[string]any{"change": rescued, "run": run}, err
+	})
+}
+
 func (s *Server) handlePushSpace() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
 		if s.Forge == nil {

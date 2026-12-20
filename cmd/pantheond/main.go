@@ -141,6 +141,12 @@ func (w *workflowRunStarter) StartRun(ctx context.Context, req codemode.StartRun
 	in := workflow.RunInput{
 		ProjectID:      req.ProjectID,
 		Brief:          req.Prompt,
+		Title:          req.Title,
+		Model:          req.Model,
+		Role:           req.Role,
+		RetryOf:        req.RetryOf,
+		SeedFiles:      req.SeedFiles,
+		SeedDeleted:    req.SeedDeleted,
 		RepoURL:        req.RepoURL,
 		Budget:         req.Budget,
 		Live:           req.Live,
