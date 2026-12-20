@@ -6,9 +6,22 @@ import { RunCardRow } from "./RunCardRow";
 import { QuestionDock } from "./QuestionDock";
 import { useGhostAutocomplete } from "../hooks/useGhostAutocomplete";
 import { Markdown } from "../Markdown";
-import { Button, ChevronPulse, OculusBeam, OculusBeamText } from "../ui";
+import { ChevronPulse, OculusBeam, OculusBeamText } from "../ui";
 import { computeOutputTokensPerSec, extractArtifactRefs, formatFileSize, formatRouteBadge, type ChatMessage } from "../utils";
 import { runCardEnded } from "../runCards";
+
+const STICK_THRESHOLD_PX = 72;
+const JUMP_THRESHOLD_PX = 140;
+const COMPOSER_MAX_HEIGHT_PX = 128;
+
+const SLASH_CHIPS: { label: string; fill?: string }[] = [
+  { label: "/in", fill: "/in " },
+  { label: "/out" },
+  { label: "/model" },
+  { label: "/quotas" },
+  { label: "/space" },
+  { label: "/keys" },
+];
 
 function StreamStatusPill({ sending, statusMsg, phase }: { sending: boolean; statusMsg: string; phase: string }) {
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -21,7 +34,7 @@ function StreamStatusPill({ sending, statusMsg, phase }: { sending: boolean; sta
   if (!sending) return null;
   const label = statusMsg || (phase === "Recalling" && elapsedSec >= 0.7 ? "Thinking" : phase) || "Thinking";
   return (
-    <div className="shrink-0 hidden sm:inline-flex items-center gap-2 px-2 text-xs tabular-nums">
+    <div className="inline-flex max-w-full items-center gap-2 rounded-lg border border-[var(--hairline)] bg-[var(--stone-1)] px-2.5 py-1 text-xs tabular-nums">
       <OculusBeamText tone={statusMsg ? "amber" : "oculus"}>{label}</OculusBeamText>
       <span className="text-[var(--ink-muted)]">{elapsedSec < 10 ? `${elapsedSec.toFixed(1)}s` : `${Math.floor(elapsedSec)}s`}</span>
     </div>
@@ -52,12 +65,14 @@ const StreamMessageRow = memo(function StreamMessageRow({
   const metaBtnCls = `text-left ${hasMeta ? "hover:text-[var(--ink-primary)] cursor-pointer" : ""}`;
 
   return (
-    <div className="cr-card-enter flex flex-col items-stretch">
+    <div className="cr-card-enter flex flex-col items-stretch min-w-0 max-w-full">
       {m.is_error ? (
-        <div className="px-4 py-3 text-sm leading-relaxed border-l-2 border-l-[var(--crimson)] bg-[#ef4444]/[0.06] border-y border-r border-[#ef4444]/25 text-[var(--ink-primary)]">
+        <div className="min-w-0 rounded-xl px-4 py-3 text-sm leading-relaxed border border-[#ef4444]/30 bg-[#ef4444]/[0.06] text-[var(--ink-primary)] break-words [overflow-wrap:anywhere]">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-medium text-[#b91c1c] dark:text-[#f87171]">{m.text || "Model request failed"}</span>
-            {m.error_retryable !== false && !sending && isLast && <Button variant="secondary" size="sm" onClick={() => onUndo(true)} title="Retry failed turn">Retry</Button>}
+            <span className="min-w-0 font-medium text-[#b91c1c] dark:text-[#f87171] break-words [overflow-wrap:anywhere]">{m.text || "Model request failed"}</span>
+            {m.error_retryable !== false && !sending && isLast && (
+              <button type="button" onClick={() => onUndo(true)} title="Retry failed turn" className="cr-press inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-[#ef4444]/35 bg-[var(--stone-1)] px-3 text-xs font-semibold text-[#b91c1c] dark:text-[#f87171] cursor-pointer active:scale-[0.99]">Retry</button>
+            )}
           </div>
           {m.error_detail && m.error_detail.trim() !== m.text.trim() && (
             <div className="mt-2">
@@ -69,28 +84,28 @@ const StreamMessageRow = memo(function StreamMessageRow({
           )}
         </div>
       ) : (
-        <div className={`px-4 py-3 text-sm leading-relaxed border-l-2 ${m.role === "user" ? "border-l-[#111319]/30 dark:border-l-[#f4f4f6]/30 bg-[#f0f0ed]/60 dark:bg-[#111319] text-[#111319] dark:text-[#f4f4f6]" : "border-l-[var(--oculus)] bg-white dark:bg-[#111319]/60 border-y border-r border-[var(--hairline)] text-[#111319] dark:text-[#e4e6eb]"}`}>
+        <div className={`min-w-0 max-w-full rounded-xl px-4 py-3 text-sm leading-relaxed break-words [overflow-wrap:anywhere] ${m.role === "user" ? "border border-[var(--hairline)] bg-[#f0f0ed]/70 text-[#111319] dark:bg-[#111319] dark:text-[#f4f4f6]" : "border border-[var(--hairline)] bg-white text-[#111319] dark:bg-[#111319]/60 dark:text-[#e4e6eb]"}`}>
           {m.fork && <div className="text-xs tabular-nums text-[var(--amber)] mb-1">? quick question</div>}
           {m.attachments && m.attachments.length > 0 && (
             <div className="mb-2 flex flex-wrap gap-2">
               {m.attachments.map((art) => (
-                <div key={art.id} className="border border-[var(--hairline)] bg-[var(--stone-0)] p-2 flex items-center gap-2 text-xs">
-                  {(art.content_type || art.mime_type || "").startsWith("image/") ? <img src={artifactDownloadUrl(art.download_url || art.id, true)} alt={art.filename} className="w-10 h-10 object-cover border border-[var(--hairline)]" /> : <FileText className="w-4 h-4 shrink-0 opacity-75" />}
-                  <div className="min-w-0">
-                    <div className="font-mono text-xs truncate max-w-44">{art.filename}</div>
+                <div key={art.id} className="flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-[var(--hairline)] bg-[var(--stone-0)] p-2 text-xs">
+                  {(art.content_type || art.mime_type || "").startsWith("image/") ? <img src={artifactDownloadUrl(art.download_url || art.id, true)} alt={art.filename} className="w-10 h-10 shrink-0 rounded object-cover border border-[var(--hairline)]" /> : <FileText className="w-4 h-4 shrink-0 opacity-75" />}
+                  <div className="min-w-0 flex-1">
+                    <div className="font-mono text-xs truncate">{art.filename}</div>
                     <div className="font-mono text-xs text-[var(--ink-secondary)]">{formatFileSize(art.size_bytes)}</div>
                   </div>
-                  <a href={artifactDownloadUrl(art.download_url || art.id)} download={art.filename} className="cr-press p-2 hover:bg-[var(--stone-2)]" title="Download file"><Download className="w-3.5 h-3.5" /></a>
+                  <a href={artifactDownloadUrl(art.download_url || art.id)} download={art.filename} className="cr-press inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg hover:bg-[var(--stone-2)]" title="Download file"><Download className="w-4 h-4" /></a>
                 </div>
               ))}
             </div>
           )}
-          {m.thinking && <details className="mb-2 text-xs text-[var(--ink-secondary)]"><summary className="cursor-pointer">Thought</summary><p className="mt-1 whitespace-pre-wrap">{m.thinking}</p></details>}
-          {m.role === "assistant" ? <Markdown content={m.text} streaming={m.streaming} /> : <div className="whitespace-pre-wrap">{m.text}</div>}
+          {m.thinking && <details className="mb-2 text-xs text-[var(--ink-secondary)] min-w-0"><summary className="cursor-pointer min-h-6">Thought</summary><p className="mt-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{m.thinking}</p></details>}
+          {m.role === "assistant" ? <Markdown content={m.text} streaming={m.streaming} /> : <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{m.text}</div>}
           {refs.length > 0 && (
             <div className="mt-2.5 pt-2 border-t border-[var(--hairline)] flex flex-wrap gap-2">
               {refs.map((refId) => (
-                <a key={refId} href={artifactDownloadUrl(refId)} download className="cr-press inline-flex items-center gap-1.5 text-xs font-mono px-3 py-1.5 border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-[var(--oculus)]">
+                <a key={refId} href={artifactDownloadUrl(refId)} download className="cr-press inline-flex min-h-11 items-center gap-1.5 rounded-lg text-xs font-mono px-3 border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-[var(--oculus)] active:scale-[0.99]">
                   <Download className="w-3.5 h-3.5" /><span>Download artifact</span>
                 </a>
               ))}
@@ -101,26 +116,26 @@ const StreamMessageRow = memo(function StreamMessageRow({
       )}
 
       {m.role === "assistant" && !m.streaming && !m.is_error && (
-        <div className="flex flex-wrap items-center gap-2 mt-1 px-1 text-xs tabular-nums text-[var(--ink-secondary)]">
-          {showRoute && (m.work_role || m.model) && <button type="button" onClick={() => hasMeta && setMetaOpen((v) => !v)} className={metaBtnCls} title={hasMeta ? "Tap to inspect token and latency details" : undefined}>{formatRouteBadge(wRole, m.model, m.route_reason)}</button>}
-          {m.quota_warning && <span className="text-[var(--amber)]">{m.quota_warning}</span>}
-          {stats && <button type="button" onClick={() => hasMeta && setMetaOpen((v) => !v)} className={metaBtnCls} title={hasMeta ? "Tap to inspect token and latency details" : undefined}>{stats}</button>}
+        <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1 px-0.5 text-xs tabular-nums text-[var(--ink-secondary)]">
+          {showRoute && (m.work_role || m.model) && <button type="button" onClick={() => hasMeta && setMetaOpen((v) => !v)} className={`${metaBtnCls} inline-flex min-h-10 items-center rounded px-1`} title={hasMeta ? "Tap to inspect token and latency details" : undefined}>{formatRouteBadge(wRole, m.model, m.route_reason)}</button>}
+          {m.quota_warning && <span className="text-[var(--amber)] break-words [overflow-wrap:anywhere]">{m.quota_warning}</span>}
+          {stats && <button type="button" onClick={() => hasMeta && setMetaOpen((v) => !v)} className={`${metaBtnCls} inline-flex min-h-10 items-center rounded px-1`} title={hasMeta ? "Tap to inspect token and latency details" : undefined}>{stats}</button>}
           {m.text.trim() && (
-            <button type="button" onClick={() => { void navigator.clipboard?.writeText(m.text); setCopied(true); window.setTimeout(() => setCopied(false), 1500); }} className="inline-flex items-center gap-1 hover:text-[var(--ink-primary)] cursor-pointer" title="Copy response">
-              {copied ? <Check className="w-3 h-3 text-[#059669] dark:text-[#34d399]" /> : <Copy className="w-3 h-3" />}<span>{copied ? "Copied" : "Copy"}</span>
+            <button type="button" onClick={() => { void navigator.clipboard?.writeText(m.text); setCopied(true); window.setTimeout(() => setCopied(false), 1500); }} className="cr-press inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-lg border border-[var(--hairline)] px-2 hover:text-[var(--ink-primary)] cursor-pointer active:scale-[0.99]" title="Copy response">
+              {copied ? <Check className="w-3.5 h-3.5 text-[#059669] dark:text-[#34d399]" /> : <Copy className="w-3.5 h-3.5" />}<span>{copied ? "Copied" : "Copy"}</span>
             </button>
           )}
           {metaOpen && (
-            <span className="inline-flex items-center gap-2 text-[var(--ink-secondary)]">
+            <span className="inline-flex min-w-0 flex-wrap items-center gap-2 text-[var(--ink-secondary)]">
               {m.ttft_ms && m.ttft_ms > 0 ? <span>{(m.ttft_ms / 1000).toFixed(2)}s TTFT</span> : null}
               {(m.input_tokens || m.output_tokens) ? <span>{(m.input_tokens || 0) + (m.output_tokens || 0)} tok{m.cached_tokens ? ` (${m.cached_tokens} cached)` : ""}</span> : null}
               {m.cost_usd !== undefined && m.cost_usd > 0 && <span>${m.cost_usd.toFixed(4)}</span>}
             </span>
           )}
           {!sending && isLast && (
-            <span className="ml-auto inline-flex items-center gap-3">
-              <button onClick={() => onUndo(false)} title="Undo last turn" className="cr-press py-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer">Undo</button>
-              <button onClick={() => onUndo(true)} title="Retry last turn" className="cr-press py-1 text-[var(--oculus)] hover:underline cursor-pointer">Retry</button>
+            <span className="ml-auto inline-flex items-center gap-1">
+              <button onClick={() => onUndo(false)} title="Undo last turn" className="cr-press inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-[var(--hairline)] px-2 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer active:scale-[0.99]">Undo</button>
+              <button onClick={() => onUndo(true)} title="Retry last turn" className="cr-press inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-[var(--oculus)]/35 px-2 text-[var(--oculus)] hover:underline cursor-pointer active:scale-[0.99]">Retry</button>
             </span>
           )}
         </div>
@@ -188,7 +203,8 @@ interface StreamViewProps {
   projects: Project[];
   foregroundModel?: string;
   autocompleteEnabled: boolean;
-  composerInputRef: RefObject<HTMLInputElement | null>;
+  composerInputRef: RefObject<HTMLInputElement | HTMLTextAreaElement | null>;
+  onOpenSpaceActions?: () => void;
   onOpenPeek: (question?: string) => void;
   onRefresh: () => Promise<void>;
   onTurnSettled: (projectId: string) => void;
@@ -207,7 +223,7 @@ interface StreamViewProps {
 
 export default function StreamView({
   messages, setMessages, mountedProject, project, projects, foregroundModel, autocompleteEnabled,
-  composerInputRef, onOpenPeek, onRefresh, onTurnSettled, forgeChanges, activeSteps, agents, question, firstQuestion, onQuestion, onAnswer, onOpenAgent, onNavigate, onCommand, showToast,
+  composerInputRef, onOpenSpaceActions, onOpenPeek, onRefresh, onTurnSettled, forgeChanges, activeSteps, agents, question, firstQuestion, onQuestion, onAnswer, onOpenAgent, onNavigate, onCommand, showToast,
 }: StreamViewProps) {
   const [composer, setComposer] = useState("");
   const [forkMode, setForkMode] = useState(false);
@@ -217,9 +233,11 @@ export default function StreamView({
   const [uploadingFiles, setUploadingFiles] = useState(false);
   const [uploadingNames, setUploadingNames] = useState<string[]>([]);
   const [dragOver, setDragOver] = useState(false);
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const streamAbortRef = useRef<AbortController | null>(null);
-  const streamEndRef = useRef<HTMLDivElement | null>(null);
   const transcript = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const stickToBottomRef = useRef(true);
   const cardStops = () => Array.from(transcript.current?.querySelectorAll<HTMLElement>("[data-run-card] > button, [data-live-card]") || []).reverse();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -231,7 +249,57 @@ export default function StreamView({
   });
 
   useEffect(() => { if (!autocompleteEnabled) dismissGhost(); }, [autocompleteEnabled, dismissGhost]);
-  useEffect(() => { streamEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages.length]);
+
+  const scrollToBottom = useCallback(() => {
+    const el = transcript.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, []);
+
+  const handleTranscriptScroll = useCallback(() => {
+    const el = transcript.current;
+    if (!el) return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    stickToBottomRef.current = distance < STICK_THRESHOLD_PX;
+    setShowJumpToLatest(distance > JUMP_THRESHOLD_PX);
+  }, []);
+
+  const jumpToLatest = useCallback(() => {
+    stickToBottomRef.current = true;
+    setShowJumpToLatest(false);
+    scrollToBottom();
+    window.requestAnimationFrame(scrollToBottom);
+  }, [scrollToBottom]);
+
+  const lastMessage = messages[messages.length - 1];
+  const lastTextLen = lastMessage ? lastMessage.text.length + (lastMessage.thinking?.length || 0) : 0;
+
+  useEffect(() => {
+    if (!stickToBottomRef.current) return;
+    scrollToBottom();
+    const raf = window.requestAnimationFrame(scrollToBottom);
+    return () => window.cancelAnimationFrame(raf);
+  }, [messages.length, lastTextLen, scrollToBottom]);
+
+  useEffect(() => {
+    stickToBottomRef.current = true;
+    setShowJumpToLatest(false);
+    scrollToBottom();
+  }, [mountedProject, scrollToBottom]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, COMPOSER_MAX_HEIGHT_PX)}px`;
+  }, [composer]);
+
+  const setComposerRef = useCallback((node: HTMLTextAreaElement | null) => {
+    textareaRef.current = node;
+    const target = composerInputRef as { current: HTMLElement | null };
+    if (node) target.current = node;
+    else if (target.current instanceof HTMLElement && target.current.tagName === "TEXTAREA") target.current = null;
+  }, [composerInputRef]);
 
   const handleUploadFiles = async (files: FileList | File[]) => {
     const list = Array.from(files);
@@ -392,7 +460,7 @@ export default function StreamView({
     >
       {dragOver && (
         <div className="fixed inset-0 z-50 bg-[var(--oculus-dim)] border-2 border-dashed border-[var(--oculus)] flex items-center justify-center pointer-events-none">
-          <div className="basalt-rim bg-[var(--stone-1)] px-6 py-4 shadow-2xl border border-[var(--oculus)]/50 text-center space-y-1">
+          <div className="basalt-rim bg-[var(--stone-1)] px-6 py-4 shadow-2xl border border-[var(--oculus)]/50 text-center space-y-1 min-w-0 max-w-[90vw]">
             <Paperclip className="w-6 h-6 mx-auto text-[var(--oculus)]" />
             <p className="text-sm font-semibold">Drop files to upload to Pantheon</p>
             <p className="text-xs text-zinc-500">Attached immediately as downloadable artifacts (up to 50 MiB)</p>
@@ -400,14 +468,21 @@ export default function StreamView({
         </div>
       )}
 
-      {project?.live_url && <a className="mb-2 truncate text-sm text-[var(--oculus)]" href={project.live_url} target="_blank" rel="noreferrer">{project.live_url}</a>}
-      <div ref={transcript} className="flex-1 min-h-0 overflow-y-auto space-y-4 pb-4 min-w-0" onKeyDown={(e) => {
+      {(project?.live_url || onOpenSpaceActions) && (
+        <div className="mb-2 flex min-w-0 items-center gap-2">
+          {project?.live_url && <a className="min-w-0 flex-1 truncate text-xs text-[var(--oculus)]" href={project.live_url} target="_blank" rel="noreferrer">
+            <span className="mr-1.5 inline-block h-1.5 w-1.5 align-middle rounded-full bg-[var(--oculus)]" />{project.live_url}
+          </a>}
+          {onOpenSpaceActions && <button type="button" onClick={onOpenSpaceActions} aria-label="Space actions" className="cr-press ml-auto inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border border-[var(--hairline)] text-xs text-[var(--ink-secondary)] cursor-pointer active:scale-[0.99]">Φ</button>}
+        </div>
+      )}
+      <div ref={transcript} onScroll={handleTranscriptScroll} className="flex-1 min-h-0 cr-scroll space-y-3.5 pb-4 min-w-0" onKeyDown={(e) => {
         if (e.key !== "Tab" && e.key !== "Escape") return;
         const stops = cardStops();
         const current = stops.indexOf(e.target as HTMLElement);
         if (current < 0) return;
         e.preventDefault();
-        (e.key === "Escape" ? composerInputRef.current : stops[current + (e.shiftKey ? -1 : 1)] || composerInputRef.current)?.focus();
+        (e.key === "Escape" ? textareaRef.current : stops[current + (e.shiftKey ? -1 : 1)] || textareaRef.current)?.focus();
       }}>
         {messages.length === 0 && !mountedProject && (
           <div className="grid min-h-full place-content-center text-[var(--oculus)]">
@@ -415,66 +490,100 @@ export default function StreamView({
           </div>
         )}
         {messages.map((m, idx) => m.liveURL ? (
-          <a key={m.id} href={m.liveURL} target="_blank" rel="noreferrer" className="block truncate px-4 py-2 text-sm text-[var(--oculus)]" data-live-card>● {m.text}</a>
+          <a key={m.id} href={m.liveURL} target="_blank" rel="noreferrer" className="block min-w-0 truncate rounded-lg px-4 py-2 text-sm text-[var(--oculus)]" data-live-card>● {m.text}</a>
         ) : m.run ? (
           <RunCardRow key={m.id} card={m.run} change={changeFor(m.run.changeId, m.run.runId)} step={activeSteps[m.run.runId]} showPreview={newestFinished === m.id} onOpen={onOpenAgent} />
         ) : (
           <StreamMessageRow key={m.id} message={m} prevAsstModel={prevAsstMeta[idx].model} prevAsstRole={prevAsstMeta[idx].role} isLast={idx === lastTurnIdx} sending={sending} onUndo={handleUndo} />
         ))}
-        <div ref={streamEndRef} />
       </div>
 
-      <div className="shrink-0 border-t border-[var(--hairline)] bg-[var(--stone-0)]/95 pt-2 pb-1 space-y-2 min-w-0">
+      <div className="relative shrink-0">
+        {showJumpToLatest && (
+          <button type="button" onClick={jumpToLatest} aria-label="Jump to latest message" className="cr-press absolute -top-14 right-1 z-20 inline-flex min-h-11 items-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--stone-1)] px-3.5 text-xs font-medium text-[var(--ink-secondary)] shadow-lg cursor-pointer active:scale-[0.98]">
+            <ArrowUp className="h-3.5 w-3.5" /><span>Jump to latest</span>
+          </button>
+        )}
+      </div>
+
+      <div className="cr-safe-bottom-kb shrink-0 border-t border-[var(--hairline)] bg-[var(--stone-0)]/95 pt-2 space-y-2 min-w-0">
         {firstQuestion && <QuestionDock key={question?.id || firstQuestion.id} item={question || firstQuestion} open={Boolean(question)}
-          onOpen={() => onQuestion(firstQuestion.id)} onClose={() => { onQuestion(""); window.requestAnimationFrame(() => composerInputRef.current?.focus()); }}
+          onOpen={() => onQuestion(firstQuestion.id)} onClose={() => { onQuestion(""); window.requestAnimationFrame(() => textareaRef.current?.focus()); }}
           onAnswer={onAnswer} />}
         {(pendingAttachments.length > 0 || uploadingFiles) && (
           <div className="flex flex-wrap items-center gap-2 px-1 min-w-0">
             {uploadingFiles && (uploadingNames.length ? uploadingNames : ["file"]).map((fname, idx) => (
-              <span key={`up-${idx}-${fname}`} className="inline-flex items-center gap-1.5 text-xs tabular-nums px-2 py-1 bg-[var(--oculus-dim)] border border-[var(--oculus)]/30 text-[var(--oculus)] min-w-0">
-                <span>{`[#${pendingAttachments.length + idx + 1}`}</span><ChevronPulse tone="oculus" /><span className="truncate max-w-44">{`${fname}]`}</span>
+              <span key={`up-${idx}-${fname}`} className="inline-flex min-w-0 items-center gap-1.5 rounded-lg border border-[var(--oculus)]/30 bg-[var(--oculus-dim)] px-2 py-1 text-xs tabular-nums text-[var(--oculus)]">
+                <span>{`[#${pendingAttachments.length + idx + 1}`}</span><ChevronPulse tone="oculus" /><span className="max-w-40 truncate">{`${fname}]`}</span>
               </span>
             ))}
             {pendingAttachments.map((art) => (
-              <div key={art.id} className="inline-flex items-center gap-2 text-xs tabular-nums px-2.5 py-1 bg-[var(--stone-1)] border border-[var(--hairline-strong)] min-w-0">
-                {(art.content_type || art.mime_type || "").startsWith("image/") ? <img src={artifactDownloadUrl(art.download_url || art.id, true)} alt={art.filename} className="w-5 h-5 object-cover" /> : <FileText className="w-3.5 h-3.5 text-[var(--oculus)]" />}
-                <span className="truncate max-w-40">{art.filename}</span>
-                <span className="text-xs text-zinc-400">{formatFileSize(art.size_bytes)}</span>
-                <button type="button" onClick={() => setPendingAttachments((p) => p.filter((x) => x.id !== art.id))} className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-zinc-400 hover:text-red-500 cursor-pointer" title="Remove attachment"><X className="w-3 h-3" /></button>
+              <div key={art.id} className="inline-flex min-w-0 items-center gap-2 rounded-lg border border-[var(--hairline-strong)] bg-[var(--stone-1)] px-2.5 py-1 text-xs tabular-nums">
+                {(art.content_type || art.mime_type || "").startsWith("image/") ? <img src={artifactDownloadUrl(art.download_url || art.id, true)} alt={art.filename} className="h-5 w-5 shrink-0 rounded object-cover" /> : <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--oculus)]" />}
+                <span className="max-w-36 truncate">{art.filename}</span>
+                <span className="text-xs text-[var(--ink-muted)]">{formatFileSize(art.size_bytes)}</span>
+                <button type="button" onClick={() => setPendingAttachments((p) => p.filter((x) => x.id !== art.id))} className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] hover:text-[var(--crimson)] cursor-pointer" title="Remove attachment"><X className="h-3.5 w-3.5" /></button>
               </div>
             ))}
           </div>
         )}
 
-        <form onSubmit={(e: FormEvent) => { e.preventDefault(); void sendPrompt(); }} className={`${question ? "hidden" : "flex"} relative overflow-hidden bg-[var(--stone-1)] border p-1.5 items-center gap-1.5 transition-colors duration-150 min-w-0 ${(sending && streamStatusMsg) || forkMode ? "border-amber-500/55" : sending ? "border-[var(--oculus)]/55" : "border-[var(--hairline)]"}`}>
+        {composer.startsWith("/") && !question && (
+          <div className="flex min-w-0 gap-1.5 overflow-x-auto overscroll-x-contain px-0.5 pb-0.5">
+            {SLASH_CHIPS.filter((chip) => chip.label.startsWith(composer.trim())).map((chip) => (
+              <button key={chip.label} type="button" onClick={() => {
+                if (chip.fill) { syncPrev(chip.fill); setComposer(chip.fill); textareaRef.current?.focus(); return; }
+                const command = `${chip.label} `;
+                syncPrev(command);
+                setComposer("");
+                if (!onCommand(chip.label)) { syncPrev(command); setComposer(command); textareaRef.current?.focus(); }
+              }}
+                className="cr-press inline-flex min-h-11 shrink-0 items-center justify-center rounded-full border border-[var(--hairline-strong)] bg-[var(--stone-1)] px-3.5 font-mono text-xs text-[var(--ink-secondary)] cursor-pointer hover:text-[var(--oculus)] active:scale-[0.99]">
+                {chip.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {(sending || uploadingFiles) && (
+          <div className="flex min-w-0 items-center gap-2 px-1">
+            <StreamStatusPill sending={sending || uploadingFiles} statusMsg={uploadingFiles ? `Uploading ${uploadingNames[0] || "file"}` : streamStatusMsg} phase={activePhase} />
+          </div>
+        )}
+
+        <form onSubmit={(e: FormEvent) => { e.preventDefault(); void sendPrompt(); }} className={`${question ? "hidden" : "flex"} relative min-w-0 items-end gap-1.5 overflow-hidden rounded-xl border bg-[var(--stone-1)] p-1.5 transition-colors duration-150 ${(sending && streamStatusMsg) || forkMode ? "border-amber-500/55" : sending ? "border-[var(--oculus)]/55" : "border-[var(--hairline)]"}`}>
           {(sending || uploadingFiles) && <OculusBeam variant="hairline" tone={sending && streamStatusMsg ? "amber" : "oculus"} thickness={2} className="absolute inset-x-0 top-0 z-20" />}
           <input ref={fileInputRef} type="file" multiple className="hidden" onChange={(e) => { if (e.target.files?.length) { void handleUploadFiles(e.target.files); e.target.value = ""; } }} />
-          <button type="button" onClick={() => fileInputRef.current?.click()} title="Attach files or camera photo (or drag and drop, or paste)" aria-label="Attach files" className="cr-press shrink-0 min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)] cursor-pointer"><Paperclip className="w-4 h-4" /></button>
-          <button type="button" onClick={() => setForkMode((f) => { if (!f) composerInputRef.current?.focus(); return !f; })} title="Side question" aria-label="Ask a side question" className={`cr-press shrink-0 min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-xs tabular-nums font-semibold cursor-pointer ${forkMode ? "bg-amber-500/15 text-[var(--amber)] border border-amber-500/35" : "text-[var(--ink-secondary)] hover:bg-[var(--stone-2)]"}`}>?</button>
-          <div className="relative flex-1 min-w-0 flex items-center">
-            {ghostSuffix && (
-              <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex items-center px-1.5 py-2 text-[16px] sm:text-sm whitespace-pre overflow-hidden select-none">
-                <span className="invisible">{composer}</span><span className="text-[var(--ink-secondary)] opacity-55 truncate">{ghostSuffix}</span>
+          <button type="button" onClick={() => fileInputRef.current?.click()} title="Attach files or camera photo (or drag and drop, or paste)" aria-label="Attach files" className="cr-press inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] hover:bg-[var(--stone-2)] hover:text-[var(--ink-primary)] cursor-pointer"><Paperclip className="h-4 w-4" /></button>
+          <button type="button" onClick={() => setForkMode((f) => { if (!f) textareaRef.current?.focus(); return !f; })} title="Side question" aria-label="Ask a side question" className={`cr-press inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-sm font-semibold tabular-nums cursor-pointer ${forkMode ? "border border-amber-500/35 bg-amber-500/15 text-[var(--amber)]" : "text-[var(--ink-secondary)] hover:bg-[var(--stone-2)]"}`}>?</button>
+          <div className="relative flex min-w-0 flex-1 items-end">
+            {ghostSuffix && !composer.includes("\n") && (
+              <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex items-start overflow-hidden whitespace-pre px-2 py-2.5 text-[16px] leading-relaxed select-none sm:text-sm">
+                <span className="invisible">{composer}</span><span className="truncate text-[var(--ink-secondary)] opacity-55">{ghostSuffix}</span>
               </div>
             )}
-            <input ref={composerInputRef} value={composer} onChange={(e) => handleChange(e.target.value)} onKeyDown={(e) => {
-              if (e.key === "Tab" && !e.shiftKey && firstQuestion) { e.preventDefault(); onQuestion(firstQuestion.id); return; }
-              if (e.key === "Tab" && !e.shiftKey && (composer.trim() === "" || !ghostSuffix)) {
-                const card = cardStops()[0];
-                if (card) { e.preventDefault(); card.focus(); return; }
-              }
-              handleKeyDown(e);
-            }} onPaste={(e: ClipboardEvent) => { if (e.clipboardData?.files?.length) { e.preventDefault(); void handleUploadFiles(e.clipboardData.files); } }} placeholder={forkMode ? "Quick question" : mountedProject ? `Message ${project?.name || mountedProject}` : "Message Pantheon"} className="relative z-10 w-full min-w-0 bg-transparent text-[16px] sm:text-sm px-1.5 py-2 focus:outline-none" />
+            <textarea ref={setComposerRef} rows={1} value={composer} onChange={(e) => handleChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void sendPrompt(); return; }
+                if (e.key === "Tab" && !e.shiftKey && firstQuestion) { e.preventDefault(); onQuestion(firstQuestion.id); return; }
+                if (e.key === "Tab" && !e.shiftKey && (composer.trim() === "" || !ghostSuffix)) {
+                  const card = cardStops()[0];
+                  if (card) { e.preventDefault(); card.focus(); return; }
+                }
+                handleKeyDown(e);
+              }}
+              onPaste={(e: ClipboardEvent) => { if (e.clipboardData?.files?.length) { e.preventDefault(); void handleUploadFiles(e.clipboardData.files); } }}
+              placeholder={forkMode ? "Quick question" : mountedProject ? `Message ${project?.name || mountedProject}` : "Message Pantheon"}
+              aria-label="Message Pantheon"
+              className="relative z-10 max-h-32 w-full min-w-0 resize-none break-words bg-transparent px-2 py-2.5 text-[16px] leading-relaxed focus:outline-none sm:text-sm" />
           </div>
-          {ghostSuffix && !sending && <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={acceptFull} title="Accept suggestion" aria-label="Accept suggestion" className="cr-press shrink-0 min-w-[40px] min-h-[40px] px-2 inline-flex items-center justify-center border border-[var(--hairline-strong)] bg-[var(--stone-2)] text-xs tabular-nums text-[var(--ink-secondary)] hover:text-[var(--oculus)] cursor-pointer">→</button>}
-          <StreamStatusPill sending={sending} statusMsg={streamStatusMsg} phase={activePhase} />
+          {ghostSuffix && !sending && !composer.includes("\n") && <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={acceptFull} title="Accept suggestion" aria-label="Accept suggestion" className="cr-press inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border border-[var(--hairline-strong)] bg-[var(--stone-2)] px-2 text-xs tabular-nums text-[var(--ink-secondary)] hover:text-[var(--oculus)] cursor-pointer">→</button>}
           {sending ? (
-            <Button variant="danger" onClick={() => { streamAbortRef.current?.abort(); showToast("Stopped stream"); }} title="Stop streaming" className="shrink-0 min-w-[40px] min-h-[40px] px-0"><X className="w-4 h-4" /></Button>
+            <button type="button" onClick={() => { streamAbortRef.current?.abort(); showToast("Stopped stream"); }} title="Stop streaming" aria-label="Stop streaming" className="cr-press inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border border-[var(--crimson)]/40 bg-[var(--crimson)]/10 text-[var(--crimson)] cursor-pointer active:scale-[0.99]"><X className="h-4 w-4" /></button>
           ) : (
-            <Button type="submit" variant="primary" disabled={!composer.trim() && !pendingAttachments.length} className="shrink-0 min-w-[40px] min-h-[40px] px-0"><ArrowUp className="w-4 h-4" /></Button>
+            <button type="submit" disabled={!composer.trim() && !pendingAttachments.length} title="Send" aria-label="Send" className="cr-press inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg bg-[var(--oculus)] font-semibold text-[var(--oculus-ink)] cursor-pointer active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"><ArrowUp className="h-4 w-4" /></button>
           )}
         </form>
-
       </div>
     </div>
   );

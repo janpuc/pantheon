@@ -4,6 +4,7 @@ import { apiFetch, authHeaders, formatApiError, parseApiErrorResponse, readSSESt
 import { Markdown } from "../Markdown";
 import { Button, Dialog, OculusBeamText } from "../ui";
 import { runWithToast } from "../utils";
+import { isTouchPrimary } from "../hooks/useVisualViewport";
 
 interface PeekTurn {
   id: string;
@@ -113,7 +114,7 @@ export default function PeekDialog({
       onInitialConsumed();
       void ask(initialQuestion);
     } else {
-      window.setTimeout(() => inputRef.current?.focus(), 30);
+      window.setTimeout(() => { if (!isTouchPrimary()) inputRef.current?.focus(); }, 30);
     }
   }, [open, initialQuestion]);
 
@@ -173,7 +174,7 @@ export default function PeekDialog({
         </span>
       }
     >
-      <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4 text-sm">
+      <div className="flex-1 min-h-0 cr-scroll px-4 py-4 space-y-4 text-sm sm:px-6">
         {turns.length === 0 ? (
           <p className="text-xs text-[var(--ink-secondary)] py-6 text-center">
             Ask a quick side question without polluting your main Stream. Dismiss with Esc, promote to Stream, or save to Brain.
@@ -205,15 +206,16 @@ export default function PeekDialog({
         </div>
       )}
 
-      <form onSubmit={(e) => { e.preventDefault(); void ask(input); }} className="p-3 border-t border-[var(--hairline)] bg-[var(--stone-1)] flex items-center gap-2">
+      <form onSubmit={(e) => { e.preventDefault(); void ask(input); }} className="flex items-center gap-2 border-t border-[var(--hairline)] bg-[var(--stone-1)] p-3">
         <input
           ref={inputRef}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           placeholder={turns.length > 0 ? "Ask a follow-up" : "Ask a quick side question"}
-          className="flex-1 bg-transparent text-[16px] sm:text-sm px-2 py-1.5 focus:outline-none"
+          aria-label="Side question"
+          className="min-h-11 min-w-0 flex-1 rounded-lg bg-transparent px-2 py-2 text-[16px] focus:outline-none sm:text-sm"
         />
-        <Button type="submit" variant="primary" disabled={!input.trim() || sending} className="min-w-[36px] min-h-[36px] px-0">
+        <Button type="submit" variant="primary" disabled={!input.trim() || sending} className="min-h-11 min-w-11 shrink-0 rounded-lg px-0">
           <ArrowUp className="w-4 h-4" />
         </Button>
       </form>
