@@ -472,7 +472,10 @@ func (d *AgentSandboxDriver) SweepOrphanClaims(ctx context.Context, activeRunIDs
 
 	// Normalize both sides so "Run/123" and its stored k8s form "run-123" match.
 	active := make(map[string]bool, len(activeRunIDs)*2)
-	for id := range activeRunIDs {
+	for id, isActive := range activeRunIDs {
+		if !isActive {
+			continue
+		}
 		trimmed := strings.TrimSpace(id)
 		if trimmed == "" {
 			continue

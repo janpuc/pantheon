@@ -133,6 +133,8 @@ func TestWorkerRunCannotMutateSpaces(t *testing.T) {
 
 	for _, tc := range []struct{ name, code string }{
 		{"pushSpace", `return pantheon.pushSpace("clock", { remote: "origin" });`},
+		{"syncSpace", `return pantheon.syncSpace("clock");`},
+		{"tagSpace", `return pantheon.tagSpace("clock", "v1.0.0");`},
 		{"landChange", `return pantheon.landChange("clock#1");`},
 		{"undoChange", `return pantheon.undoChange("clock#1");`},
 		{"makeSpaceLive", `return pantheon.makeSpaceLive("clock", { dry_run: true });`},
@@ -145,8 +147,8 @@ func TestWorkerRunCannotMutateSpaces(t *testing.T) {
 			t.Fatalf("%s: refusal must name the helper, got %v", tc.name, err)
 		}
 	}
-	if forge.pushed+forge.landed+forge.undone+flow.live != 0 {
-		t.Fatalf("worker run reached the backend: push=%d land=%d undo=%d live=%d", forge.pushed, forge.landed, forge.undone, flow.live)
+	if forge.pushed+forge.synced+forge.tagged+forge.landed+forge.undone+flow.live != 0 {
+		t.Fatalf("worker run reached the backend: push=%d sync=%d tag=%d land=%d undo=%d live=%d", forge.pushed, forge.synced, forge.tagged, forge.landed, forge.undone, flow.live)
 	}
 }
 
@@ -163,8 +165,14 @@ func TestChatTurnCanStillLandChanges(t *testing.T) {
 	if _, err := eng.ExecuteCode(ctx, ExecRequest{ProjectID: "clock", Code: `return pantheon.pushSpace("clock");`}); err != nil {
 		t.Fatalf("chat turn must keep pushSpace: %v", err)
 	}
-	if forge.landed != 1 || forge.pushed != 1 {
-		t.Fatalf("chat backend calls = land:%d push:%d, want 1 each", forge.landed, forge.pushed)
+	if _, err := eng.ExecuteCode(ctx, ExecRequest{ProjectID: "clock", Code: `return pantheon.syncSpace("clock");`}); err != nil {
+		t.Fatalf("chat turn must keep syncSpace: %v", err)
+	}
+	if _, err := eng.ExecuteCode(ctx, ExecRequest{ProjectID: "clock", Code: `return pantheon.tagSpace("clock", "v1.0.0", "release");`}); err != nil {
+		t.Fatalf("chat turn must keep tagSpace: %v", err)
+	}
+	if forge.landed != 1 || forge.pushed != 1 || forge.synced != 1 || forge.tagged != 1 {
+		t.Fatalf("chat backend calls = land:%d push:%d sync:%d tag:%d, want 1 each", forge.landed, forge.pushed, forge.synced, forge.tagged)
 	}
 }
 
@@ -245,10 +253,18 @@ console.log(cyc);`})
 }
 
 // countingForge and countingFlow prove a refused helper never reached the backend.
-type countingForge struct{ pushed, landed, undone int }
+type countingForge struct{ pushed, synced, tagged, landed, undone int }
 
 func (f *countingForge) PushSpace(context.Context, string) (any, error) {
 	f.pushed++
+	return nil, nil
+}
+func (f *countingForge) SyncSpace(context.Context, string) (any, error) {
+	f.synced++
+	return nil, nil
+}
+func (f *countingForge) TagSpace(context.Context, string, string, string) (any, error) {
+	f.tagged++
 	return nil, nil
 }
 
