@@ -483,6 +483,47 @@ func (s *Server) handlePushSpace() http.HandlerFunc {
 	})
 }
 
+// handleSyncSpace fast-forwards the Space's local main from its upstream Git remote.
+func (s *Server) handleSyncSpace() http.HandlerFunc {
+	return ep(http.StatusOK, func(r *http.Request) (any, error) {
+		if s.Forge == nil {
+			return nil, errStatus(http.StatusServiceUnavailable, "forge is not configured")
+		}
+		id := strings.TrimSpace(r.PathValue("id"))
+		res, err := s.Forge.SyncSpace(r.Context(), id)
+		if err != nil {
+			return nil, wrapNotFound(err, "space", id, http.StatusBadGateway)
+		}
+		return res, nil
+	})
+}
+
+// handleTagSpace pushes the Space's main branch and an annotated version tag upstream.
+func (s *Server) handleTagSpace() http.HandlerFunc {
+	return ep(http.StatusOK, func(r *http.Request) (any, error) {
+		if s.Forge == nil {
+			return nil, errStatus(http.StatusServiceUnavailable, "forge is not configured")
+		}
+		id := strings.TrimSpace(r.PathValue("id"))
+		var req struct {
+			Tag     string `json:"tag"`
+			Message string `json:"message"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			return nil, errStatus(http.StatusBadRequest, "The tag request is not valid JSON.")
+		}
+		tag := strings.TrimSpace(req.Tag)
+		if !forge.ValidVersionTag(tag) {
+			return nil, errStatus(http.StatusBadRequest, "The tag must be a version such as v1.2.3.")
+		}
+		res, err := s.Forge.TagSpace(r.Context(), id, tag, req.Message)
+		if err != nil {
+			return nil, wrapNotFound(err, "space", id, http.StatusBadGateway)
+		}
+		return res, nil
+	})
+}
+
 func (s *Server) handleRestoreForgeChange() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
 		ctx, id := r.Context(), forgeRequestReference(r, "id")

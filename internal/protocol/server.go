@@ -408,6 +408,8 @@ func (s *Server) Handler() http.Handler {
 		{"spaces.make-live", "POST /api/v1/spaces/{id}/make-live", "Deploy and verify the landed app from Space source", s.handleSpaceMakeLive(), nil, ps("slug|DNS label starting with a letter, up to 41 characters", "dry_run|boolean|Render manifests without committing or applying")},
 		{"spaces.unlive", "DELETE /api/v1/spaces/{id}/live", "Remove the Space app and its persistent data", s.handleSpaceUnlive(), nil, nil},
 		{"spaces.push", "POST /api/v1/spaces/{id}/push", "Push accumulated commits on the Space's main branch to its upstream Git remote", s.handlePushSpace(), nil, nil},
+		{"spaces.sync", "POST /api/v1/spaces/{id}/sync", "Fast-forward the Space's local main branch from its upstream Git remote", s.handleSyncSpace(), nil, nil},
+		{"spaces.tag", "POST /api/v1/spaces/{id}/tag", "Push main and an annotated version tag to the Space's upstream Git remote", s.handleTagSpace(), nil, ps("tag*|Version tag such as v2.8.4", "message|Optional tag message")},
 
 		{"rules.list", "GET /api/v1/rules", "List executable Brain checked rules", s.handleListRules(), ps("space_id|Optional Space ID filter"), nil},
 		{"rules.create", "POST /api/v1/rules", "Create one executable Brain checked rule", s.handleCreateRule(), nil, ps("space_id|Space ID scope or empty for global", "title*|Rule title", "kind*|regex_forbid, regex_require, path_forbid, or command", "spec*|object|Executable rule spec with pattern, patterns, paths, or command")},
