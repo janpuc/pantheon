@@ -2,6 +2,8 @@ package forge
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -379,6 +381,235 @@ func TestPushSpaceRefusesExcludedOutgoingFilesAndSucceedsAfterClearing(t *testin
 	}
 	if refs, err := runGit(ctx, remote, nil, "rev-parse", "refs/heads/main"); err != nil || strings.TrimSpace(string(refs)) != pushed.Commit {
 		t.Fatalf("remote main = %q, want %q (err=%v)", strings.TrimSpace(string(refs)), pushed.Commit, err)
+	}
+	assertSpaceLockFree(t, m, spaceID)
+}
+
+// commitToClonedRepo clones a repository, commits files on main and pushes the commit
+// back, so a test can advance a bare remote or a Space repository on purpose.
+func commitToClonedRepo(t *testing.T, repo, message string, files map[string]string) string {
+	t.Helper()
+	ctx := t.Context()
+	dir := t.TempDir()
+	if _, err := runGit(ctx, "", nil, "clone", repo, dir); err != nil {
+		t.Fatalf("clone %s: %v", repo, err)
+	}
+	if files == nil {
+		files = map[string]string{"upstream.txt": message + "\n"}
+	}
+	for name, content := range files {
+		dst := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := runGit(ctx, dir, nil, "add", "-A"); err != nil {
+		t.Fatalf("stage %q: %v", message, err)
+	}
+	if _, err := runGit(ctx, dir, nil, "commit", "-m", message); err != nil {
+		t.Fatalf("commit %q: %v", message, err)
+	}
+	if _, err := runGit(ctx, dir, nil, "push", "origin", "HEAD:refs/heads/main"); err != nil {
+		t.Fatalf("push %q: %v", message, err)
+	}
+	head, err := runGit(ctx, dir, nil, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(head))
+}
+
+// syncTestSpace creates a bare remote with one commit plus a Space project whose local
+// main already matches the remote.
+func syncTestSpace(t *testing.T, m *Manager, store *brain.Store, spaceID string) (string, string) {
+	t.Helper()
+	ctx := t.Context()
+	remote := t.TempDir()
+	if _, err := runGit(ctx, remote, nil, "init", "--bare", "-b", "main"); err != nil {
+		t.Fatal(err)
+	}
+	upstreamHead := commitToClonedRepo(t, remote, "Initialize upstream", map[string]string{"README.md": "# upstream\n"})
+	if err := store.UpsertProject(ctx, &brain.Project{
+		ID: spaceID, Name: spaceID, Stage: brain.StageBuilding,
+		RepoURL: "https://github.com/example/" + spaceID, Delivery: brain.DeliveryAuto,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m.MirrorEndpoint = func(_ context.Context, _ string) (string, error) { return remote, nil }
+	repoPath, err := m.EnsureRepo(ctx, spaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "fetch", "--no-tags", "--quiet", "--", remote, "refs/heads/main"); err != nil {
+		t.Fatalf("fetch upstream head: %v", err)
+	}
+	if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "update-ref", "refs/heads/main", upstreamHead); err != nil {
+		t.Fatalf("align local main with upstream: %v", err)
+	}
+	return repoPath, remote
+}
+
+func TestSyncSpaceFastForwardsLocalMainFromUpstream(t *testing.T) {
+	ctx := t.Context()
+	m, store := newTestForge(t)
+	repoPath, remote := syncTestSpace(t, m, store, "synced")
+
+	var probes []*spaceLockProbe
+	m.MirrorEndpoint = func(_ context.Context, _ string) (string, error) {
+		p := probeSpaceLock(m, "synced")
+		probes = append(probes, p)
+		if !p.heldFor(100 * time.Millisecond) {
+			t.Error("SyncSpace fetched upstream without holding the Space lock")
+		}
+		return remote, nil
+	}
+
+	upstreamHead := commitToClonedRepo(t, remote, "Second upstream commit", nil)
+	res, err := m.SyncSpace(ctx, "synced")
+	for _, p := range probes {
+		p.wait(t)
+	}
+	if err != nil || !res.Updated {
+		t.Fatalf("SyncSpace = %+v, %v; want an update", res, err)
+	}
+	if res.Commit != upstreamHead || res.SpaceID != "synced" || res.Remote == "" {
+		t.Fatalf("SyncSpace result = %+v, want commit %s", res, upstreamHead)
+	}
+	head, err := m.HeadCommit(ctx, "synced")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head != upstreamHead {
+		t.Fatalf("local main = %s, want fast-forwarded %s", head, upstreamHead)
+	}
+
+	again, err := m.SyncSpace(ctx, "synced")
+	if err != nil {
+		t.Fatalf("second SyncSpace failed: %v", err)
+	}
+	if again.Updated || again.Commit != upstreamHead {
+		t.Fatalf("second SyncSpace = %+v, want no update at %s", again, upstreamHead)
+	}
+	if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "rev-parse", "refs/heads/main"); err != nil {
+		t.Fatalf("local main missing after sync: %v", err)
+	}
+	assertSpaceLockFree(t, m, "synced")
+}
+
+func TestSyncSpaceRejectsDivergedLocalCommits(t *testing.T) {
+	ctx := t.Context()
+	m, store := newTestForge(t)
+	repoPath, remote := syncTestSpace(t, m, store, "diverged")
+
+	localHead := commitToClonedRepo(t, repoPath, "Unpushed local work", map[string]string{"local.txt": "local\n"})
+	upstreamHead := commitToClonedRepo(t, remote, "Upstream work", nil)
+
+	res, err := m.SyncSpace(ctx, "diverged")
+	if err == nil || !strings.Contains(err.Error(), "diverged") {
+		t.Fatalf("SyncSpace = %+v, %v; want a divergence refusal", res, err)
+	}
+	if !strings.Contains(err.Error(), upstreamHead) {
+		t.Fatalf("divergence error %q does not name the upstream commit %s", err, upstreamHead)
+	}
+	head, err := m.HeadCommit(ctx, "diverged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head != localHead {
+		t.Fatalf("local main moved to %s on a divergent sync, want untouched %s", head, localHead)
+	}
+	assertSpaceLockFree(t, m, "diverged")
+}
+
+func TestTagSpaceRejectsInvalidVersionTags(t *testing.T) {
+	ctx := t.Context()
+	m, store := newTestForge(t)
+	syncTestSpace(t, m, store, "tagged-invalid")
+	for _, tag := range []string{"", " ", "v1.2", "1.2.3.4", "v1.2.3 ", "release/1.2.3", "v1.2.3..4", "../v1.2.3", "v1.2.3-beta..1", "latest"} {
+		if _, err := m.TagSpace(ctx, "tagged-invalid", tag, ""); err == nil || !strings.Contains(err.Error(), "invalid version tag") {
+			t.Fatalf("TagSpace(%q) error = %v, want an invalid version tag refusal", tag, err)
+		}
+	}
+	assertSpaceLockFree(t, m, "tagged-invalid")
+}
+
+func TestTagSpaceRefusesExcludedOutgoingFiles(t *testing.T) {
+	ctx := t.Context()
+	m, store := newTestForge(t)
+	_, remote := syncTestSpace(t, m, store, "tagged-excluded")
+	if _, err := store.UpdateProjectDeliveryPolicy(ctx, "tagged-excluded", "", []string{"dist/"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	repoPath := mustRepoPath(t, m, "tagged-excluded")
+	head := commitToClonedRepo(t, repoPath, "Add build output", map[string]string{"src/app.js": "export {}\n", "dist/app.js": "bundled\n"})
+
+	_, err := m.TagSpace(ctx, "tagged-excluded", "v0.1.0", "Blocked release")
+	if err == nil || !strings.Contains(err.Error(), "delivery exclude paths") || !strings.Contains(err.Error(), "dist/app.js") {
+		t.Fatalf("TagSpace error = %v, want an exclude path refusal", err)
+	}
+	if refs, err := runGit(ctx, remote, nil, "for-each-ref", "refs/tags"); err != nil || strings.TrimSpace(string(refs)) != "" {
+		t.Fatalf("refused tag reached the remote: %q err=%v", string(refs), err)
+	}
+	if refs, err := runGit(ctx, remote, nil, "rev-parse", "refs/heads/main"); err != nil || strings.TrimSpace(string(refs)) == head {
+		t.Fatalf("refused tag pushed main: %q err=%v", strings.TrimSpace(string(refs)), err)
+	}
+	assertSpaceLockFree(t, m, "tagged-excluded")
+}
+
+func TestTagSpacePushesMainAndAnnotatedTagUnderSpaceLock(t *testing.T) {
+	ctx := t.Context()
+	m, store := newTestForge(t)
+	spaceID := "tagged"
+	repoPath, remote := syncTestSpace(t, m, store, spaceID)
+	head := commitToClonedRepo(t, repoPath, "Prepare release", map[string]string{"release.txt": "1.0.0\n"})
+
+	var probes []*spaceLockProbe
+	var calls, unlocked int32
+	m.MirrorEndpoint = func(_ context.Context, _ string) (string, error) {
+		atomic.AddInt32(&calls, 1)
+		p := probeSpaceLock(m, spaceID)
+		probes = append(probes, p)
+		if !p.heldFor(100 * time.Millisecond) {
+			atomic.AddInt32(&unlocked, 1)
+		}
+		return remote, nil
+	}
+
+	res, err := m.TagSpace(ctx, spaceID, "v1.0.0", "Release 1.0.0")
+	for _, p := range probes {
+		p.wait(t)
+	}
+	if err != nil || !res.Pushed {
+		t.Fatalf("TagSpace = %+v, %v", res, err)
+	}
+	if got := atomic.LoadInt32(&unlocked); got != 0 {
+		t.Fatalf("TagSpace called the remote %d times without holding the Space lock", got)
+	}
+	if res.Tag != "v1.0.0" || res.Commit != head || res.Remote == "" {
+		t.Fatalf("TagSpace result = %+v, want tag v1.0.0 at %s", res, head)
+	}
+
+	remoteMain, err := runGit(ctx, remote, nil, "rev-parse", "refs/heads/main")
+	if err != nil || strings.TrimSpace(string(remoteMain)) != head {
+		t.Fatalf("remote main = %q, want %q (err=%v)", strings.TrimSpace(string(remoteMain)), head, err)
+	}
+	tagType, err := runGit(ctx, remote, nil, "cat-file", "-t", "refs/tags/v1.0.0")
+	if err != nil || strings.TrimSpace(string(tagType)) != "tag" {
+		t.Fatalf("remote tag type = %q, want an annotated tag (err=%v)", strings.TrimSpace(string(tagType)), err)
+	}
+	tagCommit, err := runGit(ctx, remote, nil, "rev-parse", "refs/tags/v1.0.0^{commit}")
+	if err != nil || strings.TrimSpace(string(tagCommit)) != head {
+		t.Fatalf("remote tag commit = %q, want %q (err=%v)", strings.TrimSpace(string(tagCommit)), head, err)
+	}
+	tagMessage, err := runGit(ctx, remote, nil, "cat-file", "-p", "refs/tags/v1.0.0")
+	if err != nil || !strings.Contains(string(tagMessage), "Release 1.0.0") {
+		t.Fatalf("remote tag message missing: %q err=%v", string(tagMessage), err)
+	}
+	if got := atomic.LoadInt32(&calls); got != 2 {
+		t.Fatalf("TagSpace made %d remote calls, want a main push and a tag push", got)
 	}
 	assertSpaceLockFree(t, m, spaceID)
 }

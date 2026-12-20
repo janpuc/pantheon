@@ -328,10 +328,11 @@ func (s *Server) retryForgeInput(ctx context.Context, ch *brain.ForgeChange, sup
 		return workflow.RunInput{}, errStatus(http.StatusServiceUnavailable, "The worker is not available.")
 	}
 	brief := ch.Brief
-	var budget brain.RunBudget
+	// The prior run's budget is deliberately not copied. A failed auto run records the
+	// bundle-attempt MaxSteps of 3, and reusing it makes the retried agent reject work after
+	// three turns. Leaving Budget zero lets StartRun resolve fresh mode and agent defaults.
 	if run, err := s.Brain.Store.GetRun(ctx, ch.RunID); err == nil {
 		brief = firstNonEmptyStr(brief, run.Brief)
-		budget = run.Budget
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return workflow.RunInput{}, err
 	}
@@ -350,7 +351,7 @@ func (s *Server) retryForgeInput(ctx context.Context, ch *brain.ForgeChange, sup
 			role = router.RoleDeep
 		}
 	}
-	return workflow.RunInput{ProjectID: ch.SpaceID, Brief: brief, Title: ch.Title, Model: model, Role: string(role), RetryOf: ch.ID, Budget: budget}, nil
+	return workflow.RunInput{ProjectID: ch.SpaceID, Brief: brief, Title: ch.Title, Model: model, Role: string(role), RetryOf: ch.ID}, nil
 }
 
 func (s *Server) handleRetryForgeChange() http.HandlerFunc {
@@ -476,6 +477,47 @@ func (s *Server) handlePushSpace() http.HandlerFunc {
 		}
 		id := strings.TrimSpace(r.PathValue("id"))
 		res, err := s.Forge.PushSpace(r.Context(), id)
+		if err != nil {
+			return nil, wrapNotFound(err, "space", id, http.StatusBadGateway)
+		}
+		return res, nil
+	})
+}
+
+// handleSyncSpace fast-forwards the Space's local main from its upstream Git remote.
+func (s *Server) handleSyncSpace() http.HandlerFunc {
+	return ep(http.StatusOK, func(r *http.Request) (any, error) {
+		if s.Forge == nil {
+			return nil, errStatus(http.StatusServiceUnavailable, "forge is not configured")
+		}
+		id := strings.TrimSpace(r.PathValue("id"))
+		res, err := s.Forge.SyncSpace(r.Context(), id)
+		if err != nil {
+			return nil, wrapNotFound(err, "space", id, http.StatusBadGateway)
+		}
+		return res, nil
+	})
+}
+
+// handleTagSpace pushes the Space's main branch and an annotated version tag upstream.
+func (s *Server) handleTagSpace() http.HandlerFunc {
+	return ep(http.StatusOK, func(r *http.Request) (any, error) {
+		if s.Forge == nil {
+			return nil, errStatus(http.StatusServiceUnavailable, "forge is not configured")
+		}
+		id := strings.TrimSpace(r.PathValue("id"))
+		var req struct {
+			Tag     string `json:"tag"`
+			Message string `json:"message"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			return nil, errStatus(http.StatusBadRequest, "The tag request is not valid JSON.")
+		}
+		tag := strings.TrimSpace(req.Tag)
+		if !forge.ValidVersionTag(tag) {
+			return nil, errStatus(http.StatusBadRequest, "The tag must be a version such as v1.2.3.")
+		}
+		res, err := s.Forge.TagSpace(r.Context(), id, tag, req.Message)
 		if err != nil {
 			return nil, wrapNotFound(err, "space", id, http.StatusBadGateway)
 		}

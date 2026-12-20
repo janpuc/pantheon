@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -314,6 +315,171 @@ func (m *Manager) PushSpace(ctx context.Context, spaceID string) (*PushResult, e
 		return nil, fmt.Errorf("push %s to remote: %s", spaceID, redactToken(err.Error(), m.GitToken))
 	}
 	return &PushResult{SpaceID: spaceID, Commit: head, Remote: rawURL, Pushed: true}, nil
+}
+
+// SyncResult summarizes a fast-forward of the Space's local main from its upstream remote.
+type SyncResult struct {
+	SpaceID string `json:"space_id"`
+	Commit  string `json:"commit"`
+	Remote  string `json:"remote"`
+	Updated bool   `json:"updated"`
+}
+
+// SyncSpace fast-forwards the Space's local main to the upstream main and reports
+// whether it moved. A local main that diverged from upstream is reported instead of
+// overwritten so that unpushed local commits are never lost.
+func (m *Manager) SyncSpace(ctx context.Context, spaceID string) (*SyncResult, error) {
+	spaceID = strings.TrimSpace(spaceID)
+	if spaceID == "" {
+		return nil, fmt.Errorf("space_id is required")
+	}
+	proj, err := m.Store.GetProject(ctx, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	rawURL := strings.TrimSpace(proj.MirrorURL())
+	if !strings.HasPrefix(rawURL, "https://") {
+		return nil, fmt.Errorf("Space %q has no HTTPS upstream repo_url to sync from", spaceID)
+	}
+	repoPath, err := m.EnsureRepo(ctx, spaceID)
+	if err != nil {
+		return nil, err
+	}
+
+	unlock := m.lockSpace(spaceID)
+	defer unlock()
+
+	head, err := m.headCommitUnlocked(ctx, repoPath)
+	if err != nil {
+		return nil, fmt.Errorf("read HEAD commit: %w", err)
+	}
+	fetched, err := m.fetchUpstreamMain(ctx, repoPath, rawURL)
+	if err != nil {
+		return nil, err
+	}
+	res := &SyncResult{SpaceID: spaceID, Commit: head, Remote: rawURL}
+	if fetched == "" || fetched == head {
+		return res, nil
+	}
+	if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "merge-base", "--is-ancestor", head, fetched); err != nil {
+		return nil, fmt.Errorf("local main %s of Space %q diverged from upstream main %s and holds commits that were never pushed, so sync stopped without moving main", head, spaceID, fetched)
+	}
+	if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "update-ref", "refs/heads/main", fetched, head); err != nil {
+		return nil, fmt.Errorf("fast-forward main to %s: %w", fetched, err)
+	}
+	res.Commit, res.Updated = fetched, true
+	return res, nil
+}
+
+// fetchUpstreamMain fetches upstream main into FETCH_HEAD and returns the fetched commit.
+func (m *Manager) fetchUpstreamMain(ctx context.Context, repoPath, rawURL string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	remote, args, err := m.mirrorRemoteArgs(ctx, repoPath, rawURL)
+	if err != nil {
+		return "", err
+	}
+	fetchArgs := append(append([]string(nil), args...), "fetch", "--no-tags", "--quiet", "--", remote, "refs/heads/main")
+	if _, err := runGit(ctx, "", nil, fetchArgs...); err != nil {
+		return "", fmt.Errorf("fetch upstream main: %s", redactToken(err.Error(), m.GitToken))
+	}
+	out, err := runGit(ctx, "", nil, "--git-dir", repoPath, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("read fetched upstream main: %s", redactToken(err.Error(), m.GitToken))
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// TagResult summarizes a version tag created on the Space's main commit and pushed upstream.
+type TagResult struct {
+	SpaceID string `json:"space_id"`
+	Tag     string `json:"tag"`
+	Commit  string `json:"commit"`
+	Remote  string `json:"remote"`
+	Pushed  bool   `json:"pushed"`
+}
+
+var versionTagPattern = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
+
+// ValidVersionTag reports whether tag is a release version such as v1.2.3 or 1.2.3-rc.1.
+func ValidVersionTag(tag string) bool {
+	if tag == "" || tag != strings.TrimSpace(tag) || len(tag) > 128 || strings.Contains(tag, "..") {
+		return false
+	}
+	return versionTagPattern.MatchString(tag)
+}
+
+// TagSpace pushes the Space's current main to its upstream remote, then creates and
+// pushes an annotated version tag on that commit. The Space lock is held from reading
+// HEAD through the exclude check, the main push and the tag push.
+func (m *Manager) TagSpace(ctx context.Context, spaceID, tag, message string) (*TagResult, error) {
+	spaceID = strings.TrimSpace(spaceID)
+	if spaceID == "" {
+		return nil, fmt.Errorf("space_id is required")
+	}
+	if !ValidVersionTag(tag) {
+		return nil, fmt.Errorf("invalid version tag %q, expected a version such as v1.2.3", tag)
+	}
+	msg := strings.TrimSpace(message)
+	if msg == "" {
+		msg = tag
+	}
+	proj, err := m.Store.GetProject(ctx, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	rawURL := strings.TrimSpace(proj.MirrorURL())
+	if !strings.HasPrefix(rawURL, "https://") {
+		return nil, fmt.Errorf("Space %q has no HTTPS upstream repo_url to tag", spaceID)
+	}
+	repoPath, err := m.EnsureRepo(ctx, spaceID)
+	if err != nil {
+		return nil, err
+	}
+
+	unlock := m.lockSpace(spaceID)
+	defer unlock()
+
+	head, err := m.headCommitUnlocked(ctx, repoPath)
+	if err != nil {
+		return nil, fmt.Errorf("read HEAD commit: %w", err)
+	}
+	if len(proj.DeliveryExcludePaths) > 0 {
+		outgoing, err := m.outgoingChangedFiles(ctx, repoPath, rawURL, head)
+		if err != nil {
+			return nil, err
+		}
+		if blocked := excludedOutgoingPaths(proj.DeliveryExcludePaths, outgoing); len(blocked) > 0 {
+			return nil, fmt.Errorf("tag %s blocked by delivery exclude paths: %s", tag, strings.Join(blocked, ", "))
+		}
+	}
+	if err := m.mirrorPushMain(ctx, repoPath, rawURL, head); err != nil {
+		return nil, fmt.Errorf("push %s to remote: %s", spaceID, redactToken(err.Error(), m.GitToken))
+	}
+	if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "tag", "-a", "-f", tag, "-m", msg, head); err != nil {
+		return nil, fmt.Errorf("create tag %s: %s", tag, redactToken(err.Error(), m.GitToken))
+	}
+	if err := m.pushUpstreamTag(ctx, repoPath, rawURL, tag); err != nil {
+		return nil, err
+	}
+	return &TagResult{SpaceID: spaceID, Tag: tag, Commit: head, Remote: rawURL, Pushed: true}, nil
+}
+
+// pushUpstreamTag pushes one local tag without force, so a published release tag is
+// never overwritten on the remote.
+func (m *Manager) pushUpstreamTag(ctx context.Context, repoPath, rawURL, tag string) error {
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	remote, args, err := m.mirrorRemoteArgs(ctx, repoPath, rawURL)
+	if err != nil {
+		return err
+	}
+	ref := "refs/tags/" + tag
+	pushArgs := append(append([]string(nil), args...), "push", "--", remote, ref+":"+ref)
+	if _, err := runGit(ctx, "", nil, pushArgs...); err != nil {
+		return fmt.Errorf("push tag %s: %s", tag, redactToken(err.Error(), m.GitToken))
+	}
+	return nil
 }
 
 func (m *Manager) postManualChangeCard(ctx context.Context, ch *brain.ForgeChange, state, commit, mirrorError string) {

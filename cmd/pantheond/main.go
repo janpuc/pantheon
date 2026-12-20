@@ -515,6 +515,14 @@ func main() {
 			logger.Warn("could not reconcile run cleanup", "err", err)
 		}
 	})
+	runPeriodic(ctx, 5*time.Minute, 30*time.Second, 0, func(rctx context.Context) {
+		n, err := wfManager.SweepOrphanSandboxes(rctx, 5*time.Minute)
+		if err != nil {
+			logger.Warn("orphan sandbox sweep failed", "err", err)
+		} else if n > 0 {
+			logger.Info("swept orphan worker sandbox claims", "deleted", n)
+		}
+	})
 	// Reclaim expired 60-second agent leases every 30 seconds and surface agent.stalled events.
 	runPeriodic(ctx, 30*time.Second, 15*time.Second, 0, func(rctx context.Context) {
 		reclaimed, ambiguous, err := store.ReclaimExpiredLeases(rctx, "pantheond-lease-reclaimer", 60*time.Second)
@@ -788,4 +796,12 @@ func (a *forgeCodeModeAdapter) UndoChange(ctx context.Context, changeID string) 
 
 func (a *forgeCodeModeAdapter) PushSpace(ctx context.Context, spaceID string) (any, error) {
 	return a.Manager.PushSpace(ctx, spaceID)
+}
+
+func (a *forgeCodeModeAdapter) SyncSpace(ctx context.Context, spaceID string) (any, error) {
+	return a.Manager.SyncSpace(ctx, spaceID)
+}
+
+func (a *forgeCodeModeAdapter) TagSpace(ctx context.Context, spaceID, tag, message string) (any, error) {
+	return a.Manager.TagSpace(ctx, spaceID, tag, message)
 }

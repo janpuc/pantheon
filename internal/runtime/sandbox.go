@@ -452,6 +452,61 @@ func (d *AgentSandboxDriver) deleteClaim(ctx context.Context, ns, claimName stri
 	return err
 }
 
+// SweepOrphanClaims deletes SandboxClaims whose pantheon.dev/run-id label is not in
+// activeRunIDs and which are at least minAge old. It returns the number of claims
+// deleted plus any joined deletion errors.
+func (d *AgentSandboxDriver) SweepOrphanClaims(ctx context.Context, activeRunIDs map[string]bool, minAge time.Duration) (int, error) {
+	if d.dyn == nil {
+		return 0, nil
+	}
+	ns := defaultStr(d.cfg.Namespace, "default")
+	list, err := d.dyn.Resource(sandboxClaimGVR).Namespace(ns).List(ctx, metav1.ListOptions{
+		LabelSelector: "app.kubernetes.io/managed-by=pantheon",
+	})
+	if err != nil {
+		if isCRDMissingError(err) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("list sandbox claims in %s: %w", ns, err)
+	}
+
+	// Normalize both sides so "Run/123" and its stored k8s form "run-123" match.
+	active := make(map[string]bool, len(activeRunIDs)*2)
+	for id, isActive := range activeRunIDs {
+		if !isActive {
+			continue
+		}
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			continue
+		}
+		active[trimmed] = true
+		active[sanitizeK8sName(trimmed)] = true
+	}
+
+	now := time.Now()
+	deleted := 0
+	var errs []error
+	for _, claim := range list.Items {
+		runID := strings.TrimSpace(claim.GetLabels()["pantheon.dev/run-id"])
+		if active[runID] || active[sanitizeK8sName(runID)] {
+			continue
+		}
+		if minAge > 0 {
+			if created := claim.GetCreationTimestamp().Time; !created.IsZero() && now.Sub(created) < minAge {
+				continue
+			}
+		}
+		claimNS := defaultStr(claim.GetNamespace(), ns)
+		if delErr := d.deleteClaim(ctx, claimNS, claim.GetName()); delErr != nil {
+			errs = append(errs, fmt.Errorf("delete sandbox claim %s/%s: %w", claimNS, claim.GetName(), delErr))
+			continue
+		}
+		deleted++
+	}
+	return deleted, errors.Join(errs...)
+}
+
 func isCRDMissingError(err error) bool {
 	if err == nil {
 		return false

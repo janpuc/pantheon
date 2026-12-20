@@ -302,6 +302,8 @@ type ForgeController interface {
 	LandChange(ctx context.Context, changeID string) (any, error)
 	UndoChange(ctx context.Context, changeID string) (any, error)
 	PushSpace(ctx context.Context, spaceID string) (any, error)
+	SyncSpace(ctx context.Context, spaceID string) (any, error)
+	TagSpace(ctx context.Context, spaceID, tag, message string) (any, error)
 	GitLog(ctx context.Context, spaceID string, limit int) (string, error)
 	GitShow(ctx context.Context, spaceID, ref string) (string, error)
 	GitRead(ctx context.Context, spaceID, path, ref string) (string, error)
@@ -543,6 +545,10 @@ declare const pantheon: {
   undoChange(changeRef: string): any;
   /** Push accumulated commits on the Space's main branch to its upstream Git remote. */
   pushSpace(spaceId?: string): { space_id: string; commit: string; remote: string; pushed: boolean };
+  /** Fast-forward the Space's local main branch from its upstream Git remote. */
+  syncSpace(spaceId?: string): { space_id: string; commit: string; remote: string; updated: boolean };
+  /** Push main and an annotated version tag (such as v2.8.5) to the Space's upstream Git remote. */
+  tagSpace(spaceId: string, tag: string, message?: string): { space_id: string; tag: string; commit: string; remote: string; pushed: boolean };
   /** Rescue a failed change. Accepts a full ID, space#number, or #number in the current Space. */
   rescueRun(changeRef: string, opts?: { note?: string; model?: string }): { change: any; run: any };
   searchSymbols(spaceId: string, query?: string, limit?: number): Array<{ file_path: string; symbol_name: string; kind: string; signature?: string; line: number; callers?: string[] }>;
@@ -1011,6 +1017,8 @@ func bindHostMethod(minArgs int, needBrain bool, fn func(args hostArgs) (any, er
 // mutates its own branch in the sandbox and must never push, land, undo or publish a Space.
 var workerWriteOnly = map[string]string{
 	"pushSpace":     "pantheon.pushSpace",
+	"syncSpace":     "pantheon.syncSpace",
+	"tagSpace":      "pantheon.tagSpace",
 	"landChange":    "pantheon.landChange",
 	"undoChange":    "pantheon.undoChange",
 	"rescueRun":     "pantheon.rescueRun",
@@ -1689,6 +1697,29 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 				return nil, fmt.Errorf("pantheon.pushSpace requires a non-empty spaceId")
 			}
 			return e.Forge.PushSpace(ctx, spaceID)
+		}),
+		"syncSpace": bindHostMethod(0, false, func(a hostArgs) (any, error) {
+			if e.Forge == nil {
+				return nil, fmt.Errorf("forge manager not configured")
+			}
+			spaceID := firstStr(a.trimStr(0, ""), req.ProjectID)
+			if spaceID == "" {
+				return nil, fmt.Errorf("pantheon.syncSpace requires a non-empty spaceId")
+			}
+			return e.Forge.SyncSpace(ctx, spaceID)
+		}),
+		"tagSpace": bindHostMethod(1, false, func(a hostArgs) (any, error) {
+			if e.Forge == nil {
+				return nil, fmt.Errorf("forge manager not configured")
+			}
+			spaceID, tag, msg := a.trimStr(0, ""), a.trimStr(1, ""), a.trimStr(2, "")
+			if tag == "" && req.ProjectID != "" {
+				spaceID, tag = req.ProjectID, spaceID
+			}
+			if spaceID == "" || tag == "" {
+				return nil, fmt.Errorf("pantheon.tagSpace requires spaceId and version tag")
+			}
+			return e.Forge.TagSpace(ctx, spaceID, tag, msg)
 		}),
 		"rescueRun": bindHostMethod(1, true, func(a hostArgs) (any, error) {
 			id := a.trimStr(0, "")
