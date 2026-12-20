@@ -33,8 +33,21 @@ func (s *Server) activeSpotlight() spotlight.Scorer {
 	return spotlight.LexicalScorer{}
 }
 
+// spotlightGuard reports the error returned when Spotlight is disabled. Explicit Spotlight
+// endpoints and cold resume compaction must say so instead of quietly scoring lexically, so a
+// caller can tell a real backend from a fallback.
+func (s *Server) spotlightGuard() error {
+	if s == nil || s.Spotlight == nil {
+		return errStatus(http.StatusServiceUnavailable, "spotlight is disabled (set spotlight.enabled=true)")
+	}
+	return nil
+}
+
 func (s *Server) handleSpotlightScore() http.HandlerFunc {
 	return jsonEP(http.StatusOK, func(r *http.Request, req spotlightScoreRequest) (any, error) {
+		if err := s.spotlightGuard(); err != nil {
+			return nil, err
+		}
 		if len(req.Items) == 0 {
 			return nil, errStatus(http.StatusBadRequest, "items are required")
 		}
@@ -63,6 +76,9 @@ type spotlightCompactRequest struct {
 
 func (s *Server) handleSpotlightCompact() http.HandlerFunc {
 	return jsonEP(http.StatusOK, func(r *http.Request, req spotlightCompactRequest) (any, error) {
+		if err := s.spotlightGuard(); err != nil {
+			return nil, err
+		}
 		query := strings.TrimSpace(req.Query)
 		if query == "" {
 			return nil, errStatus(http.StatusBadRequest, "query is required")

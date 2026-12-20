@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/janpuc/pantheon/internal/config"
+	"github.com/janpuc/pantheon/internal/redact"
 	"github.com/janpuc/pantheon/internal/spotlight"
 )
 
@@ -20,15 +21,16 @@ func runSpot(cfg config.Config, args []string) {
 	fs := flag.NewFlagSet("spot", flag.ExitOnError)
 	var query string
 	var limit int
-	var asJSON, localOnly bool
+	var asJSON, localOnly, remote bool
 	fs.StringVar(&query, "query", "", "Query to rank lines against")
 	fs.StringVar(&query, "q", "", "Query to rank lines against")
 	fs.IntVar(&limit, "limit", 0, "Show only the top N lines sorted by score (0 shows all in source order)")
 	fs.BoolVar(&asJSON, "json", false, "Emit scored lines as JSON")
-	fs.BoolVar(&localOnly, "local", false, "Score locally without calling the Pantheon server")
+	fs.BoolVar(&localOnly, "local", false, "Score locally, which is already the default and keeps file contents on this machine")
+	fs.BoolVar(&remote, "remote", false, "Opt in to scoring on the Pantheon server (query and lines are redacted before upload)")
 	_ = fs.Parse(args)
 	if strings.TrimSpace(query) == "" {
-		fatal(usageErr("usage: pantheon spot --query \"<query>\" [--limit N] [--json] [file]"))
+		fatal(usageErr("usage: pantheon spot --query \"<query>\" [--limit N] [--json] [--remote] [file]"))
 	}
 
 	var data []byte
@@ -44,13 +46,7 @@ func runSpot(cfg config.Config, args []string) {
 		fatal(err)
 	}
 
-	var scorer spotlight.Scorer = spotlight.LexicalScorer{}
-	if !localOnly && cfg.ServerURL != "" && cfg.Token != "" {
-		scorer = &spotlight.ChainScorer{Scorers: []spotlight.Scorer{
-			&remoteSpotlightScorer{baseURL: cfg.ServerURL, token: cfg.Token},
-			spotlight.LexicalScorer{},
-		}}
-	}
+	scorer := spotScorer(cfg, localOnly, remote)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -74,6 +70,20 @@ func runSpot(cfg config.Config, args []string) {
 	}
 }
 
+// spotScorer picks the Spotlight backend for one spot run. Local lexical scoring is the
+// default because it never uploads file contents. Remote scoring is opt in through --remote,
+// redacts secrets from the query and the items, and keeps a local fallback for a missing
+// server, a missing token, or an unreachable backend.
+func spotScorer(cfg config.Config, localOnly, remote bool) spotlight.Scorer {
+	if localOnly || !remote || cfg.ServerURL == "" || cfg.Token == "" {
+		return spotlight.LexicalScorer{}
+	}
+	return &spotlight.ChainScorer{Scorers: []spotlight.Scorer{
+		&remoteSpotlightScorer{baseURL: cfg.ServerURL, token: cfg.Token},
+		spotlight.LexicalScorer{},
+	}}
+}
+
 func termSupportsColor() bool {
 	if os.Getenv("NO_COLOR") != "" {
 		return false
@@ -93,19 +103,38 @@ func spotHeatColor(score float64) string {
 	}
 }
 
+// redactedScoreRequest strips credentials from everything the remote scorer uploads.
+// Line indexes stay stable because redaction never adds or removes lines.
+func redactedScoreRequest(req spotlight.ScoreRequest) spotlight.ScoreRequest {
+	items := make([]string, len(req.Items))
+	for i, item := range req.Items {
+		items[i] = redact.RedactText(item)
+	}
+	state := req.State
+	state.Task = redact.RedactText(state.Task)
+	state.Said = redact.RedactText(state.Said)
+	state.Intent = redact.RedactText(state.Intent)
+	commands := make([]string, len(state.Commands))
+	for i, command := range state.Commands {
+		commands[i] = redact.RedactText(command)
+	}
+	state.Commands = commands
+	return spotlight.ScoreRequest{
+		State:    state,
+		Source:   req.Source,
+		Query:    redact.RedactText(req.Query),
+		Items:    items,
+		Thinking: redact.RedactText(req.Thinking),
+	}
+}
+
 type remoteSpotlightScorer struct {
 	baseURL string
 	token   string
 }
 
 func (r *remoteSpotlightScorer) Score(ctx context.Context, req spotlight.ScoreRequest) (*spotlight.ScoreResult, error) {
-	body, err := json.Marshal(map[string]any{
-		"query":    req.Query,
-		"items":    req.Items,
-		"source":   req.Source,
-		"state":    req.State,
-		"thinking": req.Thinking,
-	})
+	body, err := json.Marshal(redactedScoreRequest(req))
 	if err != nil {
 		return nil, err
 	}
