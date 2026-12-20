@@ -26,6 +26,7 @@ type agentFrame struct {
 // it has no word here.
 var agentStepWords = map[string]string{
 	"write_file": "write", "edit_file": "edit", "read_file": "read", "search": "search", "list_files": "list",
+	"find_files": "find", "spot": "spot", "read_output": "read", "git_diff": "diff", "tools": "tools",
 	"shell": "run", "run": "run", "bash": "run", "exec": "run", "run_sensors": "check", "publish_preview": "page", "preview": "page",
 	"ask_advisor": "advise", "ask_user": "ask", "fork_agent": "helper", "code": "code", "finish": "finish",
 }

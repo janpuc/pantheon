@@ -112,6 +112,22 @@ func TestScrollingUpPausesFollowingAndGResumes(t *testing.T) {
 	}
 }
 
+// Read only repository tools keep one short word per step line, whether the step names the
+// tool directly or the tool leads an agent turn summary.
+func TestAgentStepWordsNameReadOnlyRepoTools(t *testing.T) {
+	want := map[string]string{"find_files": "find", "spot": "spot", "read_output": "read", "git_diff": "diff", "tools": "tools"}
+	for tool, word := range want {
+		named := agentStepWord(brain.RunStep{Phase: "tool", StepName: tool, Summary: tool + " query"})
+		if named != word {
+			t.Fatalf("%s must read %q, got %q", tool, word, named)
+		}
+		turn := agentStepWord(brain.RunStep{Phase: "tool", StepName: "agent_tools_1_1_1", Summary: tool + " query"})
+		if turn != word {
+			t.Fatalf("%s in an agent turn must read %q, got %q", tool, word, turn)
+		}
+	}
+}
+
 func slicesClone(s []brain.RunStep) []brain.RunStep { return append([]brain.RunStep(nil), s...) }
 
 // Typing in the agent view does nothing, and 60 columns still reads.
