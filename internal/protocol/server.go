@@ -516,19 +516,39 @@ func (s *Server) Handler() http.Handler {
 		s.CodeMode.APIGet = agentPantheonGET(api)
 	}
 
-	// Embedded PWA SPA fallback with immutable caching on Vite hashed /assets/* bundles.
+	// Embedded PWA SPA fallback with immutable caching on Vite hashed /assets/* bundles
+	// and explicit no-store on index.html, sw.js, manifest, and SPA routes so iOS PWAs
+	// never freeze on a stale HTML shell across releases.
 	if s.WebFS != nil {
 		fileServer := http.FileServer(http.FS(s.WebFS))
+		setNoStore := func(w http.ResponseWriter) {
+			w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+			w.Header().Set("Pragma", "no-cache")
+		}
+		isStaticIcon := func(path string) bool {
+			switch path {
+			case "favicon.ico", "icon.svg", "icon-192.png", "icon-512.png", "apple-touch-icon.png":
+				return true
+			default:
+				return false
+			}
+		}
 		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 			p := firstNonEmptyStr(strings.TrimPrefix(r.URL.Path, "/"), "index.html")
 			if f, err := s.WebFS.Open(p); err == nil {
 				_ = f.Close()
-				if strings.HasPrefix(r.URL.Path, "/assets/") {
+				switch {
+				case strings.HasPrefix(r.URL.Path, "/assets/"):
 					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				case isStaticIcon(p):
+					w.Header().Set("Cache-Control", "public, max-age=86400")
+				default:
+					setNoStore(w)
 				}
 				fileServer.ServeHTTP(w, r)
 				return
 			}
+			setNoStore(w)
 			r2 := r.Clone(r.Context())
 			r2.URL.Path = "/"
 			fileServer.ServeHTTP(w, r2)

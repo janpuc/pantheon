@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type SetStateAction } from "react";
-import { Check, ChevronDown, GitBranch, Layers, Menu as MenuIcon } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Gauge, Keyboard, LogOut, Moon, RefreshCw, SlidersHorizontal, Sparkles, Sun } from "lucide-react";
 import { answerBlockedV2, apiFetch, fetchSnapshotV2, formatApiError, guardOverride, listForgeChanges, onUnauthorized, setSavedToken, subscribeEventsV2, subscribeRealtime, type AgentV2, type AuthInfo, type BlockedItemV2, type ForgeChange, type PreviewV2, type Project, type StatusResponse, type StreamEventRecord, type V2Event } from "./api";
 import { agentDisplayName, agentStatusTone, applyAgentEvent, applyBlockedEvent, applyPreviewEvent, applyProjectEvent, authoritativeLiveURL, formatAgentElapsed, isAgentActive, orderedLiveAgents } from "./agents";
 import { clearActiveE2EEKey } from "./auth/passkey";
@@ -14,31 +14,14 @@ import { isTouchPrimary, useThemeColorSync, useVisualViewport } from "./hooks/us
 import { foldRunCards, orderRunCards } from "./runCards";
 import { loadLocalSnapshot, saveLocalSnapshot } from "./sync/localStore";
 import { buildGroupedModelOptions, Dialog, OculusBeam, shortModelName, Toast, type SelectOption } from "./ui";
-import { spaceStageLabel, type ChatMessage } from "./utils";
+import { type ChatMessage } from "./utils";
 
 type Sheet = "Spaces" | "SpaceActions" | "Model" | "Quotas" | "Keys" | "Settings" | "Question";
-const row = "w-full min-h-11 px-3 py-2 text-left rounded-lg hover:bg-[var(--stone-2)] focus:bg-[var(--stone-2)] cursor-pointer";
+const row = "w-full min-h-12 px-3.5 py-2.5 text-left rounded-xl hover:bg-[var(--stone-2)] focus:bg-[var(--stone-2)] cursor-pointer transition-colors";
 const FAILED_CHANGE_STATUSES = new Set(["failed", "abandoned", "declined"]);
 
-// stageDot maps a Space stage label to a calm status dot color.
-function stageDot(label: string): string {
-  switch ((label || "").trim().toLowerCase()) {
-    case "live":
-    case "shipping":
-    case "maintaining":
-      return "bg-emerald-500";
-    case "building":
-      return "bg-[var(--oculus)]";
-    case "parked":
-    case "archived":
-      return "bg-[var(--crimson)]";
-    default:
-      return "bg-[var(--ink-muted)]";
-  }
-}
-
 // quotaHealth finds the lowest remaining quota across the configured pools.
-function quotaHealth(status: StatusResponse | null): { pct?: number; tone: string } {
+function quotaHealth(status: StatusResponse | null): { pct?: number; tone: string; textTone: string } {
   const pcts: number[] = [];
   for (const quota of status?.quotas || []) {
     if (quota.status === "unconfigured") continue;
@@ -46,11 +29,11 @@ function quotaHealth(status: StatusResponse | null): { pct?: number; tone: strin
     const pct = quota.effective_remaining_pct ?? (windows.length ? Math.min(...windows.map((w) => w.remaining_pct)) : undefined);
     if (typeof pct === "number" && Number.isFinite(pct)) pcts.push(pct);
   }
-  if (!pcts.length) return { pct: undefined, tone: "bg-[var(--ink-muted)]" };
+  if (!pcts.length) return { pct: undefined, tone: "bg-[var(--ink-muted)]", textTone: "text-[var(--ink-secondary)]" };
   const pct = Math.min(...pcts);
-  if (pct < 15) return { pct, tone: "bg-[var(--crimson)]" };
-  if (pct < 40) return { pct, tone: "bg-[var(--amber)]" };
-  return { pct, tone: "bg-emerald-500" };
+  if (pct < 15) return { pct, tone: "bg-[var(--crimson)]", textTone: "text-[var(--crimson)]" };
+  if (pct < 40) return { pct, tone: "bg-[var(--amber)]", textTone: "text-[var(--amber)]" };
+  return { pct, tone: "bg-emerald-500", textTone: "text-emerald-700 dark:text-emerald-400" };
 }
 
 // groupModelOptions keeps buildGroupedModelOptions order while exposing groups.
@@ -115,10 +98,11 @@ export default function App() {
   const [connected, setConnected] = useState(false);
   const [toast, setToast] = useState("");
   const [refreshing, setRefreshing] = useState(false);
+  const [updateVersion, setUpdateVersion] = useState("");
   const composer = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const spaceRef = useRef(space);
   const toastTimer = useRef(0);
-  const dismissedReveal = useRef("");
+  const initialVersionRef = useRef("");
   const threadRevision = useRef<Record<string, number>>({});
   spaceRef.current = space;
 
@@ -177,12 +161,20 @@ export default function App() {
 
   const refresh = useCallback(async () => {
     await Promise.allSettled([
-      apiFetch<StatusResponse>("/api/v1/status").then((next) => { setStatus(next); return saveLocalSnapshot({ status: next }); }),
+      apiFetch<StatusResponse>("/api/v1/status").then((next) => {
+        if (next.version) {
+          if (!initialVersionRef.current) initialVersionRef.current = next.version;
+          else if (initialVersionRef.current !== next.version) setUpdateVersion(next.version);
+        }
+        setStatus(next);
+        return saveLocalSnapshot({ status: next });
+      }),
       apiFetch<{ projects: Project[] }>("/api/v1/projects").then((next) => { setProjects(next.projects || []); return saveLocalSnapshot({ spaces: next.projects || [] }); }),
       listForgeChanges().then((next) => { setChanges(next); return saveLocalSnapshot({ forgeChanges: next }); }),
       refreshThread(),
     ]);
   }, [refreshThread]);
+
   useEffect(() => {
     if (!auth?.authenticated) return;
     let stopped = false;
@@ -215,7 +207,17 @@ export default function App() {
         if ((pulse.project_id || "") === spaceRef.current) void refreshThread();
       } else if (["project_updated", "forge_updated", "run_updated", "run_step"].includes(pulse.kind)) queueRefresh();
     }, (online) => { setConnected(online); if (online) queueRefresh(); });
-    return () => { stopped = true; unsubscribe?.(); stopRealtime(); window.clearTimeout(timer); };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") queueRefresh();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      stopped = true;
+      unsubscribe?.();
+      stopRealtime();
+      document.removeEventListener("visibilitychange", onVisible);
+      window.clearTimeout(timer);
+    };
   }, [auth?.authenticated, applyThread, refresh, refreshThread]);
   useEffect(() => { if (auth?.authenticated) void refreshThread(space); }, [auth?.authenticated, space, refreshThread]);
 
@@ -284,7 +286,7 @@ export default function App() {
     return true;
   };
   const selectModel = async (model: string) => {
-    try { await apiFetch("/api/v1/tanks/select", { method: "POST", json: { model } }); closeSheet(); await refresh(); }
+    try { await apiFetch("/api/v1/tanks/select", { method: "POST", json: { model } }); closeSheet(); showToast(`Model set to ${shortModelName(model)}`); await refresh(); }
     catch (err) { showToast(formatApiError(err, "Could not switch model").message); }
   };
   const refreshQuotas = async () => {
@@ -311,87 +313,117 @@ export default function App() {
   const modelOptions = buildGroupedModelOptions(models, status?.tanks);
   const modelGroups = groupModelOptions(modelOptions);
   const health = quotaHealth(status);
+  const lowQuota = health.pct !== undefined && health.pct < 15;
+  const activeModelShort = shortModelName(status?.foreground_model) || "Model";
   const messages = threads[space] || [];
   const diveLiveURL = agentSeed ? authoritativeLiveURL(projects.find((p) => p.id === agentSeed.space_id), undefined)
     : authoritativeLiveURL(projects.find((p) => p.id === space), undefined);
-  const sheetTitle = creatingSpace && sheet === "Spaces" ? "New Space" : sheet === "Spaces" ? "Go into" : sheet === "Model" ? "Model" : sheet === "SpaceActions" ? (project?.name || project?.id || "Space") : sheet || "";
+  const sheetTitle = creatingSpace && sheet === "Spaces" ? "New Space" : sheet === "Spaces" ? "Spaces" : sheet === "Model" ? "Model" : sheet === "SpaceActions" ? (project?.name || project?.id || "Space") : sheet === "Settings" ? "Controls" : sheet || "";
 
   return <div className="cr-app-shell flex flex-col bg-[var(--stone-0)] text-[var(--ink-primary)]">
-    <header className="cr-safe-top shrink-0 border-b border-[var(--hairline)] bg-[var(--stone-1)] px-2.5 sm:px-4">
-      <div className="min-h-11 flex items-center gap-1.5">
-        <button
-          type="button"
-          aria-label="Go into a Space"
-          onClick={() => { setCreatingSpace(false); setSheet("Spaces"); }}
-          className="cr-press min-h-11 max-w-[56%] min-w-0 px-2.5 rounded-lg hover:bg-[var(--stone-2)] flex items-center gap-2 cursor-pointer active:scale-[0.99]"
-        >
-          <span aria-hidden="true" className="shrink-0 text-base leading-none text-[var(--oculus)]">Φ</span>
-          <span className="min-w-0 flex-1 truncate text-sm font-semibold">{project?.name || project?.id || "Stream"}</span>
-          {project && (
-            <span className="hidden sm:inline-flex shrink-0 items-center gap-1 text-[11px] text-[var(--ink-secondary)]">
-              <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${stageDot(spaceStageLabel(project))}`} />
-              {spaceStageLabel(project)}
+    {!agentID && (
+      <header className="cr-safe-top shrink-0 border-b border-[var(--hairline)] bg-[var(--stone-1)]/92 backdrop-blur-md px-3 sm:px-4">
+        <div className="max-w-3xl mx-auto min-h-[52px] flex items-center gap-2">
+          <button
+            type="button"
+            aria-label="Switch Space"
+            onClick={() => { setCreatingSpace(false); setSheet("Spaces"); }}
+            className="cr-press min-h-11 max-w-[65%] min-w-0 -ml-1.5 px-2 py-1 rounded-xl hover:bg-[var(--stone-2)] flex items-center gap-2.5 text-left cursor-pointer active:scale-[0.99]"
+          >
+            <span aria-hidden="true" className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-[var(--oculus-dim)] text-base font-semibold leading-none text-[var(--oculus)]">Φ</span>
+            <span className="min-w-0 flex-1">
+              <span className="flex items-center gap-1 min-w-0">
+                <span className="truncate text-[15px] font-semibold tracking-tight text-[var(--ink-primary)]">{project?.name || project?.id || "Stream"}</span>
+                <ChevronDown size={14} className="shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
+              </span>
+              <span className="flex items-center gap-1.5 min-w-0 text-[11px] text-[var(--ink-secondary)]">
+                {!connected ? (
+                  <>
+                    <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--amber)]" />
+                    <span className="truncate font-medium text-[var(--amber)]">Offline</span>
+                  </>
+                ) : (
+                  <span className="inline-flex sm:hidden items-center gap-1.5 min-w-0">
+                    <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${health.tone}`} />
+                    <span className="truncate font-mono">{activeModelShort}</span>
+                  </span>
+                )}
+              </span>
             </span>
-          )}
-          <ChevronDown size={14} className="shrink-0 text-[var(--ink-secondary)]" aria-hidden="true" />
-        </button>
+          </button>
 
-        <div className="ml-auto flex items-center gap-1 shrink-0">
-          {!connected && (
-            <span className="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-[var(--amber)]/40 bg-[var(--amber)]/10 px-2 text-[11px] font-medium text-[var(--amber)]">
-              <span aria-hidden="true" className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--amber)]" />
-              Offline
-            </span>
-          )}
-          {project && (
+          <div className="ml-auto flex items-center gap-1.5 shrink-0">
+            {project && (
+              <button
+                type="button"
+                aria-label="Space actions"
+                onClick={() => setSheet("SpaceActions")}
+                className="cr-press inline-flex min-h-9 items-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-3 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--stone-2)] cursor-pointer active:scale-[0.98]"
+              >
+                <span>Space</span>
+                {activeHere > 0 ? (
+                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--oculus)] px-1 text-[10px] font-semibold tabular-nums text-[var(--oculus-ink)]">{activeHere}</span>
+                ) : failedHere ? (
+                  <span aria-hidden="true" className="h-2 w-2 rounded-full bg-[var(--crimson)]" />
+                ) : null}
+              </button>
+            )}
             <button
               type="button"
-              aria-label="Space actions"
-              onClick={() => setSheet("SpaceActions")}
-              className="cr-press inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--stone-2)] cursor-pointer active:scale-[0.99]"
+              aria-label="Switch model"
+              onClick={() => setSheet("Model")}
+              className="hidden sm:inline-flex cr-press min-h-9 items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--stone-2)]/70 px-3 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--stone-2)] cursor-pointer active:scale-[0.98]"
             >
-              <GitBranch size={15} aria-hidden="true" />
-              <Layers size={13} aria-hidden="true" className="hidden sm:inline" />
-              <span className="hidden sm:inline">Space</span>
-              <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${failedHere ? "bg-[var(--crimson)]" : activeHere > 0 ? "bg-[var(--oculus)]" : "bg-transparent"}`} />
+              <span className="max-w-36 truncate">{activeModelShort}</span>
+              <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${health.tone}`} />
             </button>
-          )}
+            <button
+              type="button"
+              aria-label="Open controls"
+              onClick={() => setSheet("Settings")}
+              className="relative cr-press min-h-10 min-w-10 grid place-items-center rounded-full text-[var(--ink-primary)] hover:bg-[var(--stone-2)] cursor-pointer active:scale-[0.97]"
+            >
+              <SlidersHorizontal size={18} aria-hidden="true" />
+              {lowQuota && <span aria-hidden="true" className="absolute top-2 right-2 h-2 w-2 rounded-full bg-[var(--crimson)] ring-2 ring-[var(--stone-1)]" />}
+            </button>
+          </div>
+        </div>
+      </header>
+    )}
+
+    {updateVersion && (
+      <div className="shrink-0 border-b border-[var(--oculus)]/30 bg-[var(--oculus-dim)] px-3 py-2">
+        <div className="max-w-3xl mx-auto flex items-center justify-between gap-2 text-xs">
+          <span className="min-w-0 truncate font-medium text-[var(--ink-primary)]">Pantheon v{updateVersion.replace(/^v/i, "")} is live</span>
           <button
             type="button"
-            aria-label="Switch model"
-            onClick={() => setSheet("Model")}
-            className="cr-press inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-[var(--stone-2)]/70 px-2.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--stone-2)] cursor-pointer active:scale-[0.99]"
+            onClick={() => window.location.reload()}
+            className="cr-press inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-full bg-[var(--oculus)] px-3 font-semibold text-[var(--oculus-ink)] cursor-pointer active:scale-[0.98]"
           >
-            <span className="max-w-24 sm:max-w-36 truncate">{shortModelName(status?.foreground_model) || "Model"}</span>
-            <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${health.tone}`} title={health.pct === undefined ? "Quota unknown" : `${Math.round(health.pct)}% quota left`} />
-          </button>
-          <button
-            type="button"
-            aria-label="Open settings"
-            onClick={() => setSheet("Settings")}
-            className="cr-press min-h-11 min-w-11 grid place-items-center rounded-lg text-[var(--ink-primary)] hover:bg-[var(--stone-2)] cursor-pointer active:scale-[0.99]"
-          >
-            <MenuIcon size={19} aria-hidden="true" />
+            <RefreshCw size={12} aria-hidden="true" />
+            <span>Update</span>
           </button>
         </div>
       </div>
-    </header>
+    )}
 
     {!agentID && liveAgents.length > 0 && (
-      <div className="shrink-0 border-b border-[var(--hairline)] bg-[var(--stone-1)]/70 px-3 py-1.5 flex items-center gap-2 overflow-x-auto">
-        {liveAgents.map(({ agent }) => (
-          <button
-            key={agent.id}
-            type="button"
-            onClick={() => openAgent(agent.id)}
-            className="cr-press inline-flex min-h-9 shrink-0 items-center gap-2 rounded-full border border-[var(--hairline)] bg-[var(--stone-0)] px-3 text-xs text-[var(--ink-primary)] hover:border-[var(--oculus)]/40 cursor-pointer active:scale-[0.99]"
-          >
-            <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full bg-current ${agentStatusTone(agent.status)}`} />
-            <span className="max-w-32 truncate font-medium">{agentDisplayName(agent)}</span>
-            {!space && <span className="max-w-24 truncate font-mono text-[11px] text-[var(--ink-secondary)]">{agent.space_id || "Stream"}</span>}
-            <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-muted)]">{formatAgentElapsed(agent.started_at, agent.finished_at)}</span>
-          </button>
-        ))}
+      <div className="shrink-0 border-b border-[var(--hairline)] bg-[var(--stone-1)]/60 px-3 py-1.5">
+        <div className="max-w-3xl mx-auto flex items-center gap-2 overflow-x-auto">
+          {liveAgents.map(({ agent }) => (
+            <button
+              key={agent.id}
+              type="button"
+              onClick={() => openAgent(agent.id)}
+              className="cr-press inline-flex min-h-9 shrink-0 items-center gap-2 rounded-full border border-[var(--oculus)]/30 bg-[var(--oculus-dim)] px-3 text-xs text-[var(--ink-primary)] hover:border-[var(--oculus)]/60 cursor-pointer active:scale-[0.98]"
+            >
+              <span aria-hidden="true" className={`h-2 w-2 shrink-0 animate-pulse rounded-full bg-current ${agentStatusTone(agent.status)}`} />
+              <span className="max-w-36 truncate font-medium">{agentDisplayName(agent)}</span>
+              {!space && <span className="max-w-20 truncate font-mono text-[11px] text-[var(--ink-secondary)]">{agent.space_id || "Stream"}</span>}
+              <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-secondary)]">{formatAgentElapsed(agent.started_at, agent.finished_at)}</span>
+            </button>
+          ))}
+        </div>
       </div>
     )}
 
@@ -400,6 +432,10 @@ export default function App() {
         <StreamView messages={messages} setMessages={setMessages} mountedProject={space} project={project}
           projects={projects} foregroundModel={status?.foreground_model} autocompleteEnabled={ghost} composerInputRef={composer}
           onOpenSpaceActions={project ? () => { setCreatingSpace(false); setSheet("SpaceActions"); } : undefined}
+          onOpenSpaces={() => { setCreatingSpace(false); setSheet("Spaces"); }}
+          onNewSpace={() => { setCreatingSpace(true); setSheet("Spaces"); }}
+          onOpenModelPicker={() => setSheet("Model")}
+          onOpenQuotas={() => setSheet("Quotas")}
           onOpenPeek={(q) => { setPeek(q || ""); setSheet("Question"); }} onRefresh={refresh} onTurnSettled={(id) => { void refreshThread(id); if (id !== spaceRef.current) void refreshThread(); }}
           forgeChanges={changes} activeSteps={status?.active_run_steps || {}} agents={agentsHere}
           question={question} firstQuestion={questions[0]} onQuestion={setQuestionID} onAnswer={submitAnswer}
@@ -428,47 +464,112 @@ export default function App() {
 
     {sheet && sheet !== "Question" && sheet !== "Quotas" && sheet !== "Spaces" && sheet !== "SpaceActions" && (
       <Dialog open onClose={closeSheet} closeOnEscape={false} title={sheetTitle} headerRight={sheet === "Model" ? (
-        <button type="button" onClick={() => { setCreatingSpace(false); setSheet("Quotas"); }} className="cr-press inline-flex min-h-11 items-center rounded-lg px-2.5 text-sm font-medium text-[var(--oculus)] hover:bg-[var(--stone-2)] cursor-pointer active:scale-[0.99]">Quotas</button>
+        <button type="button" onClick={() => { setCreatingSpace(false); setSheet("Quotas"); }} className="cr-press inline-flex min-h-10 items-center rounded-full px-3 text-xs font-semibold text-[var(--oculus)] hover:bg-[var(--stone-2)] cursor-pointer active:scale-[0.98]">Quotas</button>
       ) : undefined}>
         {sheet === "Model" && (
-          <div className="flex-1 min-h-0 cr-scroll p-3 space-y-4">
+          <div className="flex-1 min-h-0 cr-scroll p-4 space-y-4">
             {!modelGroups.length && <p className="p-3 text-sm text-[var(--ink-secondary)]">No models available</p>}
             {modelGroups.map((group) => (
-              <section key={group.label} className="space-y-1">
+              <section key={group.label} className="space-y-1.5">
                 <h4 className="px-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-secondary)]">{group.label}</h4>
-                {group.items.map((option) => {
-                  const active = option.value === status?.foreground_model;
-                  return (
-                    <button
-                      key={option.value}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => void selectModel(option.value)}
-                      className={`${row} flex min-w-0 items-center gap-2 ${active ? "bg-[var(--stone-2)]" : ""}`}
-                    >
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm text-[var(--ink-primary)]">{option.label}</span>
-                        {option.sublabel && <span className="block truncate font-mono text-[11px] text-[var(--ink-muted)]">{option.sublabel}</span>}
-                      </span>
-                      {option.tier && <span className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--stone-2)] px-1.5 py-0.5 text-[11px] text-[var(--ink-secondary)]">{option.tier}</span>}
-                      {active && <Check size={16} className="shrink-0 text-[var(--oculus)]" aria-label="Active model" />}
-                    </button>
-                  );
-                })}
+                <div className="overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--stone-0)] divide-y divide-[var(--hairline)]">
+                  {group.items.map((option) => {
+                    const active = option.value === status?.foreground_model;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => void selectModel(option.value)}
+                        className={`cr-press flex min-h-13 w-full min-w-0 items-center gap-2.5 px-3.5 py-2.5 text-left hover:bg-[var(--stone-2)] cursor-pointer ${active ? "bg-[var(--oculus-dim)]/60" : ""}`}
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm font-medium text-[var(--ink-primary)]">{option.label}</span>
+                          {option.sublabel && <span className="block truncate font-mono text-[11px] text-[var(--ink-muted)]">{option.sublabel}</span>}
+                        </span>
+                        {option.tier && <span className="shrink-0 rounded-full border border-[var(--hairline)] bg-[var(--stone-2)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)]">{option.tier}</span>}
+                        {active && <Check size={16} className="shrink-0 text-[var(--oculus)]" aria-label="Active model" />}
+                      </button>
+                    );
+                  })}
+                </div>
               </section>
             ))}
           </div>
         )}
-        {sheet === "Keys" && <dl className="flex-1 min-h-0 cr-scroll grid grid-cols-2 gap-3 p-5 text-sm"><dt>Go into</dt><dd>Cmd+K or Ctrl+K</dd><dt>Back</dt><dd>Esc</dd><dt>Next question or card</dt><dd>Tab</dd><dt>Send</dt><dd>Enter</dd><dt>Space actions</dt><dd>/space</dd><dt>New Space</dt><dd>/new</dd></dl>}
+        {sheet === "Keys" && <dl className="flex-1 min-h-0 cr-scroll grid grid-cols-2 gap-3 p-5 text-sm"><dt className="text-[var(--ink-secondary)]">Go into</dt><dd className="font-mono text-xs">Cmd+K or Ctrl+K</dd><dt className="text-[var(--ink-secondary)]">Back</dt><dd className="font-mono text-xs">Esc</dd><dt className="text-[var(--ink-secondary)]">Next card</dt><dd className="font-mono text-xs">Tab</dd><dt className="text-[var(--ink-secondary)]">Send</dt><dd className="font-mono text-xs">Enter</dd><dt className="text-[var(--ink-secondary)]">Space actions</dt><dd className="font-mono text-xs">/space</dd><dt className="text-[var(--ink-secondary)]">New Space</dt><dd className="font-mono text-xs">/new</dd></dl>}
         {sheet === "Settings" && (
-          <div className="flex-1 min-h-0 cr-scroll p-3 space-y-1" aria-label="Settings">
-            <button className={row} type="button" onClick={() => { setCreatingSpace(false); setSheet("Quotas"); }}>Quotas</button>
-            <button className={row} type="button" onClick={() => setSheet("Keys")}>Keys</button>
-            <button className={row} type="button" onClick={() => setSheet("Model")}>Model</button>
-            <button className={row} type="button" onClick={() => setDark(!dark)}>{dark ? "Light theme" : "Dark theme"}</button>
-            <button className={row} type="button" onClick={() => { setGhost(!ghost); localStorage.setItem("pantheon_autocomplete", String(!ghost)); }}>Ghost text {ghost ? "on" : "off"}</button>
-            {auth.mode !== "none" && <button className={row} type="button" onClick={() => void signOut()}>Sign out</button>}
-            {status?.version && <p className="px-3 py-2 text-[11px] font-mono text-[var(--ink-muted)]">v{status.version}</p>}
+          <div className="flex-1 min-h-0 cr-scroll p-4 space-y-4" aria-label="Controls">
+            <section className="space-y-1.5">
+              <h4 className="px-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-secondary)]">Model and Quotas</h4>
+              <div className="overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--stone-0)] divide-y divide-[var(--hairline)]">
+                <button type="button" onClick={() => setSheet("Model")} className="cr-press flex min-h-13 w-full items-center gap-3 px-3.5 py-2.5 text-left hover:bg-[var(--stone-2)] cursor-pointer">
+                  <Sparkles size={16} className="shrink-0 text-[var(--oculus)]" aria-hidden="true" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-medium text-[var(--ink-primary)]">Model</span>
+                    <span className="block truncate font-mono text-xs text-[var(--ink-secondary)]">{activeModelShort}</span>
+                  </span>
+                  <ChevronRight size={16} className="shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
+                </button>
+                <button type="button" onClick={() => { setCreatingSpace(false); setSheet("Quotas"); }} className="cr-press flex min-h-13 w-full items-center gap-3 px-3.5 py-2.5 text-left hover:bg-[var(--stone-2)] cursor-pointer">
+                  <Gauge size={16} className="shrink-0 text-[var(--ink-secondary)]" aria-hidden="true" />
+                  <span className="min-w-0 flex-1 text-sm font-medium text-[var(--ink-primary)]">Quotas</span>
+                  {health.pct !== undefined && (
+                    <span className={`shrink-0 rounded-full border border-[var(--hairline)] bg-[var(--stone-1)] px-2 py-0.5 text-xs font-semibold tabular-nums ${health.textTone}`}>
+                      {Math.round(health.pct)}%
+                    </span>
+                  )}
+                  <ChevronRight size={16} className="shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
+                </button>
+              </div>
+            </section>
+
+            <section className="space-y-1.5">
+              <h4 className="px-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-secondary)]">Appearance</h4>
+              <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[var(--hairline)] bg-[var(--stone-0)] p-1.5" role="group" aria-label="Theme">
+                <button
+                  type="button"
+                  aria-pressed={!dark}
+                  onClick={() => setDark(false)}
+                  className={`cr-press flex min-h-10 items-center justify-center gap-2 rounded-xl text-sm font-medium cursor-pointer ${!dark ? "bg-[var(--stone-1)] text-[var(--ink-primary)] shadow-xs border border-[var(--hairline)]" : "text-[var(--ink-secondary)]"}`}
+                >
+                  <Sun size={15} aria-hidden="true" />
+                  <span>Light</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={dark}
+                  onClick={() => setDark(true)}
+                  className={`cr-press flex min-h-10 items-center justify-center gap-2 rounded-xl text-sm font-medium cursor-pointer ${dark ? "bg-[var(--stone-2)] text-[var(--ink-primary)] shadow-xs border border-[var(--hairline)]" : "text-[var(--ink-secondary)]"}`}
+                >
+                  <Moon size={15} aria-hidden="true" />
+                  <span>Dark</span>
+                </button>
+              </div>
+            </section>
+
+            <section className="space-y-1.5">
+              <h4 className="px-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-secondary)]">Preferences</h4>
+              <div className="overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--stone-0)] divide-y divide-[var(--hairline)]">
+                <button type="button" onClick={() => { setGhost(!ghost); localStorage.setItem("pantheon_autocomplete", String(!ghost)); }} className="cr-press flex min-h-12 w-full items-center justify-between gap-3 px-3.5 text-left hover:bg-[var(--stone-2)] cursor-pointer">
+                  <span className="text-sm font-medium text-[var(--ink-primary)]">Ghost autocomplete</span>
+                  <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${ghost ? "bg-[var(--oculus-dim)] text-[var(--oculus)]" : "bg-[var(--stone-2)] text-[var(--ink-secondary)]"}`}>{ghost ? "On" : "Off"}</span>
+                </button>
+                <button type="button" onClick={() => setSheet("Keys")} className="cr-press flex min-h-12 w-full items-center gap-3 px-3.5 text-left hover:bg-[var(--stone-2)] cursor-pointer">
+                  <Keyboard size={15} className="shrink-0 text-[var(--ink-secondary)]" aria-hidden="true" />
+                  <span className="min-w-0 flex-1 text-sm font-medium text-[var(--ink-primary)]">Keyboard shortcuts</span>
+                  <ChevronRight size={16} className="shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
+                </button>
+              </div>
+            </section>
+
+            {auth.mode !== "none" && (
+              <button type="button" onClick={() => void signOut()} className={`${row} flex items-center justify-center gap-2 rounded-2xl border border-[var(--crimson)]/25 bg-[var(--crimson)]/[0.06] text-sm font-semibold text-[var(--crimson)]`}>
+                <LogOut size={15} aria-hidden="true" />
+                <span>Sign out</span>
+              </button>
+            )}
+            {status?.version && <p className="text-center text-[11px] font-mono text-[var(--ink-muted)]">Pantheon v{status.version.replace(/^v/i, "")}</p>}
           </div>
         )}
       </Dialog>

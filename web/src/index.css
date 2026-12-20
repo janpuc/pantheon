@@ -98,3 +98,5 @@ html[data-kb-open="1"] .cr-safe-bottom-kb { padding-bottom: 0.375rem; }
 
 ::-webkit-scrollbar { width: 5px; height: 5px; }
 ::-webkit-scrollbar-thumb { background: rgba(155, 163, 180, 0.24); }
+.cr-no-scrollbar { scrollbar-width: none; -ms-overflow-style: none; }
+.cr-no-scrollbar::-webkit-scrollbar { display: none; }
