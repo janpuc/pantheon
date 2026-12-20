@@ -251,6 +251,91 @@ func TestLegacyBundleSteerPreservesCumulativeUsage(t *testing.T) {
 	}
 }
 
+func TestSweepOrphanSandboxesPassesActiveRunIDs(t *testing.T) {
+	ctx := t.Context()
+	tmp := t.TempDir()
+	store, err := brain.OpenStore(ctx, brain.DriverSQLite, filepath.Join(tmp, "pantheon.db"), filepath.Join(tmp, "artifacts"))
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer store.Close()
+
+	running, queued, done := brain.NewID(), brain.NewID(), brain.NewID()
+	for _, run := range []*brain.Run{
+		{ID: running, ProjectID: "sweep-space", Status: "running", StartedAt: time.Now().UTC()},
+		{ID: queued, ProjectID: "sweep-space", Status: "queued", StartedAt: time.Now().UTC()},
+		{ID: done, ProjectID: "sweep-space", Status: "succeeded", StartedAt: time.Now().UTC()},
+	} {
+		if err := store.UpsertRun(ctx, run); err != nil {
+			t.Fatalf("UpsertRun %s: %v", run.Status, err)
+		}
+	}
+
+	sweeper := &stubClaimSweeper{deleted: 2}
+	mgr := NewManager(Manager{
+		Brain:   brain.NewEngine(store, "", ""),
+		Runtime: sweeper,
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	mgr.live.Store("live-run", true)
+
+	deleted, err := mgr.SweepOrphanSandboxes(ctx, time.Minute)
+	if err != nil {
+		t.Fatalf("SweepOrphanSandboxes: %v", err)
+	}
+	if deleted != 2 {
+		t.Fatalf("deleted = %d, want 2 from the stub", deleted)
+	}
+	if sweeper.calls != 1 {
+		t.Fatalf("sweep calls = %d, want 1", sweeper.calls)
+	}
+	if sweeper.minAge != time.Minute {
+		t.Fatalf("min age = %v, want 1m", sweeper.minAge)
+	}
+	for _, id := range []string{running, queued, "live-run"} {
+		if !sweeper.active[id] {
+			t.Errorf("active run %q was not passed to the sweeper: %v", id, sweeper.active)
+		}
+	}
+	if sweeper.active[done] {
+		t.Errorf("finished run %q was passed to the sweeper as active", done)
+	}
+	if len(sweeper.active) != 3 {
+		t.Errorf("active set = %v, want exactly the running, queued and live runs", sweeper.active)
+	}
+}
+
+// stubClaimSweeper records the active run IDs a sweep was given.
+type stubClaimSweeper struct {
+	fakeRuntime
+	calls   int
+	active  map[string]bool
+	minAge  time.Duration
+	deleted int
+}
+
+func (s *stubClaimSweeper) SweepOrphanClaims(_ context.Context, activeRunIDs map[string]bool, minAge time.Duration) (int, error) {
+	s.calls++
+	s.minAge = minAge
+	s.active = make(map[string]bool, len(activeRunIDs))
+	for id, active := range activeRunIDs {
+		if active {
+			s.active[id] = true
+		}
+	}
+	return s.deleted, nil
+}
+
+func TestSweepOrphanSandboxesSkipsMissingRuntime(t *testing.T) {
+	if deleted, err := (*Manager)(nil).SweepOrphanSandboxes(t.Context(), time.Minute); err != nil || deleted != 0 {
+		t.Fatalf("nil manager swept %d claims: %v", deleted, err)
+	}
+	mgr := NewManager(Manager{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if deleted, err := mgr.SweepOrphanSandboxes(t.Context(), time.Minute); err != nil || deleted != 0 {
+		t.Fatalf("manager without a runtime swept %d claims: %v", deleted, err)
+	}
+}
+
 func TestLiveGenTrackerAndImmediateSteerCancel(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()

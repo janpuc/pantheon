@@ -192,6 +192,43 @@ func (m *Manager) driverName() string {
 // DriverName exposes the active worker runtime driver name.
 func (m *Manager) DriverName() string { return m.driverName() }
 
+// orphanClaimSweeper deletes worker SandboxClaims whose run is gone.
+// runtime.AgentSandboxDriver implements it on Kubernetes.
+type orphanClaimSweeper interface {
+	SweepOrphanClaims(ctx context.Context, activeRunIDs map[string]bool, minAge time.Duration) (int, error)
+}
+
+// SweepOrphanSandboxes deletes SandboxClaims left behind by runs that are no
+// longer queued or running. It is a no-op when the runtime cannot sweep.
+func (m *Manager) SweepOrphanSandboxes(ctx context.Context, minAge time.Duration) (int, error) {
+	if m == nil || m.Runtime == nil || m.Brain == nil || m.Brain.Store == nil {
+		return 0, nil
+	}
+	sweeper, ok := m.Runtime.(orphanClaimSweeper)
+	if !ok {
+		return 0, nil
+	}
+	runs, err := m.Brain.Store.ListRuns(ctx, "", 500)
+	if err != nil {
+		return 0, err
+	}
+	activeRunIDs := make(map[string]bool, len(runs))
+	for _, run := range runs {
+		if run.Status == "running" || run.Status == "queued" {
+			activeRunIDs[run.ID] = true
+		}
+	}
+	if m.live != nil {
+		m.live.Range(func(key, _ any) bool {
+			if id, isString := key.(string); isString && id != "" {
+				activeRunIDs[id] = true
+			}
+			return true
+		})
+	}
+	return sweeper.SweepOrphanClaims(ctx, activeRunIDs, minAge)
+}
+
 func (m *Manager) notifyAsync(title, message string) {
 	if m.Notifier != nil {
 		_ = m.Notifier.Notify(context.Background(), title, message, m.PublicURL)
