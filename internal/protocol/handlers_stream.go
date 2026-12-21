@@ -49,6 +49,7 @@ type localContext struct {
 
 type chatRequest struct {
 	SessionID    string        `json:"session_id"`
+	ClientTurnID string        `json:"client_turn_id,omitempty"`
 	Timezone     string        `json:"timezone,omitempty"`
 	ProjectID    string        `json:"project_id"`
 	Message      string        `json:"message"`
@@ -404,9 +405,13 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 	turnID, msgID := brain.NewID(), brain.NewID()
 	s.Broker.Publish("RUN_STARTED", map[string]any{"turn_id": turnID, "session_id": req.SessionID, "project_id": req.ProjectID, "model": model, "fork": req.Fork})
 
+	live := newLiveTurnBroadcaster(s, req.Fork, turnID, req.ClientTurnID, req.ProjectID)
+	defer live.close()
+
 	effectivePrompt, resolvedAttachments := s.buildTurnPrompt(ctx, req, hydratedImages)
 	if !req.Fork {
 		_, _ = s.appendEventJSON(ctx, req.SessionID, req.ProjectID, brain.EventUserMsg, map[string]any{"text": req.Message, "model": model, "attachments": resolvedAttachments})
+		live.emit("start", map[string]any{"user_text": req.Message, "model": model, "role": string(dec.Role)})
 	}
 	s.Broker.Publish("TEXT_MESSAGE_START", map[string]any{"message_id": msgID, "role": "assistant", "project_id": req.ProjectID})
 
@@ -426,6 +431,9 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 	}
 	fanOut := func(brokerEv, sseEv string, payload map[string]any) {
 		s.Broker.Publish(brokerEv, payload)
+		if sseEv == "tool_start" || sseEv == "tool_result" {
+			live.emit(sseEv, payload)
+		}
 		if emit != nil {
 			emit(sseEv, payload)
 		}
@@ -492,6 +500,7 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 					emittedAnyOutput = true
 					streamedThinking.WriteString(ev.Text)
 					s.Broker.Publish("THINKING_DELTA", map[string]any{"message_id": msgID, "delta": ev.Text})
+					live.appendThought(ev.Text)
 					if emit != nil {
 						emit("thought", map[string]any{"text": ev.Text})
 					}
@@ -505,6 +514,7 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 				}
 				streamedChars += len(ev.Text)
 				s.Broker.Publish("TEXT_MESSAGE_CONTENT", map[string]any{"message_id": msgID, "delta": ev.Text})
+				live.appendDelta(ev.Text)
 				if emit != nil {
 					approxTok := streamedChars / 4
 					if approxTok == 0 && streamedChars > 0 {
@@ -575,6 +585,7 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 			}
 		}
 		s.Broker.Publish("RUN_ERROR", event)
+		live.emit("error", event)
 		return failed, ee
 	}
 	finishedDispatches := dispatches.finish()
@@ -596,6 +607,7 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 		trace.Output = omitACPWrapperText(trace.Output)
 	}
 	s.finalizeMouthTurn(ctx, req, dec, res, turnID, msgID, model, fallbackFrom, packet, history, recalledClaims, streamedThinking.String(), turnStart, firstTokenAt)
+	live.emit("done", map[string]any{"model": model, "role": string(dec.Role)})
 	turnSpan.SetAttr("model", model)
 	turnSpan.SetAttr("in_tok", res.InputTokens)
 	turnSpan.SetAttr("cached_tok", res.CachedTokens)

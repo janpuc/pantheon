@@ -859,11 +859,11 @@ func (c *Client) StreamChat(ctx context.Context, projectID, message, model strin
 // ChatOptions describes one chat turn. Peek asks for a light Side-Peek answer: the fast
 // role with a slim context that is not stored in the Stream.
 type ChatOptions struct {
-	ProjectID, Message, Model string
-	Fork, Peek                bool
-	Attachments               []string
-	LocalCtx                  *LocalContext
-	Trail                     *ChatTrail
+	ProjectID, Message, Model, ClientTurnID string
+	Fork, Peek                              bool
+	Attachments                             []string
+	LocalCtx                                *LocalContext
+	Trail                                   *ChatTrail
 }
 
 // ChatTrail is a pane's last exchange in the place it just left.
@@ -890,6 +890,9 @@ func (c *Client) StreamChatOpts(ctx context.Context, opts ChatOptions) <-chan SS
 			}
 		}()
 		payload := map[string]any{"project_id": projectID, "message": message, "model": model, "fork": fork, "stream": true, "attachments": attachments}
+		if strings.TrimSpace(opts.ClientTurnID) != "" {
+			payload["client_turn_id"] = strings.TrimSpace(opts.ClientTurnID)
+		}
 		if opts.Peek {
 			payload["peek"] = true
 		}
