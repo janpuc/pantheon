@@ -101,10 +101,10 @@ function isInternalTurnStep(step: RunStep): boolean {
   return !summary || /^agent turn complete\b/i.test(summary);
 }
 
-export default function AgentDiveView({ agentRef, agentSeed, agents, previews, events, spaceId, liveURL, change, onBack, onOpenAgent, onRefresh, showToast, models }: {
+export default function AgentDiveView({ agentRef, agentSeed, agents, previews, events, spaceId, liveURL, change, onBack, onOpenAgent, onRefresh, showToast, models, syncTick }: {
   agentRef: string; agentSeed?: AgentV2; agents: AgentV2[]; previews: PreviewV2[]; events: V2Event[];
   spaceId?: string; liveURL?: string; change?: ForgeChange; onBack: () => void; onOpenAgent: (id: string) => void;
-  onRefresh: () => Promise<void>; showToast: (message: string) => void; models?: string[];
+  onRefresh: () => Promise<void>; showToast: (message: string) => void; models?: string[]; syncTick?: number;
 }) {
   const [detail, setDetail] = useState<AgentDetailV2 | null>(null);
   const [error, setError] = useState("");
@@ -132,9 +132,9 @@ export default function AgentDiveView({ agentRef, agentSeed, agents, previews, e
       void getAgentV2(agentRef, spaceId)
         .then((result) => { if (!cancelled) { setDetail(result); setError(""); } })
         .catch((err) => { if (!cancelled) setError(formatApiError(err, "Could not load Agent").message); });
-    }, lastChange ? 160 : 0);
+    }, lastChange || syncTick ? 160 : 0);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [agentRef, spaceId, lastChange]);
+  }, [agentRef, spaceId, lastChange, syncTick]);
 
   const agent = agentSeed || detail?.agent;
   const steps = useMemo(() => detail?.steps || [], [detail]);
@@ -488,6 +488,16 @@ export default function AgentDiveView({ agentRef, agentSeed, agents, previews, e
               </>
             ) : (
               <div className="space-y-3" data-agent-changes>
+                {change?.repo_ops && Object.keys(change.repo_ops).length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5" data-agent-repos>
+                    {Object.entries(change.repo_ops).map(([alias, op]) => (
+                      <span key={alias} className="inline-flex items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--stone-1)] px-2.5 py-1 font-mono text-[11px] text-[var(--ink-primary)]">
+                        <span className="font-semibold text-[var(--oculus)]">{alias}</span>
+                        {op.commit_id && <span className="text-[var(--ink-muted)]">{op.commit_id.slice(0, 7)}</span>}
+                      </span>
+                    ))}
+                  </div>
+                )}
                 {change?.diff_text ? (
                   <div className="max-w-full overflow-x-auto rounded-2xl border border-[var(--hairline)] bg-[var(--stone-1)]">
                     <div className="w-max min-w-full py-2 font-mono text-xs leading-relaxed">

@@ -1,8 +1,8 @@
 import { useMemo, useState } from "react";
-import { ChevronRight, ExternalLink, GitBranch, Globe, RefreshCw, Tag, Upload } from "lucide-react";
+import { ChevronRight, ExternalLink, GitBranch, Globe, Plus, RefreshCw, Tag, Trash2, Upload, UserCheck } from "lucide-react";
 import {
-  formatApiError, pushSpace, rescueForgeChange, syncSpace, tagSpace, updateProjectDelivery,
-  type ForgeChange, type Project,
+  addProjectRepo, formatApiError, pushSpace, removeProjectRepo, rescueForgeChange, syncSpace, tagSpace, updateProjectDelivery, updateProjectGitIdentity,
+  type ForgeChange, type Project, type ProjectRepo,
 } from "../api";
 import { Dialog } from "../ui";
 import { spaceStageLabel } from "../utils";
@@ -71,6 +71,17 @@ function diffStat(change: ForgeChange): string {
   return `+${add} -${del}`;
 }
 
+function effectiveSpaceRepos(project: Project): ProjectRepo[] {
+  const listed = (project.manifest?.repos || []).filter((r) => r.url?.trim());
+  if (listed.length > 0) return listed;
+  if (project.repo_url?.trim()) {
+    const raw = project.repo_url.trim().replace(/\/+$/, "").replace(/\.git$/, "");
+    const fallbackName = raw.split(/[/:]/).pop() || project.id;
+    return [{ name: fallbackName, url: project.repo_url.trim(), default_branch: project.default_branch || "main", role: "primary" }];
+  }
+  return [];
+}
+
 interface SpaceActionsSheetProps {
   project: Project;
   changes: ForgeChange[];
@@ -82,15 +93,34 @@ interface SpaceActionsSheetProps {
 
 export default function SpaceActionsSheet({ project, changes, onClose, onRefresh, showToast, onOpenAgent }: SpaceActionsSheetProps) {
   const [deliveryBusy, setDeliveryBusy] = useState(false);
-  const [busy, setBusy] = useState<"" | "sync" | "push" | "tag">("");
+  const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [result, setResult] = useState("");
   const [tagOpen, setTagOpen] = useState(false);
+  const [tagRepo, setTagRepo] = useState("");
   const [tag, setTag] = useState("");
   const [tagMessage, setTagMessage] = useState("");
   const [rescuing, setRescuing] = useState("");
 
+  // Multi-repo attachment form state.
+  const [addRepoOpen, setAddRepoOpen] = useState(false);
+  const [newRepoURL, setNewRepoURL] = useState("");
+  const [newRepoName, setNewRepoName] = useState("");
+  const [newRepoBranch, setNewRepoBranch] = useState("");
+
+  // Per-Space Git identity override state.
+  const existingIdentity = project.manifest?.git_identity;
+  const initialMode = (existingIdentity?.mode || (existingIdentity?.author_name || existingIdentity?.author_email ? "custom" : "default")).toLowerCase();
+  const [identityMode, setIdentityMode] = useState<"default" | "app" | "custom">(
+    initialMode === "app" || initialMode === "custom" ? initialMode : "default"
+  );
+  const [customAuthorName, setCustomAuthorName] = useState(existingIdentity?.author_name || "");
+  const [customAuthorEmail, setCustomAuthorEmail] = useState(existingIdentity?.author_email || "");
+  const [identityBusy, setIdentityBusy] = useState(false);
+
   const delivery = (project.delivery || "auto").toLowerCase() === "review" ? "review" : "auto";
+  const repos = useMemo(() => effectiveSpaceRepos(project), [project]);
+  const isMulti = repos.length > 1;
   const rows = useMemo(() => recentChangesForSpace(changes, project.id), [changes, project.id]);
 
   const switchDelivery = async (next: "auto" | "review") => {
@@ -108,16 +138,50 @@ export default function SpaceActionsSheet({ project, changes, onClose, onRefresh
     }
   };
 
-  const runSync = async () => {
-    setBusy("sync");
+  const saveGitIdentity = async (mode: "default" | "app" | "custom", name = customAuthorName, email = customAuthorEmail) => {
+    setIdentityBusy(true);
+    setError("");
+    try {
+      if (mode === "custom" && (!name.trim() || !email.trim())) {
+        setError("Custom Git identity needs both name and email");
+        setIdentityBusy(false);
+        return;
+      }
+      await updateProjectGitIdentity(project.id, mode === "custom"
+        ? { mode: "custom", author_name: name.trim(), author_email: email.trim() }
+        : { mode });
+      setIdentityMode(mode);
+      showToast(mode === "default" ? "Git identity: Default" : mode === "app" ? "Git identity: Pantheon Forge" : `Git identity: ${name.trim()}`);
+      await onRefresh();
+    } catch (err) {
+      setError(formatApiError(err, "Could not update Git identity").message);
+    } finally {
+      setIdentityBusy(false);
+    }
+  };
+
+  const runSync = async (repo?: string) => {
+    setBusy(repo ? `sync:${repo}` : "sync");
     setError("");
     setResult("");
     try {
-      const res = await syncSpace(project.id);
-      const sha = shortCommit(res.commit);
-      const label = res.updated === false ? "Already up to date" : `Updated${sha ? ` ${sha}` : ""}`;
-      setResult(label);
-      showToast(`Sync: ${label}`);
+      const res = await syncSpace(project.id, repo);
+      if (res.repos && res.repos.length > 1) {
+        const updatedCount = res.repos.filter((r) => r.updated).length;
+        const failedCount = res.repos.filter((r) => r.error).length;
+        const label = failedCount > 0
+          ? `Synced ${res.repos.length - failedCount}/${res.repos.length} repos (${failedCount} failed)`
+          : updatedCount > 0
+            ? `Updated ${updatedCount} of ${res.repos.length} repos`
+            : `All ${res.repos.length} repos up to date`;
+        setResult(label);
+        showToast(label);
+      } else {
+        const sha = shortCommit(res.commit || res.repos?.[0]?.commit);
+        const label = res.updated === false ? "Already up to date" : `Updated${sha ? ` ${sha}` : ""}`;
+        setResult(repo ? `${repo}: ${label}` : label);
+        showToast(`Sync: ${label}`);
+      }
       await onRefresh();
     } catch (err) {
       setError(formatApiError(err, "Could not sync this Space").message);
@@ -126,16 +190,26 @@ export default function SpaceActionsSheet({ project, changes, onClose, onRefresh
     }
   };
 
-  const runPush = async () => {
-    setBusy("push");
+  const runPush = async (repo?: string) => {
+    setBusy(repo ? `push:${repo}` : "push");
     setError("");
     setResult("");
     try {
-      const res = await pushSpace(project.id);
-      const sha = shortCommit(res.commit);
-      const label = res.up_to_date || res.pushed === false ? "Already up to date" : `Pushed${sha ? ` ${sha}` : ""}`;
-      setResult(label);
-      showToast(`Push: ${label}`);
+      const res = await pushSpace(project.id, repo);
+      if (res.repos && res.repos.length > 1) {
+        const pushedCount = res.repos.filter((r) => r.pushed).length;
+        const failedCount = res.repos.filter((r) => r.error).length;
+        const label = failedCount > 0
+          ? `Pushed ${pushedCount}/${res.repos.length} repos (${failedCount} failed)`
+          : `Pushed ${pushedCount} ${pushedCount === 1 ? "repo" : "repos"}`;
+        setResult(label);
+        showToast(label);
+      } else {
+        const sha = shortCommit(res.commit || res.repos?.[0]?.commit);
+        const label = res.up_to_date || res.pushed === false ? "Already up to date" : `Pushed${sha ? ` ${sha}` : ""}`;
+        setResult(repo ? `${repo}: ${label}` : label);
+        showToast(`Push: ${label}`);
+      }
       await onRefresh();
     } catch (err) {
       setError(formatApiError(err, "Could not push this Space").message);
@@ -150,13 +224,15 @@ export default function SpaceActionsSheet({ project, changes, onClose, onRefresh
       setError("A tag name is required");
       return;
     }
+    const targetRepo = isMulti ? (tagRepo || repos[0]?.name || "") : tagRepo;
     setBusy("tag");
     setError("");
     setResult("");
     try {
-      const res = await tagSpace(project.id, value, tagMessage.trim() || undefined);
+      const res = await tagSpace(project.id, value, tagMessage.trim() || undefined, targetRepo || undefined);
       const sha = shortCommit(res.commit);
-      setResult(`Tagged ${res.tag || value}${sha ? ` at ${sha}` : ""}`);
+      const targetLabel = res.repo ? `${res.repo} ` : "";
+      setResult(`Tagged ${targetLabel}${res.tag || value}${sha ? ` at ${sha}` : ""}`);
       showToast(`Tagged ${res.tag || value}`);
       setTag("");
       setTagMessage("");
@@ -164,6 +240,51 @@ export default function SpaceActionsSheet({ project, changes, onClose, onRefresh
       await onRefresh();
     } catch (err) {
       setError(formatApiError(err, "Could not tag this Space").message);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const handleAttachRepo = async () => {
+    const url = newRepoURL.trim();
+    if (!url) {
+      setError("Repository URL is required");
+      return;
+    }
+    setBusy("add-repo");
+    setError("");
+    setResult("");
+    try {
+      const res = await addProjectRepo(project.id, {
+        url,
+        ...(newRepoName.trim() ? { name: newRepoName.trim() } : {}),
+        ...(newRepoBranch.trim() ? { default_branch: newRepoBranch.trim() } : {}),
+      });
+      setNewRepoURL("");
+      setNewRepoName("");
+      setNewRepoBranch("");
+      setAddRepoOpen(false);
+      setResult(`Attached /workspace/${res.repo}`);
+      showToast(`Attached ${res.repo}`);
+      await onRefresh();
+    } catch (err) {
+      setError(formatApiError(err, "Could not attach repository").message);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const handleRemoveRepo = async (name: string) => {
+    setBusy(`rm:${name}`);
+    setError("");
+    setResult("");
+    try {
+      await removeProjectRepo(project.id, name);
+      setResult(`Detached ${name}`);
+      showToast(`Detached ${name}`);
+      await onRefresh();
+    } catch (err) {
+      setError(formatApiError(err, "Could not detach repository").message);
     } finally {
       setBusy("");
     }
@@ -194,15 +315,21 @@ export default function SpaceActionsSheet({ project, changes, onClose, onRefresh
       <div className="flex-1 min-h-0 cr-scroll p-4 space-y-4">
         <section className="space-y-2" aria-label="Git and release">
           <div className="grid grid-cols-3 gap-2">
-            <button type="button" className={actionClass} disabled={Boolean(busy)} onClick={() => void runSync()}>
+            <button type="button" className={actionClass} disabled={Boolean(busy) || repos.length === 0} onClick={() => void runSync()}>
               <RefreshCw size={17} className="text-[var(--oculus)]" aria-hidden="true" />
-              <span className="truncate">{busy === "sync" ? "Syncing" : "Sync"}</span>
+              <span className="truncate">{busy === "sync" ? "Syncing" : isMulti ? "Sync all" : "Sync"}</span>
             </button>
-            <button type="button" className={actionClass} disabled={Boolean(busy)} onClick={() => void runPush()}>
+            <button type="button" className={actionClass} disabled={Boolean(busy) || repos.length === 0} onClick={() => void runPush()}>
               <Upload size={17} className="text-[var(--oculus)]" aria-hidden="true" />
-              <span className="truncate">{busy === "push" ? "Pushing" : "Push"}</span>
+              <span className="truncate">{busy === "push" ? "Pushing" : isMulti ? "Push all" : "Push"}</span>
             </button>
-            <button type="button" className={`${actionClass} ${tagOpen ? "border-[var(--oculus)]/50 bg-[var(--oculus-dim)]" : ""}`} aria-pressed={tagOpen} disabled={Boolean(busy)} onClick={() => setTagOpen((value) => !value)}>
+            <button
+              type="button"
+              className={`${actionClass} ${tagOpen ? "border-[var(--oculus)]/50 bg-[var(--oculus-dim)]" : ""}`}
+              aria-pressed={tagOpen}
+              disabled={Boolean(busy) || repos.length === 0}
+              onClick={() => { if (!tagRepo && repos.length > 0) setTagRepo(repos[0].name); setTagOpen((value) => !value); }}
+            >
               <Tag size={17} className="text-[var(--oculus)]" aria-hidden="true" />
               <span className="truncate">Tag</span>
             </button>
@@ -210,6 +337,18 @@ export default function SpaceActionsSheet({ project, changes, onClose, onRefresh
 
           {tagOpen && (
             <form onSubmit={(e) => { e.preventDefault(); void runTag(); }} className="space-y-2 rounded-2xl border border-[var(--hairline)] bg-[var(--stone-0)] p-3">
+              {isMulti && (
+                <select
+                  value={tagRepo || repos[0]?.name || ""}
+                  onChange={(e) => setTagRepo(e.target.value)}
+                  aria-label="Target repository"
+                  className={fieldClass}
+                >
+                  {repos.map((r) => (
+                    <option key={r.name} value={r.name}>{r.name}</option>
+                  ))}
+                </select>
+              )}
               <input
                 value={tag}
                 onChange={(e) => { setTag(e.target.value); setError(""); }}
@@ -244,7 +383,134 @@ export default function SpaceActionsSheet({ project, changes, onClose, onRefresh
           )}
         </section>
 
-        <section className="space-y-2.5 rounded-2xl border border-[var(--hairline)] bg-[var(--stone-0)] p-3.5" aria-label="Space info">
+        <section className="space-y-2" aria-label="Repositories">
+          <div className="flex items-center justify-between px-1">
+            <h4 className="text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-secondary)]">
+              Repositories ({repos.length})
+            </h4>
+            <button
+              type="button"
+              onClick={() => setAddRepoOpen((v) => !v)}
+              className="cr-press inline-flex min-h-8 items-center gap-1 rounded-full border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-2.5 text-xs font-medium text-[var(--oculus)] hover:bg-[var(--stone-2)] cursor-pointer"
+            >
+              <Plus size={13} aria-hidden="true" />
+              <span>Add repo</span>
+            </button>
+          </div>
+
+          {addRepoOpen && (
+            <form onSubmit={(e) => { e.preventDefault(); void handleAttachRepo(); }} className="space-y-2 rounded-2xl border border-[var(--hairline)] bg-[var(--stone-0)] p-3">
+              <input
+                value={newRepoURL}
+                onChange={(e) => { setNewRepoURL(e.target.value); setError(""); }}
+                placeholder="https://github.com/org/repo.git"
+                aria-label="Repository URL"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                className={fieldClass}
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  value={newRepoName}
+                  onChange={(e) => setNewRepoName(e.target.value)}
+                  placeholder="Directory alias (optional)"
+                  aria-label="Repository alias"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  className={fieldClass}
+                />
+                <input
+                  value={newRepoBranch}
+                  onChange={(e) => setNewRepoBranch(e.target.value)}
+                  placeholder="Branch (main)"
+                  aria-label="Default branch"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  className={fieldClass}
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={busy === "add-repo"}
+                className="cr-press inline-flex min-h-10 w-full items-center justify-center rounded-full bg-[var(--oculus)] px-4 text-xs font-semibold text-[var(--oculus-ink)] cursor-pointer disabled:opacity-50"
+              >
+                {busy === "add-repo" ? "Attaching" : "Attach repository"}
+              </button>
+            </form>
+          )}
+
+          {repos.length === 0 ? (
+            <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--stone-0)] px-3.5 py-3 text-xs text-[var(--ink-secondary)]">
+              Internal Space repository only (notes, plans, scripts). Attach a Git repo whenever you need one.
+            </div>
+          ) : (
+            <div className="overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--stone-0)] divide-y divide-[var(--hairline)]">
+              {repos.map((r) => (
+                <div key={r.name} className="px-3.5 py-2.5 space-y-2 min-w-0">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <GitBranch size={14} className="shrink-0 text-[var(--oculus)]" aria-hidden="true" />
+                    <span className="font-mono text-xs font-semibold text-[var(--ink-primary)] shrink-0">{r.name}</span>
+                    <a
+                      href={r.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="min-w-0 flex-1 truncate text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                    >
+                      {r.url.replace(/^https?:\/\//, "")}
+                    </a>
+                    <a href={r.url} target="_blank" rel="noreferrer" aria-label={`Open ${r.name}`} className="shrink-0 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]">
+                      <ExternalLink size={12} aria-hidden="true" />
+                    </a>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={Boolean(busy)}
+                      onClick={() => void runSync(r.name)}
+                      className="cr-press inline-flex min-h-8 items-center gap-1 rounded-full border border-[var(--hairline)] bg-[var(--stone-1)] px-2.5 text-[11px] font-medium text-[var(--ink-primary)] hover:bg-[var(--stone-2)] cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw size={11} aria-hidden="true" />
+                      <span>{busy === `sync:${r.name}` ? "Syncing" : "Sync"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(busy)}
+                      onClick={() => void runPush(r.name)}
+                      className="cr-press inline-flex min-h-8 items-center gap-1 rounded-full border border-[var(--hairline)] bg-[var(--stone-1)] px-2.5 text-[11px] font-medium text-[var(--ink-primary)] hover:bg-[var(--stone-2)] cursor-pointer disabled:opacity-50"
+                    >
+                      <Upload size={11} aria-hidden="true" />
+                      <span>{busy === `push:${r.name}` ? "Pushing" : "Push"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(busy)}
+                      onClick={() => { setTagRepo(r.name); setTagOpen(true); }}
+                      className="cr-press inline-flex min-h-8 items-center gap-1 rounded-full border border-[var(--hairline)] bg-[var(--stone-1)] px-2.5 text-[11px] font-medium text-[var(--ink-primary)] hover:bg-[var(--stone-2)] cursor-pointer disabled:opacity-50"
+                    >
+                      <Tag size={11} aria-hidden="true" />
+                      <span>Tag</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(busy)}
+                      onClick={() => void handleRemoveRepo(r.name)}
+                      aria-label={`Detach ${r.name}`}
+                      className="ml-auto cr-press inline-flex min-h-8 items-center gap-1 rounded-full border border-[var(--hairline)] bg-[var(--stone-1)] px-2.5 text-[11px] font-medium text-[var(--ink-muted)] hover:border-[var(--crimson)]/40 hover:text-[var(--crimson)] cursor-pointer disabled:opacity-50"
+                    >
+                      <Trash2 size={11} aria-hidden="true" />
+                      <span>Detach</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="space-y-3 rounded-2xl border border-[var(--hairline)] bg-[var(--stone-0)] p-3.5" aria-label="Space info">
           <div className="flex min-w-0 items-center justify-between gap-2">
             <span className="min-w-0 truncate font-mono text-xs text-[var(--ink-secondary)]" title={project.id}>{project.id}</span>
             <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium ${PILL_CLASS.muted}`}>{spaceStageLabel(project)}</span>
@@ -275,18 +541,69 @@ export default function SpaceActionsSheet({ project, changes, onClose, onRefresh
             </div>
           </div>
 
-          {project.repo_url && (
-            <a
-              href={project.repo_url}
-              target="_blank"
-              rel="noreferrer"
-              className="cr-press flex min-h-10 min-w-0 items-center gap-2 rounded-xl border border-[var(--hairline)] bg-[var(--stone-1)] px-3 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
-            >
-              <GitBranch size={14} className="shrink-0" aria-hidden="true" />
-              <span className="min-w-0 flex-1 truncate">{project.repo_url.replace(/^https?:\/\//, "")}</span>
-              <ExternalLink size={13} className="shrink-0 opacity-70" aria-hidden="true" />
-            </a>
-          )}
+          <div className="space-y-1.5">
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-secondary)]">
+              <UserCheck size={12} aria-hidden="true" />
+              <span>Git Identity</span>
+            </span>
+            <div className="grid grid-cols-3 gap-1 rounded-xl bg-[var(--stone-2)] p-1" role="group" aria-label="Git commit identity">
+              {([["default", "Personal"], ["app", "Forge"], ["custom", "Custom"]] as const).map(([value, label]) => {
+                const active = identityMode === value;
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={active}
+                    disabled={identityBusy}
+                    onClick={() => {
+                      if (value === "custom") setIdentityMode("custom");
+                      else void saveGitIdentity(value);
+                    }}
+                    className={`cr-press inline-flex min-h-9 items-center justify-center rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                      active
+                        ? "bg-[var(--stone-1)] text-[var(--ink-primary)] shadow-xs"
+                        : "text-[var(--ink-secondary)]"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+            {identityMode === "custom" && (
+              <form
+                onSubmit={(e) => { e.preventDefault(); void saveGitIdentity("custom"); }}
+                className="space-y-2 pt-1"
+              >
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    value={customAuthorName}
+                    onChange={(e) => setCustomAuthorName(e.target.value)}
+                    placeholder="Author name"
+                    aria-label="Git author name"
+                    className={fieldClass}
+                  />
+                  <input
+                    value={customAuthorEmail}
+                    onChange={(e) => setCustomAuthorEmail(e.target.value)}
+                    placeholder="author@domain.com"
+                    aria-label="Git author email"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    className={fieldClass}
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={identityBusy}
+                  className="cr-press inline-flex min-h-9 w-full items-center justify-center rounded-full bg-[var(--oculus)] px-3 text-xs font-semibold text-[var(--oculus-ink)] cursor-pointer disabled:opacity-50"
+                >
+                  {identityBusy ? "Saving" : "Save Git identity"}
+                </button>
+              </form>
+            )}
+          </div>
 
           {project.live_url && (
             <a
