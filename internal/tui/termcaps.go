@@ -5,10 +5,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 
-	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
 )
@@ -60,9 +61,6 @@ func SetColorProfile(p termenv.Profile) {
 	// Termenv's ASCII profile strips emphasis too. Keep it until the writer removes color.
 	lipgloss.SetColorProfile(pick(p == termenv.Ascii, termenv.ANSI, p))
 	if changed {
-		glamourPoolMu.Lock()
-		clear(glamourPools)
-		glamourPoolMu.Unlock()
 		cachedDarkTheme, cachedLightTheme = buildTheme(darkPalette, nil), buildTheme(lightPalette, nil)
 	}
 }
@@ -160,12 +158,56 @@ func (t *TerminalWriter) Write(p []byte) (int, error) {
 		t.parked = true
 	}
 	buf = append(buf, SyncOutputEnd...)
-	profile := pick(ColorProfile() == termenv.Ascii, colorprofile.ASCII, colorprofile.TrueColor)
-	writer := colorprofile.Writer{Forward: t.w, Profile: profile}
-	if _, err := writer.Write(buf); err != nil {
+	out := buf
+	if ColorProfile() == termenv.Ascii {
+		out = stripColorSGR(buf)
+	}
+	if _, err := t.w.Write(out); err != nil {
 		return 0, err
 	}
 	return len(p), nil
+}
+
+var sgrSeqRe = regexp.MustCompile(`\x1b\[([0-9;]*)m`)
+
+// stripColorSGR removes ANSI foreground and background color parameters while keeping
+// emphasis attributes (bold, dim, italic, underline, reverse) for NO_COLOR mode.
+func stripColorSGR(in []byte) []byte {
+	return sgrSeqRe.ReplaceAllFunc(in, func(seq []byte) []byte {
+		inner := string(seq[2 : len(seq)-1])
+		if inner == "" {
+			return seq
+		}
+		parts := strings.Split(inner, ";")
+		kept := make([]string, 0, len(parts))
+		for i := 0; i < len(parts); i++ {
+			code, err := strconv.Atoi(parts[i])
+			if err != nil {
+				continue
+			}
+			switch {
+			case code == 38 || code == 48:
+				if i+1 < len(parts) {
+					switch parts[i+1] {
+					case "5":
+						i += 2
+					case "2":
+						i += 4
+					}
+				}
+			case (code >= 30 && code <= 37) || (code >= 40 && code <= 47) ||
+				(code >= 90 && code <= 97) || (code >= 100 && code <= 107) ||
+				code == 39 || code == 49:
+				// Strip color code.
+			default:
+				kept = append(kept, parts[i])
+			}
+		}
+		if len(kept) == 0 {
+			return nil
+		}
+		return []byte("\x1b[" + strings.Join(kept, ";") + "m")
+	})
 }
 
 // leavesAltScreen reports whether a write restores the main screen, after which the cursor

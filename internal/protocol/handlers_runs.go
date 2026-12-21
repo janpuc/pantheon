@@ -336,26 +336,6 @@ func (s *Server) handleGetScoreboard() http.HandlerFunc {
 	})
 }
 
-func (s *Server) handleCompareVote() http.HandlerFunc {
-	return jsonEP(http.StatusOK, func(r *http.Request, req struct{ Role, Model string }) (any, error) {
-		if strings.TrimSpace(req.Model) == "" {
-			return nil, errStatus(http.StatusBadRequest, "model is required")
-		}
-		if err := s.Brain.Store.RecordCompareWin(r.Context(), req.Role, req.Model); err != nil {
-			return nil, err
-		}
-		s.Broker.Publish("STATE_DELTA", map[string]any{"entity": "scoreboard", "compare_win_model": req.Model})
-		return map[string]any{"recorded": true, "role": req.Role, "model": req.Model}, nil
-	})
-}
-
-func (s *Server) handleCreateEvaluation() http.HandlerFunc {
-	return jsonEP(http.StatusCreated, func(r *http.Request, e brain.Evaluation) (any, error) {
-		e.ProjectID = firstNonEmptyStr(e.ProjectID, "global")
-		return e, s.Brain.Store.CreateEvaluation(r.Context(), &e)
-	})
-}
-
 func parseLimitQuery(r *http.Request, def int) int {
 	if n, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("limit"))); err == nil && n > 0 {
 		return n

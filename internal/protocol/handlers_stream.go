@@ -875,32 +875,6 @@ func (s *Server) wireLocalBridgeContext(ctx context.Context, lc *localContext) (
 	return codemode.WithLocalBridge(ctx, bridge), mcpURL, buildRemoteVsLocalSystemPrompt(lc)
 }
 
-func (s *Server) handleAGUIStream(w http.ResponseWriter, r *http.Request) {
-	sendSSE, sendRaw, ok := startSSE(w)
-	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
-		return
-	}
-	ch := s.Broker.Subscribe()
-	defer s.Broker.Unsubscribe(ch)
-	sendSSE("STATE_SNAPSHOT", AGUIEvent{
-		Type: "STATE_SNAPSHOT", Timestamp: time.Now().UTC().UnixMilli(),
-		Data: map[string]any{"foreground_model": s.Router.ForegroundModel(), "status_line": s.Router.StatusLine(r.Context())},
-	})
-	ping := time.NewTicker(20 * time.Second)
-	defer ping.Stop()
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case <-ping.C:
-			sendRaw(": ping\n\n")
-		case ev := <-ch:
-			sendSSE(ev.Type, ev)
-		}
-	}
-}
-
 // --- Multimodal image artifact hydration ---
 
 // chatHistoryEvents is how many conversation events of this place the chat model reads,

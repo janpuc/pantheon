@@ -79,14 +79,14 @@ func TestPerformanceMiddlewareAndHeaders(t *testing.T) {
 		t.Fatalf("unmarshal gunzipped openapi: %v", err)
 	}
 	paths, _ := spec["paths"].(map[string]any)
-	if len(paths) < 61 {
-		t.Fatalf("expected >=61 OpenAPI paths, got %d", len(paths))
+	if len(paths) < 55 {
+		t.Fatalf("expected >=55 OpenAPI paths, got %d", len(paths))
 	}
 
-	// 2. Gzip strictly skips SSE streams (/api/v1/agui/stream).
+	// 2. Gzip strictly skips SSE streams (/api/v1/events).
 	sseCtx, cancel := context.WithCancel(ctx)
 	cancel()
-	sseReq := httptest.NewRequest(http.MethodGet, "/api/v1/agui/stream", nil).WithContext(sseCtx)
+	sseReq := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil).WithContext(sseCtx)
 	sseReq.Header.Set("Accept-Encoding", "gzip")
 	sseReq.Header.Set("Accept", "text/event-stream")
 	sseRR := httptest.NewRecorder()

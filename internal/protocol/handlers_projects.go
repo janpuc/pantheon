@@ -54,11 +54,10 @@ func (s *Server) loadProjectDetail(ctx context.Context, id string, full bool) (m
 	s.applyNextAction(ctx, proj)
 	out := map[string]any{"project": proj, "tasks": nonNil(tasks), "claims": nonNil(claims), "runs": nonNil(runs)}
 	if full {
-		recipes, _ := s.Brain.Store.ListRecipes(ctx, true)
 		compiled, _ := s.Brain.Store.GetCompiledContext(ctx, "project:"+id)
 		policies, _ := s.Router.EffectivePolicies(ctx, id)
 		s.addCostHints(policies, s.quotaSnapshot())
-		out["recipes"], out["compiled_context"], out["policies"] = nonNil(recipes), compiled, nonNil(policies)
+		out["compiled_context"], out["policies"] = compiled, nonNil(policies)
 	}
 	return out, nil
 }

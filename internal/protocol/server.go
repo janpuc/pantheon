@@ -372,7 +372,6 @@ func (s *Server) Handler() http.Handler {
 		{"micro.tab_title", "POST /api/v1/micro/tab-title", "Generate a concise 2 to 4 word semantic terminal tab title", s.handleMicroTabTitle(), nil, ps("prompt|User prompt", "reply_snippet|Assistant reply snippet", "project|Optional mounted project ID")},
 		{"stream.promote", "POST /api/v1/stream/promote", "Promote an ephemeral Side-Peek exchange into the main Stream", s.handlePromotePeek(), nil, ps("session_id|Session ID (default 'default')", "project_id|Optional mounted project ID", "question|Single turn question (optional if turns array is supplied)", "answer|Single turn answer (optional if turns array is supplied)", "model|Optional model ID", "role|Optional work role", "turns|array|Ordered list of {question, answer, model, role} Side-Peek turns to append")},
 		{"stream.local_cmd", "POST /api/v1/stream/local-cmd", "Record a local shell command and output in Stream history for the Mouth", s.handleLocalCmd(), nil, ps("session_id|Session ID (default 'default')", "project_id|Optional mounted project ID", "command*|Shell command executed locally", "cwd|Local working directory", "exit_code|integer|Process exit status code", "duration_ms|integer|Execution duration in milliseconds", "output|Combined stdout/stderr output (capped at 32 KiB)", "truncated|boolean|Whether output was truncated")},
-		{"stream.agui", "GET /api/v1/agui/stream", "Subscribe to live server-sent events", s.handleAGUIStream, nil, nil},
 		{"realtime.stream", "GET /api/v1/realtime", "Subscribe to realtime state-change pulse events", s.handleRealtime, nil, nil},
 
 		{"runs.list", "GET /api/v1/runs", "List worker runs", listEP("runs", func(r *http.Request) ([]brain.Run, error) {
@@ -468,10 +467,6 @@ func (s *Server) Handler() http.Handler {
 		{"models.quotas", "GET /api/v1/tanks", "List configured models, quota pools, and spend", s.tanksSnapshotHandler(false), ps("all|boolean|Include unconfigured and untiered models"), nil},
 		{"models.select", "POST /api/v1/tanks/select", "Select foreground chat model", s.handleSelectModel(), nil, ps("model*|Logical model ID")},
 		{"models.refresh", "POST /api/v1/tanks/refresh", "Trigger on-demand refresh of all quota probes", s.tanksSnapshotHandler(true), nil, nil},
-		{"models.evaluations", "GET /api/v1/evaluations", "List recorded model evaluations", listEP("evaluations", func(r *http.Request) ([]brain.Evaluation, error) {
-			return s.Brain.Store.ListEvaluations(r.Context(), r.URL.Query().Get("project_id"))
-		}), nil, nil},
-		{"models.evaluate", "POST /api/v1/evaluations", "Record a model evaluation", s.handleCreateEvaluation(), nil, nil},
 
 		{"brain.claims", "GET /api/v1/brain/claims", "List stored message board notes", listEP("claims", func(r *http.Request) ([]brain.Claim, error) {
 			q := r.URL.Query()
@@ -660,7 +655,6 @@ func (s *Server) wrapMiddleware(next http.Handler) http.Handler {
 			!strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream") &&
 			!strings.HasPrefix(r.URL.Path, "/git/") &&
 			!strings.HasPrefix(r.URL.Path, "/api/v1/blobs") &&
-			r.URL.Path != "/api/v1/agui/stream" &&
 			r.URL.Path != "/api/v1/realtime" &&
 			r.URL.Path != "/api/v1/events"
 		rw := &respWriter{ResponseWriter: w, status: http.StatusOK, allowGzip: allowGzip}
@@ -673,7 +667,7 @@ func (s *Server) wrapMiddleware(next http.Handler) http.Handler {
 			s.Metrics.HTTPRequests.WithLabelValues(r.Method, normalizeMetricPath(r.URL.Path), strconv.Itoa(rw.status)).Inc()
 		}
 		if r.URL.Path != "/healthz" && r.URL.Path != "/readyz" && r.URL.Path != "/metrics" &&
-			r.URL.Path != "/api/v1/realtime" && r.URL.Path != "/api/v1/agui/stream" && r.URL.Path != "/api/v1/events" {
+			r.URL.Path != "/api/v1/realtime" && r.URL.Path != "/api/v1/events" {
 			if rw.status >= 500 {
 				s.Logger.Error("http_request", "trace_id", tc.TraceID, "method", r.Method, "path", redact.RedactText(r.URL.Path), "status", rw.status, "duration_ms", dur.Milliseconds())
 			} else if rw.status >= 400 {

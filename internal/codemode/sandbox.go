@@ -692,19 +692,6 @@ func (e *Engine) DiscoverAPIs(ctx context.Context, query string, namespaces []st
 		}
 		b.WriteByte('\n')
 	}
-	if e.Brain != nil {
-		if recipes, err := e.Brain.Store.ListRecipes(ctx, true); err == nil && len(recipes) > 0 {
-			b.WriteString("\ndeclare const recipes: {\n")
-			for _, r := range recipes {
-				sig := r.TypeScriptSig
-				if sig == "" {
-					sig = r.Name + "(args?: any): any"
-				}
-				fmt.Fprintf(&b, "  // %s\n  %s;\n", r.Description, sig)
-			}
-			b.WriteString("};\n")
-		}
-	}
 	return LimitModelToolResult(b.String()), nil
 }
 
@@ -2003,14 +1990,6 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			mcpServersJSON = string(b)
 		}
 	}
-	var recipeSetup strings.Builder
-	if hasBrain {
-		if recipes, err := e.Brain.Store.ListRecipes(ctx, true); err == nil {
-			for _, r := range recipes {
-				fmt.Fprintf(&recipeSetup, "recipes[%q] = function(args) { %s };\n", r.Name, r.CodeJS)
-			}
-		}
-	}
 
 	prelude := fmt.Sprintf(`
 const __pantheonFmt = v => {
@@ -2032,9 +2011,7 @@ const __makeMCP = s => new Proxy({}, { get: (_, t) => typeof t === "string" ? (a
 const __mcpTarget = { call: (s, t, a) => __bridge_mcp_host("call", JSON.stringify([s, t, a || {}])), discover: q => __bridge_mcp_host("discover", JSON.stringify([q || ""])) };
 for (const s of %s) { if (s && !(s in __mcpTarget)) __mcpTarget[s] = __makeMCP(s); }
 globalThis.mcp = new Proxy(__mcpTarget, { get: (t, p) => p in t ? t[p] : (typeof p === "string" ? __makeMCP(p) : undefined) });
-globalThis.recipes = {};
-%s
-`, setup.String(), mcpServersJSON, recipeSetup.String())
+`, setup.String(), mcpServersJSON)
 
 	if _, err := jsCtx.Eval("prelude.js", qjs.Code(prelude)); err != nil {
 		return fmt.Errorf("init isolate prelude: %w", err)

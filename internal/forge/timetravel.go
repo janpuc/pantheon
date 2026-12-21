@@ -3,6 +3,7 @@ package forge
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -12,7 +13,6 @@ import (
 
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/fabric"
-	"github.com/zeebo/blake3"
 )
 
 // FreezeInput configures a Freeze-Time workspace checkpoint capture for a Forge Change.
@@ -94,7 +94,7 @@ func (m *Manager) FreezeChange(ctx context.Context, changeID string, blobs *fabr
 		blake3Hash = meta.Hash
 		sizeBytes = meta.SizeBytes
 	} else {
-		sum := blake3.Sum256(blobPayload)
+		sum := sha256.Sum256(blobPayload)
 		blake3Hash = hex.EncodeToString(sum[:])
 		sizeBytes = int64(len(blobPayload))
 	}
