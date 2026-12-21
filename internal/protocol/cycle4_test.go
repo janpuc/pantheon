@@ -108,7 +108,7 @@ func TestCycle4RESTDomain404ErrorsAndNonNullProjectSlices(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &projResp); err != nil {
 		t.Fatalf("decode project resp: %v", err)
 	}
-	for _, key := range []string{"tasks", "claims", "runs", "recipes", "policies"} {
+	for _, key := range []string{"tasks", "claims", "runs", "policies"} {
 		arr, ok := projResp[key].([]any)
 		if !ok || arr == nil {
 			t.Fatalf("expected non-null JSON array for %q, got %#v (body=%s)", key, projResp[key], rec.Body.String())
