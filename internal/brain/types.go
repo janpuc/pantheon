@@ -83,6 +83,15 @@ type ProjectRepo struct {
 	Role          string `json:"role,omitempty"`
 }
 
+// GitIdentity configures the Git commit author and committer for a Space or server default.
+type GitIdentity struct {
+	Mode           string `json:"mode,omitempty" yaml:"mode,omitempty"` // default | app | custom
+	AuthorName     string `json:"author_name,omitempty" yaml:"authorName,omitempty"`
+	AuthorEmail    string `json:"author_email,omitempty" yaml:"authorEmail,omitempty"`
+	CommitterName  string `json:"committer_name,omitempty" yaml:"committerName,omitempty"`
+	CommitterEmail string `json:"committer_email,omitempty" yaml:"committerEmail,omitempty"`
+}
+
 type ProjectManifest struct {
 	Repos               []ProjectRepo `json:"repos,omitempty"`
 	Sensors             []SensorSpec  `json:"sensors,omitempty"`
@@ -94,6 +103,7 @@ type ProjectManifest struct {
 	DefaultModel        string        `json:"default_model,omitempty"`
 	WorkerImage         string        `json:"worker_image,omitempty"`
 	Toolchains          []string      `json:"toolchains,omitempty"`
+	GitIdentity         *GitIdentity  `json:"git_identity,omitempty"`
 }
 
 // NormalizeMCPRouteName canonicalizes an MCP route or server name for allowlist checks.

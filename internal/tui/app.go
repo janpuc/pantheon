@@ -424,6 +424,14 @@ func (m Model) foregroundModel() string {
 		return m.paneModel
 	}
 	if m.status != nil {
+		if m.project != "" && m.status.SpaceModels != nil {
+			if sm := strings.TrimSpace(m.status.SpaceModels[m.project]); sm != "" {
+				return sm
+			}
+		}
+		if m.status.GlobalForegroundModel != "" {
+			return m.status.GlobalForegroundModel
+		}
 		return m.status.ForegroundModel
 	}
 	return ""
@@ -530,6 +538,13 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleV2Steer(msg)
 	case v2AnswerMsg:
 		return m.handleV2Answer(msg)
+	case modelSelectResultMsg:
+		if msg.err != nil {
+			m.paneModel = ""
+			return m, tea.Batch(m.setNotice("Could not save model: "+msg.err.Error(), noticeTTL), m.cmdFetchStatus())
+		}
+		m.paneModel = ""
+		return m, m.cmdFetchStatus()
 	case inlineImageLoadedMsg:
 		if m.kittyFetching != nil {
 			delete(m.kittyFetching, msg.key)
@@ -1405,7 +1420,7 @@ func (m Model) mountProject(projectID string) (tea.Model, tea.Cmd) {
 		m.lastOtherSpace = m.project
 	}
 	m.trail = m.lastExchange()
-	m.project, m.semanticTitle = projectID, ""
+	m.project, m.semanticTitle, m.paneModel = projectID, "", ""
 	m.items, m.history, m.spaceDetail = nil, nil, nil
 	m.historyIdx, m.cardIdx, m.cardSelected = -1, -1, false
 	m.leaveQuestion()
@@ -2126,6 +2141,12 @@ func (m Model) handleRealtimePulse(msg realtimePulseMsg) (tea.Model, tea.Cmd) {
 			}
 			if sp.ForegroundModel != "" {
 				m.status.ForegroundModel = sp.ForegroundModel
+			}
+			if sp.GlobalForegroundModel != "" {
+				m.status.GlobalForegroundModel = sp.GlobalForegroundModel
+			}
+			if sp.SpaceModels != nil {
+				m.status.SpaceModels = sp.SpaceModels
 			}
 			if prevModel != m.status.ForegroundModel || m.status.Counters != nil {
 				cmds = append(cmds, m.cmdFetchStatus())

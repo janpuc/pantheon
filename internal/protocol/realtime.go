@@ -182,6 +182,7 @@ func (s *Server) broadcastStatusChange(p map[string]any) {
 		"quotas": p["quotas"], "counters": p["counters"], "inbox_open_count": p["inbox_open_count"],
 		"project_count": p["project_count"], "active_runs": p["active_runs"], "low_pool_warning": p["low_pool_warning"],
 		"foreground_model": p["foreground_model"], "display_name": p["display_name"],
+		"global_foreground_model": p["global_foreground_model"], "space_models": p["space_models"],
 	})
 	if err != nil {
 		return

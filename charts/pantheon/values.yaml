@@ -155,6 +155,10 @@ git:
   provider: github # github | gitea | forgejo
   host: ""
   apiBase: ""
+  authorName: ""
+  authorEmail: ""
+  committerName: ""
+  committerEmail: ""
   tokenSecretRef:
     name: ""
     key: token

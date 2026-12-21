@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -347,6 +348,8 @@ func (s *Server) collectStatusSnapshot(ctx context.Context, probes *statusProbeR
 		}
 		s.addCostHints(policies, snap)
 		p["foreground_model"], p["display_name"] = fg, s.Router.DisplayName(fg)
+		p["global_foreground_model"] = fg
+		p["space_models"] = s.Router.SpaceChatModels(ctx)
 		p["status_line"], p["tanks"], p["usage"], p["policies"] = s.statusLine(fg, filtered), filtered, s.enrichedTankUsage(ctx), policies
 		p["quotas"], p["low_pool_warning"] = s.describePools(snap, policies, fg), s.describeLowPool(snap, policies, fg)
 	}
@@ -478,10 +481,21 @@ func (s *Server) statusPayloadForRequest(r *http.Request) map[string]any {
 		p["tanks"] = snapshot.allTanks
 	}
 	sid := firstNonEmptyStr(q.Get("session_id"), "default")
+	pid := strings.TrimSpace(q.Get("project_id"))
+	if pid != "" {
+		if sm, ok := p["space_models"].(map[string]string); ok {
+			if m, exists := sm[pid]; exists && m != "" {
+				p["foreground_model"] = m
+				if s.Router != nil {
+					p["display_name"] = s.Router.DisplayName(m)
+				}
+			}
+		}
+	}
 	p["timezone"] = s.rememberClientLocation(r, sid, "").String()
 	p["context"] = nil
 	if contexts := s.status.contexts.Load(); contexts != nil {
-		if c, ok := (*contexts)[statusScope{sid, q.Get("project_id")}]; ok {
+		if c, ok := (*contexts)[statusScope{sid, pid}]; ok {
 			p["context"] = c
 		}
 	}

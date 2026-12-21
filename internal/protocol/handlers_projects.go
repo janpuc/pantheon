@@ -213,18 +213,29 @@ func nonNilStrings(in []string) []string {
 
 func (s *Server) handlePatchProject() http.HandlerFunc {
 	return jsonEP(http.StatusOK, func(r *http.Request, req struct {
-		Name                *string   `json:"name"`
-		RepoURL             *string   `json:"repo_url"`
-		DefaultBranch       *string   `json:"default_branch"`
-		Stage               *string   `json:"stage"`
-		AllowedMCPRoutes    *[]string `json:"allowed_mcp_routes"`
-		Routes              *[]string `json:"routes"`
-		MCPRoutesConfigured *bool     `json:"mcp_routes_configured"`
+		Name                *string            `json:"name"`
+		RepoURL             *string            `json:"repo_url"`
+		DefaultBranch       *string            `json:"default_branch"`
+		Stage               *string            `json:"stage"`
+		AllowedMCPRoutes    *[]string          `json:"allowed_mcp_routes"`
+		Routes              *[]string          `json:"routes"`
+		MCPRoutesConfigured *bool              `json:"mcp_routes_configured"`
+		GitIdentity         *brain.GitIdentity `json:"git_identity"`
 	}) (any, error) {
 		id := r.PathValue("id")
 		project, err := s.Brain.Store.GetProject(r.Context(), id)
 		if err != nil {
 			return nil, wrapNotFound(err, "project", id, http.StatusBadRequest)
+		}
+		if req.GitIdentity != nil {
+			mode := strings.ToLower(strings.TrimSpace(req.GitIdentity.Mode))
+			if mode == "default" && strings.TrimSpace(req.GitIdentity.AuthorName) == "" && strings.TrimSpace(req.GitIdentity.AuthorEmail) == "" {
+				project.Manifest.GitIdentity = nil
+			} else {
+				gi := *req.GitIdentity
+				gi.Mode = mode
+				project.Manifest.GitIdentity = &gi
+			}
 		}
 		if req.Name != nil {
 			if name := strings.TrimSpace(*req.Name); name != "" {

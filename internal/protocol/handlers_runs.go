@@ -264,14 +264,47 @@ func (s *Server) serveArtifact(w http.ResponseWriter, r *http.Request, download 
 }
 
 func (s *Server) handleSelectModel() http.HandlerFunc {
-	return jsonEP(http.StatusOK, func(r *http.Request, req struct{ Model string }) (any, error) {
-		if strings.TrimSpace(req.Model) == "" {
-			return nil, errStatus(http.StatusBadRequest, "model is required")
+	return jsonEP(http.StatusOK, func(r *http.Request, req struct {
+		Model     string `json:"model"`
+		ProjectID string `json:"project_id"`
+		Clear     bool   `json:"clear"`
+	}) (any, error) {
+		pid := strings.TrimSpace(req.ProjectID)
+		model := strings.TrimSpace(req.Model)
+		if pid != "" {
+			scope := "project:" + pid
+			if req.Clear || model == "" {
+				if err := s.Router.ClearPolicy(r.Context(), scope, router.RoleChat); err != nil {
+					return nil, wrapErr(http.StatusInternalServerError, err)
+				}
+			} else {
+				if _, err := s.Router.SavePolicy(r.Context(), scope, router.RoleChat, model, nil, true); err != nil {
+					return nil, wrapErr(http.StatusInternalServerError, err)
+				}
+			}
+		} else {
+			if model == "" {
+				return nil, errStatus(http.StatusBadRequest, "model is required")
+			}
+			if _, err := s.Router.SavePolicy(r.Context(), "global", router.RoleChat, model, nil, true); err != nil {
+				return nil, wrapErr(http.StatusInternalServerError, err)
+			}
+			s.Router.SetForegroundModel(model)
 		}
-		s.Router.SetForegroundModel(req.Model)
-		_, _ = s.Router.SavePolicy(r.Context(), "global", router.RoleChat, req.Model, nil, true)
 		s.markStatusDirty()
-		payload := map[string]any{"foreground_model": s.Router.ForegroundModel(), "status_line": s.Router.StatusLine(r.Context())}
+		spaceModels := s.Router.SpaceChatModels(r.Context())
+		effective := s.Router.ForegroundModel()
+		if pid != "" {
+			if sm, ok := spaceModels[pid]; ok && sm != "" {
+				effective = sm
+			}
+		}
+		payload := map[string]any{
+			"foreground_model": effective,
+			"project_id":       pid,
+			"space_models":     spaceModels,
+			"status_line":      s.Router.StatusLine(r.Context()),
+		}
 		s.Broker.Publish("STATE_DELTA", payload)
 		return payload, nil
 	})

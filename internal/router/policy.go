@@ -369,6 +369,37 @@ func (r *Router) SavePolicy(ctx context.Context, scope string, role Role, primar
 	return nil, fmt.Errorf("policy not found after save")
 }
 
+// ClearPolicy deletes a persisted scope override (e.g. project:<id> chat model) so it inherits its parent scope.
+func (r *Router) ClearPolicy(ctx context.Context, scope string, role Role) error {
+	normRole := NormalizeRole(role)
+	if !ValidWorkRole(normRole) {
+		return fmt.Errorf("invalid work role %q", role)
+	}
+	scope = strings.TrimSpace(scope)
+	if scope == "" || scope == "global" {
+		return fmt.Errorf("cannot clear global policy")
+	}
+	if !strings.HasPrefix(scope, "project:") {
+		scope = "project:" + scope
+	}
+	if r.store == nil {
+		return nil
+	}
+	return r.store.DeleteModelPolicy(ctx, scope, string(normRole))
+}
+
+// SpaceChatModels returns all persisted per-Space chat model overrides keyed by space ID.
+func (r *Router) SpaceChatModels(ctx context.Context) map[string]string {
+	if r == nil || r.store == nil {
+		return map[string]string{}
+	}
+	m, err := r.store.ListSpaceChatModels(ctx)
+	if err != nil || m == nil {
+		return map[string]string{}
+	}
+	return m
+}
+
 func pinnedChatDecision(model, reason, effort string, tank *brain.Tank, hint string) RouteDecision {
 	dec := RouteDecision{Role: RoleChat, Model: model, Effort: effort, Tank: tank, Reason: reason}
 	if tank != nil && tank.RemainingPct <= 0 {

@@ -68,6 +68,25 @@ func (s *Store) ListModelPolicies(ctx context.Context, scope string) ([]ModelPol
 		}, filterCond{"scope = ?", sc, sc != ""})
 }
 
+func (s *Store) ListSpaceChatModels(ctx context.Context) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, s.rebind(`SELECT scope, primary_model FROM model_policies WHERE scope LIKE 'project:%' AND role = 'chat' AND primary_model != ''`))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]string)
+	for rows.Next() {
+		var scope, model string
+		if err := rows.Scan(&scope, &model); err != nil {
+			return nil, err
+		}
+		if spaceID := strings.TrimPrefix(strings.TrimSpace(scope), "project:"); spaceID != "" && strings.TrimSpace(model) != "" {
+			out[spaceID] = strings.TrimSpace(model)
+		}
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) DeleteModelPolicy(ctx context.Context, scope, role string) error {
 	return s.execErr(ctx, `DELETE FROM model_policies WHERE scope = ? AND role = ?`, strings.TrimSpace(scope), strings.ToLower(strings.TrimSpace(role)))
 }

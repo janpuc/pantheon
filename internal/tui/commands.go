@@ -50,11 +50,47 @@ func slashAction(name string) string {
 	return ""
 }
 
-// setPaneModel picks the chat model for this pane only. Other panes and devices keep theirs.
+type modelSelectResultMsg struct {
+	model   string
+	spaceID string
+	err     error
+}
+
+// setPaneModel persists the chat model for the current Space (or global Stream when outside a Space)
+// so Web, iOS, and TUI stay in sync across restarts.
 func (m Model) setPaneModel(model string) (tea.Model, tea.Cmd) {
-	m.paneModel = strings.TrimSpace(model)
+	chosen := strings.TrimSpace(model)
+	m.paneModel = chosen
+	if m.status != nil {
+		if m.project != "" {
+			if m.status.SpaceModels == nil {
+				m.status.SpaceModels = map[string]string{}
+			}
+			if chosen == "" {
+				delete(m.status.SpaceModels, m.project)
+			} else {
+				m.status.SpaceModels[m.project] = chosen
+			}
+		} else if chosen != "" {
+			m.status.ForegroundModel = chosen
+			m.status.GlobalForegroundModel = chosen
+		}
+	}
 	m.syncProgramStatus()
-	return m, m.setNotice("This pane talks to "+m.displayModelName(m.paneModel), noticeTTL)
+	target := "Stream"
+	if m.project != "" {
+		target = m.project
+	}
+	notice := m.setNotice(target+" talks to "+m.displayModelName(chosen), noticeTTL)
+	if m.client == nil || chosen == "" {
+		return m, notice
+	}
+	spaceID := m.project
+	persist := withTimeoutCmd(8*time.Second, func(ctx context.Context) tea.Msg {
+		err := m.client.SelectModel(ctx, chosen, spaceID, false)
+		return modelSelectResultMsg{model: chosen, spaceID: spaceID, err: err}
+	})
+	return m, tea.Batch(notice, persist)
 }
 
 // fuzzyMatchPositions reports the rune positions of query inside text when query is a

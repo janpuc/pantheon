@@ -115,9 +115,11 @@ type ContextMeter struct {
 }
 
 type StatusPayload struct {
-	Version         string                   `json:"version"`
-	ForegroundModel string                   `json:"foreground_model"`
-	Tanks           []EnrichedTank           `json:"tanks"`
+	Version               string                   `json:"version"`
+	ForegroundModel       string                   `json:"foreground_model"`
+	GlobalForegroundModel string                   `json:"global_foreground_model,omitempty"`
+	SpaceModels           map[string]string        `json:"space_models,omitempty"`
+	Tanks                 []EnrichedTank           `json:"tanks"`
 	Quotas          []usage.PlanQuota        `json:"quotas"`
 	Usage           []TankUsageLedger        `json:"usage"`
 	InboxOpenCount  int                      `json:"inbox_open_count"`
@@ -281,12 +283,14 @@ type RealtimePulse struct {
 // StatusPulse is the part of the status snapshot the server pushes when it changes, so
 // clients do not poll for counters, quotas or the Mouth model.
 type StatusPulse struct {
-	Quotas          []usage.PlanQuota  `json:"quotas"`
-	Counters        *AttentionCounters `json:"counters"`
-	LowPoolWarning  *LowPoolWarning    `json:"low_pool_warning"`
-	InboxOpenCount  *int               `json:"inbox_open_count"`
-	ActiveRuns      *int               `json:"active_runs"`
-	ForegroundModel string             `json:"foreground_model"`
+	Quotas                []usage.PlanQuota  `json:"quotas"`
+	Counters              *AttentionCounters `json:"counters"`
+	LowPoolWarning        *LowPoolWarning    `json:"low_pool_warning"`
+	InboxOpenCount        *int               `json:"inbox_open_count"`
+	ActiveRuns            *int               `json:"active_runs"`
+	ForegroundModel       string             `json:"foreground_model"`
+	GlobalForegroundModel string             `json:"global_foreground_model,omitempty"`
+	SpaceModels           map[string]string  `json:"space_models,omitempty"`
 }
 
 type SuggestRequest = localai.CompleteRequest
@@ -1440,4 +1444,14 @@ func decodeV2EventStream(ctx context.Context, r io.Reader, ch chan<- V2Event, la
 		}
 	}
 	return scanner.Err()
+}
+
+// SelectModel persists a chat model choice for projectID (or global Stream when projectID is empty).
+func (c *Client) SelectModel(ctx context.Context, model, projectID string, clear bool) error {
+	body := map[string]any{
+		"model":      strings.TrimSpace(model),
+		"project_id": strings.TrimSpace(projectID),
+		"clear":      clear,
+	}
+	return c.post(ctx, "/api/v1/tanks/select", body)
 }

@@ -198,7 +198,8 @@ func (m *Manager) landChange(ctx context.Context, changeID, actor, repairOf, rep
 			return fmt.Errorf("read pre-land head: %w", err)
 		}
 
-		postOpID, err := commitChangeToMain(ctx, repoPath, preOpID, ch)
+		identity := m.resolveGitIdentity(ctx, ch.SpaceID)
+		postOpID, err := commitChangeToMain(ctx, repoPath, preOpID, ch, identity)
 		if err != nil {
 			return err
 		}
@@ -389,8 +390,15 @@ func isSyntheticSeedCommit(ctx context.Context, repoPath, spaceID, commit string
 	if fields := strings.Fields(string(parents)); len(fields) != 1 {
 		return false
 	}
+	body, err := runGit(ctx, "", nil, "--git-dir", repoPath, "log", "-1", "--format=%B", commit)
+	if err != nil {
+		return false
+	}
+	if strings.Contains(string(body), "Pantheon-Seed: true") {
+		return true
+	}
 	author, err := runGit(ctx, "", nil, "--git-dir", repoPath, "log", "-1", "--format=%ae", commit)
-	if err != nil || strings.TrimSpace(string(author)) != "forge@pantheon.local" {
+	if err != nil || strings.TrimSpace(string(author)) != defaultForgeAuthorEmail {
 		return false
 	}
 	subject, err := runGit(ctx, "", nil, "--git-dir", repoPath, "log", "-1", "--format=%s", commit)
@@ -485,7 +493,8 @@ func (m *Manager) TagSpace(ctx context.Context, spaceID, tag, message string) (*
 	if err := m.mirrorPushMain(ctx, repoPath, rawURL, head); err != nil {
 		return nil, fmt.Errorf("push %s to remote: %s", spaceID, redactToken(err.Error(), m.GitToken))
 	}
-	if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "tag", "-a", "-f", tag, "-m", msg, head); err != nil {
+	identity := m.resolveGitIdentity(ctx, spaceID)
+	if _, err := runGitWithIdentity(ctx, "", identity, nil, "--git-dir", repoPath, "tag", "-a", "-f", tag, "-m", msg, head); err != nil {
 		return nil, fmt.Errorf("create tag %s: %s", tag, redactToken(err.Error(), m.GitToken))
 	}
 	if err := m.pushUpstreamTag(ctx, repoPath, rawURL, tag); err != nil {
@@ -542,7 +551,7 @@ func validateLand(ch *brain.ForgeChange) error {
 	return nil
 }
 
-func commitChangeToMain(ctx context.Context, repoPath, preOpID string, ch *brain.ForgeChange) (string, error) {
+func commitChangeToMain(ctx context.Context, repoPath, preOpID string, ch *brain.ForgeChange, identity brain.GitIdentity) (string, error) {
 	// Fast-forward path when change carries no inline file map and its CommitID already exists in bare repo.
 	if len(ch.Files) == 0 && len(ch.DeletedFiles) == 0 && strings.TrimSpace(ch.CommitID) != "" {
 		commitID := strings.TrimSpace(ch.CommitID)
@@ -670,7 +679,7 @@ func commitChangeToMain(ctx context.Context, repoPath, preOpID string, ch *brain
 	}
 
 	msg += "\n\nForge-Change: " + ch.QualifiedDisplayID()
-	if _, err := runGit(ctx, tmpDir, nil, "commit", "--allow-empty", "-m", msg); err != nil {
+	if _, err := runGitWithIdentity(ctx, tmpDir, identity, nil, "commit", "--allow-empty", "-m", msg); err != nil {
 		return "", fmt.Errorf("commit change: %w", err)
 	}
 	commit, err := runGit(ctx, tmpDir, nil, "rev-parse", "HEAD")
@@ -886,7 +895,7 @@ func (m *Manager) undoChange(ctx context.Context, changeID, actor, reason string
 		if err != nil {
 			return nil, err
 		}
-		after, err = revertChange(ctx, repoPath, before, ch)
+		after, err = revertChange(ctx, repoPath, before, ch, m.resolveGitIdentity(ctx, ch.SpaceID))
 		if err != nil {
 			return nil, err
 		}
@@ -927,7 +936,7 @@ func (m *Manager) undoChange(ctx context.Context, changeID, actor, reason string
 
 // revertChange reverses the complete landed range, including fast-forwards
 // that contained more than one commit. A conflicting later edit stops the undo.
-func revertChange(ctx context.Context, repoPath, head string, ch *brain.ForgeChange) (string, error) {
+func revertChange(ctx context.Context, repoPath, head string, ch *brain.ForgeChange, identity brain.GitIdentity) (string, error) {
 	if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "merge-base", "--is-ancestor", ch.PostLandOpID, head); err != nil {
 		return "", fmt.Errorf("landed commit is not on main: %w", err)
 	}
@@ -952,7 +961,7 @@ func revertChange(ctx context.Context, repoPath, head string, ch *brain.ForgeCha
 			return "", fmt.Errorf("apply revert: %w", err)
 		}
 	}
-	if _, err := runGit(ctx, dir, nil, "commit", "--allow-empty", "-m", marker, "-m", "This reverts "+ch.QualifiedDisplayID()+"."); err != nil {
+	if _, err := runGitWithIdentity(ctx, dir, identity, nil, "commit", "--allow-empty", "-m", marker, "-m", "This reverts "+ch.QualifiedDisplayID()+"."); err != nil {
 		return "", err
 	}
 	commit, err := runGit(ctx, dir, nil, "rev-parse", "HEAD")
