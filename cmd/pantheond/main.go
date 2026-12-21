@@ -812,3 +812,15 @@ func (a *forgeCodeModeAdapter) SyncSpace(ctx context.Context, spaceID string) (a
 func (a *forgeCodeModeAdapter) TagSpace(ctx context.Context, spaceID, tag, message string) (any, error) {
 	return a.Manager.TagSpace(ctx, spaceID, tag, message)
 }
+
+func (a *forgeCodeModeAdapter) PushSpaceRepo(ctx context.Context, spaceID, repoAlias string) (any, error) {
+	return a.Manager.PushSpaceRepo(ctx, spaceID, repoAlias)
+}
+
+func (a *forgeCodeModeAdapter) SyncSpaceRepo(ctx context.Context, spaceID, repoAlias string) (any, error) {
+	return a.Manager.SyncSpaceRepo(ctx, spaceID, repoAlias)
+}
+
+func (a *forgeCodeModeAdapter) TagSpaceRepo(ctx context.Context, spaceID, repoAlias, tag, message string) (any, error) {
+	return a.Manager.TagSpaceRepo(ctx, spaceID, repoAlias, tag, message)
+}

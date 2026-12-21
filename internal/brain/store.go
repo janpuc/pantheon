@@ -371,6 +371,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		`ALTER TABLE forge_changes ADD COLUMN status_changed_at TIMESTAMP NULL`,
 		`ALTER TABLE forge_changes ADD COLUMN gate_json TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE forge_changes ADD COLUMN deleted_files_json TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE forge_changes ADD COLUMN repo_ops_json TEXT NOT NULL DEFAULT '{}'`,
 		`ALTER TABLE events ADD COLUMN seq BIGINT`,
 		`ALTER TABLE events ADD COLUMN agent_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE events ADD COLUMN data TEXT NOT NULL DEFAULT '{}'`,

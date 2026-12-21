@@ -309,6 +309,13 @@ type ForgeController interface {
 	GitRead(ctx context.Context, spaceID, path, ref string) (string, error)
 }
 
+// MultiRepoForgeController is optionally implemented by ForgeController to support repo-scoped operations.
+type MultiRepoForgeController interface {
+	PushSpaceRepo(ctx context.Context, spaceID, repoAlias string) (any, error)
+	SyncSpaceRepo(ctx context.Context, spaceID, repoAlias string) (any, error)
+	TagSpaceRepo(ctx context.Context, spaceID, repoAlias, tag, message string) (any, error)
+}
+
 // MakeLiveInput deploys the landed source of a Space and verifies it, from Code Mode.
 type MakeLiveInput struct {
 	SpaceID string `json:"space_id"`
@@ -543,12 +550,16 @@ declare const pantheon: {
   landChange(changeRef: string): { change: any; symbols_indexed: number; mirrored: boolean };
   /** Accepts a full ID, space#number, or #number in the current Space. */
   undoChange(changeRef: string): any;
-  /** Push accumulated commits on the Space's main branch to its upstream Git remote. */
-  pushSpace(spaceId?: string): { space_id: string; commit: string; remote: string; pushed: boolean };
-  /** Fast-forward the Space's local main branch from its upstream Git remote. */
-  syncSpace(spaceId?: string): { space_id: string; commit: string; remote: string; updated: boolean };
-  /** Push main and an annotated version tag (such as v2.8.5) to the Space's upstream Git remote. */
-  tagSpace(spaceId: string, tag: string, message?: string): { space_id: string; tag: string; commit: string; remote: string; pushed: boolean };
+  /** Push accumulated commits on the Space's main branch (or one/all attached repos) to upstream. */
+  pushSpace(spaceId?: string, repo?: string): { space_id: string; commit?: string; remote?: string; pushed: boolean; repos?: Array<{ repo: string; commit?: string; remote?: string; pushed: boolean; error?: string }> };
+  /** Fast-forward the Space's local main branch (or one/all attached repos) from upstream. */
+  syncSpace(spaceId?: string, repo?: string): { space_id: string; commit?: string; remote?: string; updated: boolean; repos?: Array<{ repo: string; commit?: string; remote?: string; updated: boolean; error?: string }> };
+  /** Push main and an annotated version tag (such as v3.0.0) to upstream. Pass repo for multi-repo Spaces. */
+  tagSpace(spaceId: string, tag: string, message?: string, repo?: string): { space_id: string; repo?: string; tag: string; commit: string; remote: string; pushed: boolean };
+  /** Attach a Git repository to a Space as /workspace/<name>. */
+  addSpaceRepo(spaceId: string, repo: { url: string; name?: string; default_branch?: string; role?: string }): { project: any; repo: string };
+  /** Detach an attached Git repository from a Space by alias. */
+  removeSpaceRepo(spaceId: string, name: string): { project: any; removed: string };
   /** Rescue a failed change. Accepts a full ID, space#number, or #number in the current Space. */
   rescueRun(changeRef: string, opts?: { note?: string; model?: string }): { change: any; run: any };
   searchSymbols(spaceId: string, query?: string, limit?: number): Array<{ file_path: string; symbol_name: string; kind: string; signature?: string; line: number; callers?: string[] }>;
@@ -1003,13 +1014,15 @@ func bindHostMethod(minArgs int, needBrain bool, fn func(args hostArgs) (any, er
 // workerWriteOnly reports the helpers a worker run must never reach, because a worker
 // mutates its own branch in the sandbox and must never push, land, undo or publish a Space.
 var workerWriteOnly = map[string]string{
-	"pushSpace":     "pantheon.pushSpace",
-	"syncSpace":     "pantheon.syncSpace",
-	"tagSpace":      "pantheon.tagSpace",
-	"landChange":    "pantheon.landChange",
-	"undoChange":    "pantheon.undoChange",
-	"rescueRun":     "pantheon.rescueRun",
-	"makeSpaceLive": "pantheon.makeSpaceLive",
+	"pushSpace":       "pantheon.pushSpace",
+	"syncSpace":       "pantheon.syncSpace",
+	"tagSpace":        "pantheon.tagSpace",
+	"addSpaceRepo":    "pantheon.addSpaceRepo",
+	"removeSpaceRepo": "pantheon.removeSpaceRepo",
+	"landChange":      "pantheon.landChange",
+	"undoChange":      "pantheon.undoChange",
+	"rescueRun":       "pantheon.rescueRun",
+	"makeSpaceLive":   "pantheon.makeSpaceLive",
 }
 
 // workerWriteRefusal names the helper so a worker learns in one turn why the call failed.
@@ -1680,8 +1693,12 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 				return nil, fmt.Errorf("forge manager not configured")
 			}
 			spaceID := firstStr(a.trimStr(0, ""), req.ProjectID)
+			repoAlias := a.trimStr(1, "")
 			if spaceID == "" {
 				return nil, fmt.Errorf("pantheon.pushSpace requires a non-empty spaceId")
+			}
+			if mr, ok := e.Forge.(MultiRepoForgeController); ok {
+				return mr.PushSpaceRepo(ctx, spaceID, repoAlias)
 			}
 			return e.Forge.PushSpace(ctx, spaceID)
 		}),
@@ -1690,8 +1707,12 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 				return nil, fmt.Errorf("forge manager not configured")
 			}
 			spaceID := firstStr(a.trimStr(0, ""), req.ProjectID)
+			repoAlias := a.trimStr(1, "")
 			if spaceID == "" {
 				return nil, fmt.Errorf("pantheon.syncSpace requires a non-empty spaceId")
+			}
+			if mr, ok := e.Forge.(MultiRepoForgeController); ok {
+				return mr.SyncSpaceRepo(ctx, spaceID, repoAlias)
 			}
 			return e.Forge.SyncSpace(ctx, spaceID)
 		}),
@@ -1699,14 +1720,109 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			if e.Forge == nil {
 				return nil, fmt.Errorf("forge manager not configured")
 			}
-			spaceID, tag, msg := a.trimStr(0, ""), a.trimStr(1, ""), a.trimStr(2, "")
+			spaceID, tag, msg, repoAlias := a.trimStr(0, ""), a.trimStr(1, ""), a.trimStr(2, ""), a.trimStr(3, "")
 			if tag == "" && req.ProjectID != "" {
 				spaceID, tag = req.ProjectID, spaceID
 			}
 			if spaceID == "" || tag == "" {
 				return nil, fmt.Errorf("pantheon.tagSpace requires spaceId and version tag")
 			}
+			if mr, ok := e.Forge.(MultiRepoForgeController); ok {
+				return mr.TagSpaceRepo(ctx, spaceID, repoAlias, tag, msg)
+			}
 			return e.Forge.TagSpace(ctx, spaceID, tag, msg)
+		}),
+		"addSpaceRepo": bindHostMethod(2, true, func(a hostArgs) (any, error) {
+			spaceID := firstStr(a.trimStr(0, ""), req.ProjectID)
+			if spaceID == "" {
+				return nil, fmt.Errorf("pantheon.addSpaceRepo requires spaceId")
+			}
+			var in struct {
+				URL           string `json:"url"`
+				Name          string `json:"name"`
+				DefaultBranch string `json:"default_branch"`
+				Role          string `json:"role"`
+			}
+			if err := a.jsonInto(1, &in); err != nil {
+				return nil, fmt.Errorf("invalid repo object: %w", err)
+			}
+			rawURL := strings.TrimSpace(in.URL)
+			if rawURL == "" {
+				return nil, fmt.Errorf("pantheon.addSpaceRepo requires repo.url")
+			}
+			proj, err := e.Brain.Store.GetProject(ctx, spaceID)
+			if err != nil {
+				return nil, err
+			}
+			alias := brain.NormalizeRepoAlias(in.Name, rawURL)
+			branch := firstStr(strings.TrimSpace(in.DefaultBranch), "main")
+			role := firstStr(strings.TrimSpace(in.Role), "service")
+			repos := append([]brain.ProjectRepo(nil), proj.Manifest.Repos...)
+			if len(repos) == 0 && strings.TrimSpace(proj.RepoURL) != "" && !strings.EqualFold(strings.TrimSpace(proj.RepoURL), rawURL) {
+				repos = append(repos, brain.ProjectRepo{
+					Name:          brain.NormalizeRepoAlias("", proj.RepoURL),
+					URL:           strings.TrimSpace(proj.RepoURL),
+					DefaultBranch: firstStr(strings.TrimSpace(proj.DefaultBranch), "main"),
+					Role:          "primary",
+				})
+			}
+			replaced := false
+			for i := range repos {
+				if strings.EqualFold(brain.NormalizeRepoAlias(repos[i].Name, repos[i].URL), alias) || strings.EqualFold(strings.TrimSpace(repos[i].URL), rawURL) {
+					repos[i] = brain.ProjectRepo{Name: alias, URL: rawURL, DefaultBranch: branch, Role: role}
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				repos = append(repos, brain.ProjectRepo{Name: alias, URL: rawURL, DefaultBranch: branch, Role: role})
+			}
+			proj.Manifest.Repos = repos
+			if err := e.Brain.Store.UpsertProject(ctx, proj); err != nil {
+				return nil, err
+			}
+			saved, err := e.Brain.Store.GetProject(ctx, spaceID)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"project": saved, "repo": alias}, nil
+		}),
+		"removeSpaceRepo": bindHostMethod(2, true, func(a hostArgs) (any, error) {
+			spaceID := firstStr(a.trimStr(0, ""), req.ProjectID)
+			name := a.trimStr(1, "")
+			if spaceID == "" || name == "" {
+				return nil, fmt.Errorf("pantheon.removeSpaceRepo requires spaceId and repo name")
+			}
+			proj, err := e.Brain.Store.GetProject(ctx, spaceID)
+			if err != nil {
+				return nil, err
+			}
+			kept := make([]brain.ProjectRepo, 0, len(proj.Manifest.Repos))
+			removedURL := ""
+			found := false
+			for _, r := range proj.Manifest.Repos {
+				if strings.EqualFold(brain.NormalizeRepoAlias(r.Name, r.URL), name) || strings.EqualFold(r.Name, name) {
+					found = true
+					removedURL = strings.TrimSpace(r.URL)
+					continue
+				}
+				kept = append(kept, r)
+			}
+			if !found {
+				return nil, fmt.Errorf("repo %q not attached to Space %q", name, spaceID)
+			}
+			proj.Manifest.Repos = kept
+			if removedURL != "" && strings.EqualFold(strings.TrimSpace(proj.RepoURL), removedURL) {
+				proj.RepoURL = ""
+			}
+			if err := e.Brain.Store.UpsertProject(ctx, proj); err != nil {
+				return nil, err
+			}
+			saved, err := e.Brain.Store.GetProject(ctx, spaceID)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"project": saved, "removed": name}, nil
 		}),
 		"rescueRun": bindHostMethod(1, true, func(a hostArgs) (any, error) {
 			id := a.trimStr(0, "")

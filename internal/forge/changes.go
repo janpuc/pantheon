@@ -199,14 +199,92 @@ func (m *Manager) landChange(ctx context.Context, changeID, actor, repairOf, rep
 		}
 
 		identity := m.resolveGitIdentity(ctx, ch.SpaceID)
-		postOpID, err := commitChangeToMain(ctx, repoPath, preOpID, ch, identity)
-		if err != nil {
-			return err
+		multiRepos, isMulti, _ := m.SpaceMultiRepos(ctx, ch.SpaceID)
+		var postOpID string
+		var repoOps map[string]brain.ForgeRepoOp
+		var repoPaths map[string]string
+
+		if isMulti && len(multiRepos) > 0 && (len(ch.Files) > 0 || len(ch.DeletedFiles) > 0) {
+			spaceFiles, spaceDeleted, repoFiles, repoDeleted := PartitionChangeByRepos(multiRepos, ch.Files, ch.DeletedFiles)
+			touchedAliases := make([]string, 0, len(repoFiles)+len(repoDeleted))
+			seenAlias := map[string]bool{}
+			for a := range repoFiles {
+				if !seenAlias[a] {
+					seenAlias[a] = true
+					touchedAliases = append(touchedAliases, a)
+				}
+			}
+			for a := range repoDeleted {
+				if !seenAlias[a] {
+					seenAlias[a] = true
+					touchedAliases = append(touchedAliases, a)
+				}
+			}
+			sort.Strings(touchedAliases)
+
+			postOpID = preOpID
+			if len(spaceFiles)+len(spaceDeleted) > 0 {
+				spaceCh := *ch
+				spaceCh.Files = spaceFiles
+				spaceCh.DeletedFiles = spaceDeleted
+				postOpID, err = commitChangeToMain(ctx, repoPath, preOpID, &spaceCh, identity)
+				if err != nil {
+					return err
+				}
+			}
+
+			repoOps = make(map[string]brain.ForgeRepoOp, len(touchedAliases))
+			repoPaths = make(map[string]string, len(touchedAliases))
+			rollbackAll := func() {
+				fixCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer stop()
+				for alias, op := range repoOps {
+					if p := repoPaths[alias]; p != "" && op.PreOpID != "" && op.PostOpID != "" && op.PreOpID != op.PostOpID {
+						_, _ = runGit(fixCtx, "", nil, "--git-dir", p, "update-ref", "refs/heads/main", op.PreOpID, op.PostOpID)
+					}
+				}
+				if postOpID != preOpID {
+					_, _ = runGit(fixCtx, "", nil, "--git-dir", repoPath, "update-ref", "refs/heads/main", preOpID, postOpID)
+				}
+			}
+			for _, alias := range touchedAliases {
+				subPath, perr := m.SubRepoPath(ch.SpaceID, alias)
+				if perr != nil {
+					rollbackAll()
+					return perr
+				}
+				if _, eerr := m.ensureSubRepoUnlocked(ctx, ch.SpaceID, alias, subPath); eerr != nil {
+					rollbackAll()
+					return eerr
+				}
+				subPre, herr := m.headCommitUnlocked(ctx, subPath)
+				if herr != nil {
+					rollbackAll()
+					return fmt.Errorf("read pre-land head for %s/%s: %w", ch.SpaceID, alias, herr)
+				}
+				subCh := *ch
+				subCh.ParentIDs = nil // ParentIDs tracks Space main, not sub-repo main.
+				subCh.Files = repoFiles[alias]
+				subCh.DeletedFiles = repoDeleted[alias]
+				subPost, cerr := commitChangeToMain(ctx, subPath, subPre, &subCh, identity)
+				if cerr != nil {
+					rollbackAll()
+					return fmt.Errorf("land %s/%s: %w", ch.SpaceID, alias, cerr)
+				}
+				repoPaths[alias] = subPath
+				repoOps[alias] = brain.ForgeRepoOp{PreOpID: subPre, PostOpID: subPost, CommitID: subPost}
+			}
+		} else {
+			postOpID, err = commitChangeToMain(ctx, repoPath, preOpID, ch, identity)
+			if err != nil {
+				return err
+			}
 		}
 
 		ch.CommitID = postOpID
 		ch.PreLandOpID = preOpID
 		ch.PostLandOpID = postOpID
+		ch.RepoOps = repoOps
 		now := time.Now().UTC()
 		ch.Status, ch.StatusActor, ch.StatusChangedAt = brain.ForgeStatusLanded, actor, &now
 		switch {
@@ -220,6 +298,13 @@ func (m *Manager) landChange(ctx context.Context, changeID, actor, repairOf, rep
 		ch.HasConflict = false
 
 		if err := m.persistMainTransition(ctx, repoPath, ch, brain.ForgeStatusReady, preOpID, postOpID); err != nil {
+			fixCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer stop()
+			for alias, op := range repoOps {
+				if p := repoPaths[alias]; p != "" && op.PreOpID != "" && op.PostOpID != "" && op.PreOpID != op.PostOpID {
+					_, _ = runGit(fixCtx, "", nil, "--git-dir", p, "update-ref", "refs/heads/main", op.PreOpID, op.PostOpID)
+				}
+			}
 			return fmt.Errorf("persist landed change: %w", err)
 		}
 
@@ -249,14 +334,49 @@ func (m *Manager) landChange(ctx context.Context, changeID, actor, repairOf, rep
 	// Auto-mirror to remote only when the Space explicitly uses publish or deploy delivery.
 	// Ordinary land/auto Spaces accumulate verified commits locally on main until PushSpace is called.
 	if proj, err := m.Store.GetProject(ctx, ch.SpaceID); err == nil && proj != nil {
-		rawURL := strings.TrimSpace(proj.MirrorURL())
-		mode := proj.Delivery.Effective(strings.HasPrefix(rawURL, "https://"))
-		if (mode == brain.DeliveryPublish || mode == brain.DeliveryDeploy) && strings.HasPrefix(rawURL, "https://") {
-			if err := m.mirrorPushMain(ctx, repoPath, rawURL, ch.PostLandOpID); err != nil {
-				res.MirrorError = redactToken(err.Error(), m.GitToken)
-				m.Logger.Warn("forge mirror push failed", "space", ch.SpaceID, "err", res.MirrorError)
-			} else {
-				res.Mirrored = true
+		multiRepos, isMulti, _ := m.SpaceMultiRepos(ctx, ch.SpaceID)
+		if isMulti && len(ch.RepoOps) > 0 {
+			mode := proj.Delivery.Effective(true)
+			if mode == brain.DeliveryPublish || mode == brain.DeliveryDeploy {
+				byAlias := make(map[string]brain.ProjectRepo, len(multiRepos))
+				for _, r := range multiRepos {
+					byAlias[r.Name] = r
+				}
+				var errs []string
+				pushedAny := false
+				for alias, op := range ch.RepoOps {
+					r, ok := byAlias[alias]
+					if !ok || !strings.HasPrefix(r.URL, "https://") || op.PostOpID == "" {
+						continue
+					}
+					subPath, perr := m.SubRepoPath(ch.SpaceID, alias)
+					if perr != nil {
+						errs = append(errs, alias+": "+perr.Error())
+						continue
+					}
+					if err := m.mirrorPushMain(ctx, subPath, r.URL, op.PostOpID); err != nil {
+						errs = append(errs, alias+": "+redactToken(err.Error(), m.GitToken))
+					} else {
+						pushedAny = true
+					}
+				}
+				if len(errs) > 0 {
+					res.MirrorError = strings.Join(errs, "; ")
+					m.Logger.Warn("forge multi-repo mirror push failed", "space", ch.SpaceID, "err", res.MirrorError)
+				} else if pushedAny {
+					res.Mirrored = true
+				}
+			}
+		} else {
+			rawURL := strings.TrimSpace(proj.MirrorURL())
+			mode := proj.Delivery.Effective(strings.HasPrefix(rawURL, "https://"))
+			if (mode == brain.DeliveryPublish || mode == brain.DeliveryDeploy) && strings.HasPrefix(rawURL, "https://") {
+				if err := m.mirrorPushMain(ctx, repoPath, rawURL, ch.PostLandOpID); err != nil {
+					res.MirrorError = redactToken(err.Error(), m.GitToken)
+					m.Logger.Warn("forge mirror push failed", "space", ch.SpaceID, "err", res.MirrorError)
+				} else {
+					res.Mirrored = true
+				}
 			}
 		}
 	}
@@ -269,10 +389,11 @@ func (m *Manager) landChange(ctx context.Context, changeID, actor, repairOf, rep
 
 // PushResult summarizes an explicit push of a Space's main branch to its upstream remote.
 type PushResult struct {
-	SpaceID string `json:"space_id"`
-	Commit  string `json:"commit"`
-	Remote  string `json:"remote"`
-	Pushed  bool   `json:"pushed"`
+	SpaceID string           `json:"space_id"`
+	Commit  string           `json:"commit,omitempty"`
+	Remote  string           `json:"remote,omitempty"`
+	Pushed  bool             `json:"pushed"`
+	Repos   []RepoPushResult `json:"repos,omitempty"`
 }
 
 // PushSpace pushes the Space's current main HEAD to its configured upstream Git remote.
@@ -320,10 +441,11 @@ func (m *Manager) PushSpace(ctx context.Context, spaceID string) (*PushResult, e
 
 // SyncResult summarizes a fast-forward of the Space's local main from its upstream remote.
 type SyncResult struct {
-	SpaceID string `json:"space_id"`
-	Commit  string `json:"commit"`
-	Remote  string `json:"remote"`
-	Updated bool   `json:"updated"`
+	SpaceID string           `json:"space_id"`
+	Commit  string           `json:"commit,omitempty"`
+	Remote  string           `json:"remote,omitempty"`
+	Updated bool             `json:"updated"`
+	Repos   []RepoSyncResult `json:"repos,omitempty"`
 }
 
 // SyncSpace fast-forwards the Space's local main to the upstream main and reports
@@ -430,6 +552,7 @@ func (m *Manager) fetchUpstreamMain(ctx context.Context, repoPath, rawURL string
 // TagResult summarizes a version tag created on the Space's main commit and pushed upstream.
 type TagResult struct {
 	SpaceID string `json:"space_id"`
+	Repo    string `json:"repo,omitempty"`
 	Tag     string `json:"tag"`
 	Commit  string `json:"commit"`
 	Remote  string `json:"remote"`
@@ -879,23 +1002,71 @@ func (m *Manager) undoChange(ctx context.Context, changeID, actor, reason string
 	// Only publish and deploy Spaces carry the revert upstream. Local delivery (land and
 	// auto) reverts main locally and leaves the remote untouched until PushSpace.
 	remote := ""
+	multiRepos, isMulti, _ := m.SpaceMultiRepos(ctx, ch.SpaceID)
+	publishMode := false
 	if project != nil {
 		rawURL := strings.TrimSpace(project.MirrorURL())
 		https := strings.HasPrefix(rawURL, "https://")
-		switch project.Delivery.Effective(https) {
+		switch project.Delivery.Effective(https || isMulti) {
 		case brain.DeliveryPublish, brain.DeliveryDeploy:
-			if https {
+			publishMode = true
+			if https && !isMulti {
 				remote = rawURL
 			}
 		}
 	}
 	before, after := ch.PostLandOpID, ch.PreLandOpID
-	if remote != "" {
+	identity := m.resolveGitIdentity(ctx, ch.SpaceID)
+	if len(ch.RepoOps) > 0 {
+		byAlias := make(map[string]brain.ProjectRepo, len(multiRepos))
+		for _, r := range multiRepos {
+			byAlias[r.Name] = r
+		}
+		aliases := make([]string, 0, len(ch.RepoOps))
+		for alias := range ch.RepoOps {
+			aliases = append(aliases, alias)
+		}
+		sort.Strings(aliases)
+		for _, alias := range aliases {
+			op := ch.RepoOps[alias]
+			if op.PreOpID == "" || op.PostOpID == "" || op.PreOpID == op.PostOpID {
+				continue
+			}
+			subPath, perr := m.SubRepoPath(ch.SpaceID, alias)
+			if perr != nil {
+				return nil, perr
+			}
+			r, hasRepo := byAlias[alias]
+			if publishMode && hasRepo && strings.HasPrefix(r.URL, "https://") {
+				subHead, herr := m.headCommitUnlocked(ctx, subPath)
+				if herr != nil {
+					return nil, herr
+				}
+				subCh := *ch
+				subCh.PreLandOpID = op.PreOpID
+				subCh.PostLandOpID = op.PostOpID
+				revCommit, rerr := revertChange(ctx, subPath, subHead, &subCh, identity)
+				if rerr != nil {
+					return nil, fmt.Errorf("revert %s/%s: %w", ch.SpaceID, alias, rerr)
+				}
+				if perr := m.mirrorPushMain(ctx, subPath, r.URL, revCommit); perr != nil {
+					return nil, fmt.Errorf("push revert %s/%s: %s", ch.SpaceID, alias, redactToken(perr.Error(), m.GitToken))
+				}
+			} else if _, rerr := runGit(ctx, "", nil, "--git-dir", subPath, "update-ref", "refs/heads/main", op.PreOpID, op.PostOpID); rerr != nil {
+				return nil, fmt.Errorf("reset %s/%s main to %s: %w", ch.SpaceID, alias, op.PreOpID, rerr)
+			}
+		}
+		if before != "" && after != "" && before != after {
+			if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "update-ref", "refs/heads/main", after, before); err != nil {
+				return nil, fmt.Errorf("reset space main to %s: %w", after, err)
+			}
+		}
+	} else if remote != "" {
 		before, err = m.headCommitUnlocked(ctx, repoPath)
 		if err != nil {
 			return nil, err
 		}
-		after, err = revertChange(ctx, repoPath, before, ch, m.resolveGitIdentity(ctx, ch.SpaceID))
+		after, err = revertChange(ctx, repoPath, before, ch, identity)
 		if err != nil {
 			return nil, err
 		}
@@ -904,15 +1075,18 @@ func (m *Manager) undoChange(ctx context.Context, changeID, actor, reason string
 			// Leave local main forward and reuse the revert on retry.
 			return nil, fmt.Errorf("push revert: %s", redactToken(err.Error(), m.GitToken))
 		}
-	} else if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "update-ref", "refs/heads/main", after, before); err != nil {
-		return nil, fmt.Errorf("reset main to %s: %w", after, err)
+	} else if before != after {
+		if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "update-ref", "refs/heads/main", after, before); err != nil {
+			return nil, fmt.Errorf("reset main to %s: %w", after, err)
+		}
 	}
 
 	now := time.Now().UTC()
 	ch.Status, ch.StatusActor, ch.StatusChangedAt = brain.ForgeStatusReady, actor, &now
 	ch.StatusReason = reason
 	ch.PostLandOpID = ""
-	if remote != "" {
+	ch.RepoOps = nil
+	if remote != "" || (publishMode && len(multiRepos) > 0) {
 		// Once public, the revert must not be compensated by resetting main.
 		err = m.Store.SaveForgeChange(ctx, ch, brain.ForgeStatusLanded)
 	} else {

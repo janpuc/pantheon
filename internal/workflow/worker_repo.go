@@ -1,9 +1,11 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"fmt"
+	"maps"
 	"path"
 	"strconv"
 	"strings"
@@ -23,6 +25,7 @@ type workerCheckout struct {
 	RepoURL, Branch, Detail       string
 	Existing, Cloned, Unavailable bool
 	TrackedProductFiles           int
+	RepoCommits                   map[string]string
 }
 
 func (m *Manager) checkoutForgeMain(ctx context.Context, h runtime.SandboxHandle, in RunInput) (workerCheckout, error) {
@@ -31,7 +34,14 @@ func (m *Manager) checkoutForgeMain(ctx context.Context, h runtime.SandboxHandle
 		repo.Unavailable = true
 		return repo, nil
 	}
-	commit, seed, err := m.Forge.PinWorkerBase(ctx, in.ProjectID, in.BaseCommit, repo.RepoURL, repo.Branch)
+	multiRepos, isMulti, _ := m.Forge.SpaceMultiRepos(ctx, in.ProjectID)
+	pinURL := repo.RepoURL
+	if isMulti {
+		// In multi-repo Spaces, Space main holds Space-level files (notes, plans, mise.toml),
+		// while each attached repo mounts into /workspace/<alias>/.
+		pinURL = ""
+	}
+	commit, seed, err := m.Forge.PinWorkerBase(ctx, in.ProjectID, in.BaseCommit, pinURL, repo.Branch)
 	if err != nil {
 		repo.Detail, repo.Unavailable = err.Error(), in.BaseCommit == ""
 		return repo, nil
@@ -45,6 +55,35 @@ func (m *Manager) checkoutForgeMain(ctx context.Context, h runtime.SandboxHandle
 		return repo, err
 	}
 	repo.Existing = len(tracked) > 0 && !seed
+	if isMulti && len(multiRepos) > 0 {
+		repo.RepoCommits = make(map[string]string, len(multiRepos))
+		for _, sub := range multiRepos {
+			subCommit, serr := m.Forge.PinSubRepoBase(ctx, in.ProjectID, sub.Name, sub.URL, sub.DefaultBranch)
+			if serr != nil {
+				return repo, fmt.Errorf("pin sub-repo %s/%s: %w", in.ProjectID, sub.Name, serr)
+			}
+			archive, aerr := m.Forge.SubRepoArchiveTar(ctx, in.ProjectID, sub.Name, subCommit)
+			if aerr != nil {
+				return repo, fmt.Errorf("archive sub-repo %s/%s: %w", in.ProjectID, sub.Name, aerr)
+			}
+			cmd := []string{"sh", "-c", `mkdir -p "$1" && tar -xf - -C "$1"`, "_", sub.Name}
+			res, rerr := m.Runtime.Exec(ctx, h, cmd, runtime.ExecOpts{
+				WorkDir: h.WorkDir,
+				Timeout: 90 * time.Second,
+				Stdin:   bytes.NewReader(archive),
+			})
+			if rerr != nil || res.ExitCode != 0 {
+				return repo, fmt.Errorf("unpack sub-repo %s (exit %d): %v %s", sub.Name, res.ExitCode, rerr, res.Stderr)
+			}
+			repo.RepoCommits[sub.Name] = subCommit
+			if subTracked, lerr := m.Forge.ListSubRepoCommitFiles(ctx, in.ProjectID, sub.Name, subCommit); lerr == nil {
+				tracked = append(tracked, subTracked...)
+				if len(subTracked) > 0 {
+					repo.Existing = true
+				}
+			}
+		}
+	}
 	files, err := m.Forge.ReadCommitPreviews(ctx, in.ProjectID, repo.Commit, outlineLimits(tracked, in.Brief))
 	if err != nil {
 		return repo, err
@@ -179,7 +218,37 @@ func (m *Manager) readWorkerBase(ctx context.Context, h runtime.SandboxHandle, s
 		return nil, nil
 	}
 	if !repo.Cloned {
-		return m.Forge.ReadCommitPaths(ctx, spaceID, repo.Commit, paths)
+		if len(repo.RepoCommits) == 0 {
+			return m.Forge.ReadCommitPaths(ctx, spaceID, repo.Commit, paths)
+		}
+		var spacePaths []string
+		subPaths := make(map[string][]string)
+		for _, p := range paths {
+			head, rest, ok := strings.Cut(strings.TrimPrefix(p, "./"), "/")
+			if ok && rest != "" && repo.RepoCommits[head] != "" {
+				subPaths[head] = append(subPaths[head], rest)
+			} else {
+				spacePaths = append(spacePaths, p)
+			}
+		}
+		out := make(map[string]string, len(paths))
+		if len(spacePaths) > 0 {
+			base, err := m.Forge.ReadCommitPaths(ctx, spaceID, repo.Commit, spacePaths)
+			if err != nil {
+				return nil, err
+			}
+			maps.Copy(out, base)
+		}
+		for alias, rels := range subPaths {
+			subBase, err := m.Forge.ReadSubRepoCommitPaths(ctx, spaceID, alias, repo.RepoCommits[alias], rels)
+			if err != nil {
+				return nil, err
+			}
+			for rel, body := range subBase {
+				out[alias+"/"+rel] = body
+			}
+		}
+		return out, nil
 	}
 	args := append([]string{"--literal-pathspecs", "ls-tree", "-r", "-l", "-z", repo.Commit, "--"}, paths...)
 	out, err := m.execWorkerGit(ctx, h, args...)

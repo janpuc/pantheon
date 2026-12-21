@@ -194,7 +194,7 @@ func seedMainBranch(ctx context.Context, spaceID, repoPath string) error {
 	return nil
 }
 
-// DeleteRepo removes the bare repository for spaceID if it exists.
+// DeleteRepo removes the bare repository and any attached sub-repos for spaceID if they exist.
 func (m *Manager) DeleteRepo(spaceID string) error {
 	repoPath, err := m.RepoPath(spaceID)
 	if err != nil {
@@ -206,6 +206,8 @@ func (m *Manager) DeleteRepo(spaceID string) error {
 	if err := os.RemoveAll(repoPath); err != nil {
 		return fmt.Errorf("delete bare repo %s: %w", spaceID, err)
 	}
+	subDir := filepath.Join(filepath.Clean(m.ReposDir), spaceID+".repos")
+	_ = os.RemoveAll(subDir)
 	return nil
 }
 
@@ -588,17 +590,26 @@ func (m *Manager) RefreshSymbols(ctx context.Context, spaceID string) (int, erro
 //   - GET  /git/<space>.git/info/refs?service=git-upload-pack|git-receive-pack
 //   - POST /git/<space>.git/git-upload-pack
 //   - POST /git/<space>.git/git-receive-pack
+//   - GET/POST /git/<space>/<alias>.git/... for attached sub-repos in a multi-repo Space
 func (m *Manager) SmartHTTPHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		spaceID, endpoint, ok := parseSmartHTTPPath(r.URL.Path)
+		spaceID, repoAlias, endpoint, ok := parseSmartHTTPPath(r.URL.Path)
 		if !ok {
 			http.Error(w, "invalid git repository path", http.StatusBadRequest)
 			return
 		}
 
-		repoPath, err := m.EnsureRepo(r.Context(), spaceID)
+		var (
+			repoPath string
+			err      error
+		)
+		if repoAlias != "" {
+			repoPath, err = m.EnsureSubRepo(r.Context(), spaceID, repoAlias)
+		} else {
+			repoPath, err = m.EnsureRepo(r.Context(), spaceID)
+		}
 		if err != nil {
-			m.Logger.Warn("smart-http ensure repo failed", "space", spaceID, "err", err)
+			m.Logger.Warn("smart-http ensure repo failed", "space", spaceID, "repo", repoAlias, "err", err)
 			http.Error(w, "failed to prepare repository", http.StatusInternalServerError)
 			return
 		}
@@ -672,13 +683,13 @@ func (m *Manager) SmartHTTPHandler() http.Handler {
 	})
 }
 
-func parseSmartHTTPPath(urlPath string) (spaceID, endpoint string, ok bool) {
+func parseSmartHTTPPath(urlPath string) (spaceID, repoAlias, endpoint string, ok bool) {
 	p := strings.TrimPrefix(urlPath, "/git/")
 	if p == urlPath {
 		p = strings.TrimPrefix(urlPath, "/")
 	}
 	if p == "" {
-		return "", "", false
+		return "", "", "", false
 	}
 
 	var rawRepo string
@@ -690,17 +701,29 @@ func parseSmartHTTPPath(urlPath string) (spaceID, endpoint string, ok bool) {
 		}
 	}
 	if rawRepo == "" || endpoint == "" {
-		return "", "", false
+		return "", "", "", false
 	}
-	// Reject nested path segments like a/b.git.
-	if strings.ContainsAny(rawRepo, `/\`) {
-		return "", "", false
+	if strings.ContainsRune(rawRepo, '\\') {
+		return "", "", "", false
 	}
-	spaceID = strings.TrimSuffix(rawRepo, ".git")
-	if !ValidSpaceID(spaceID) {
-		return "", "", false
+	parts := strings.Split(rawRepo, "/")
+	switch len(parts) {
+	case 1:
+		spaceID = strings.TrimSuffix(parts[0], ".git")
+		if !ValidSpaceID(spaceID) {
+			return "", "", "", false
+		}
+		return spaceID, "", endpoint, true
+	case 2:
+		spaceID = parts[0]
+		repoAlias = strings.TrimSuffix(parts[1], ".git")
+		if !ValidSpaceID(spaceID) || !ValidSpaceID(repoAlias) {
+			return "", "", "", false
+		}
+		return spaceID, repoAlias, endpoint, true
+	default:
+		return "", "", "", false
 	}
-	return spaceID, endpoint, true
 }
 
 func parseRepoSlug(rawRepo string) (string, bool) {

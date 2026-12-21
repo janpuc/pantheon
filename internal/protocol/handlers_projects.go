@@ -146,6 +146,114 @@ func (s *Server) handleUpdateProjectRepos() http.HandlerFunc {
 	})
 }
 
+func (s *Server) handleAddProjectRepo() http.HandlerFunc {
+	return jsonEP(http.StatusOK, func(r *http.Request, req struct {
+		Name          string `json:"name"`
+		URL           string `json:"url"`
+		DefaultBranch string `json:"default_branch"`
+		Role          string `json:"role"`
+	}) (any, error) {
+		id := strings.TrimSpace(r.PathValue("id"))
+		rawURL := strings.TrimSpace(req.URL)
+		if rawURL == "" {
+			return nil, errStatus(http.StatusBadRequest, "url is required")
+		}
+		proj, err := s.Brain.Store.GetProject(r.Context(), id)
+		if err != nil {
+			return nil, wrapNotFound(err, "project", id, http.StatusNotFound)
+		}
+		alias := brain.NormalizeRepoAlias(req.Name, rawURL)
+		branch := firstNonEmptyStr(strings.TrimSpace(req.DefaultBranch), "main")
+		role := firstNonEmptyStr(strings.TrimSpace(req.Role), "service")
+
+		// If migrating a legacy single-repo Space to multi-repo, preserve its original RepoURL as the first entry.
+		repos := append([]brain.ProjectRepo(nil), proj.Manifest.Repos...)
+		if len(repos) == 0 && strings.TrimSpace(proj.RepoURL) != "" && !strings.EqualFold(strings.TrimSpace(proj.RepoURL), rawURL) {
+			repos = append(repos, brain.ProjectRepo{
+				Name:          brain.NormalizeRepoAlias("", proj.RepoURL),
+				URL:           strings.TrimSpace(proj.RepoURL),
+				DefaultBranch: firstNonEmptyStr(strings.TrimSpace(proj.DefaultBranch), "main"),
+				Role:          "primary",
+			})
+		}
+
+		updated := false
+		for i := range repos {
+			existingAlias := brain.NormalizeRepoAlias(repos[i].Name, repos[i].URL)
+			if strings.EqualFold(existingAlias, alias) || strings.EqualFold(strings.TrimSpace(repos[i].URL), rawURL) {
+				repos[i] = brain.ProjectRepo{Name: alias, URL: rawURL, DefaultBranch: branch, Role: role}
+				updated = true
+				break
+			}
+		}
+		if !updated {
+			repos = append(repos, brain.ProjectRepo{Name: alias, URL: rawURL, DefaultBranch: branch, Role: role})
+		}
+		proj.Manifest.Repos = repos
+		if err := s.Brain.Store.UpsertProject(r.Context(), proj); err != nil {
+			return nil, wrapErr(http.StatusBadRequest, err)
+		}
+		if fm := s.forge(); fm != nil {
+			_, _ = fm.EnsureSubRepo(r.Context(), id, alias)
+			_, _ = fm.SyncSpaceRepo(r.Context(), id, alias)
+		}
+		saved, err := s.Brain.Store.GetProject(r.Context(), id)
+		if err != nil {
+			return nil, err
+		}
+		s.Broker.Publish("STATE_DELTA", map[string]any{"entity": "project", "project_id": saved.ID, "repos": len(saved.Manifest.Repos)})
+		s.applyNextAction(r.Context(), saved)
+		return map[string]any{"project": saved, "repo": alias}, nil
+	})
+}
+
+func (s *Server) handleDeleteProjectRepo() http.HandlerFunc {
+	return ep(http.StatusOK, func(r *http.Request) (any, error) {
+		id := strings.TrimSpace(r.PathValue("id"))
+		name := strings.TrimSpace(r.PathValue("name"))
+		if name == "" {
+			return nil, errStatus(http.StatusBadRequest, "repo name is required")
+		}
+		proj, err := s.Brain.Store.GetProject(r.Context(), id)
+		if err != nil {
+			return nil, wrapNotFound(err, "project", id, http.StatusNotFound)
+		}
+		kept := make([]brain.ProjectRepo, 0, len(proj.Manifest.Repos))
+		removedURL := ""
+		found := false
+		for _, repo := range proj.Manifest.Repos {
+			alias := brain.NormalizeRepoAlias(repo.Name, repo.URL)
+			if strings.EqualFold(alias, name) || strings.EqualFold(repo.Name, name) {
+				found = true
+				removedURL = strings.TrimSpace(repo.URL)
+				continue
+			}
+			kept = append(kept, repo)
+		}
+		if !found && strings.TrimSpace(proj.RepoURL) != "" && strings.EqualFold(brain.NormalizeRepoAlias("", proj.RepoURL), name) {
+			found = true
+			removedURL = strings.TrimSpace(proj.RepoURL)
+		}
+		if !found {
+			return nil, errStatus(http.StatusNotFound, "repo %q not attached to Space %q", name, id)
+		}
+		proj.Manifest.Repos = kept
+		if removedURL != "" && strings.EqualFold(strings.TrimSpace(proj.RepoURL), removedURL) {
+			proj.RepoURL = ""
+		}
+		if err := s.Brain.Store.UpsertProject(r.Context(), proj); err != nil {
+			return nil, wrapErr(http.StatusBadRequest, err)
+		}
+		saved, err := s.Brain.Store.GetProject(r.Context(), id)
+		if err != nil {
+			return nil, err
+		}
+		s.Broker.Publish("STATE_DELTA", map[string]any{"entity": "project", "project_id": saved.ID, "repos": len(saved.Manifest.Repos)})
+		s.applyNextAction(r.Context(), saved)
+		return map[string]any{"project": saved, "removed": name}, nil
+	})
+}
+
 func (s *Server) handleUpdateProjectMCPRoutes() http.HandlerFunc {
 	return jsonEP(http.StatusOK, func(r *http.Request, req struct {
 		AllowedMCPRoutes    *[]string `json:"allowed_mcp_routes"`

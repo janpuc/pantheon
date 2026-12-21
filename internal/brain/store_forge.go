@@ -11,7 +11,7 @@ import (
 
 // --- Forge Changes & Space Symbols ---
 
-const forgeChangeCols = `id, space_id, change_id, commit_id, parent_ids_json, run_id, title, summary, status, has_conflict, behavior_changed, diff_ast, diff_text, additions, deletions, preview_url, screenshot_artifact_id, pre_land_op_id, post_land_op_id, files_json, created_at, updated_at, short_id, brief, retry_of, prev_status, status_reason, status_actor, status_changed_at, gate_json, deleted_files_json, number`
+const forgeChangeCols = `id, space_id, change_id, commit_id, parent_ids_json, run_id, title, summary, status, has_conflict, behavior_changed, diff_ast, diff_text, additions, deletions, preview_url, screenshot_artifact_id, pre_land_op_id, post_land_op_id, files_json, created_at, updated_at, short_id, brief, retry_of, prev_status, status_reason, status_actor, status_changed_at, gate_json, deleted_files_json, repo_ops_json, number`
 
 func scanForgeChange(r rowScanner) (ForgeChange, error) {
 	return scanForgeChangeWith(r)
@@ -19,7 +19,7 @@ func scanForgeChange(r rowScanner) (ForgeChange, error) {
 
 func scanForgeChangeWith(r rowScanner, extra ...any) (ForgeChange, error) {
 	var c ForgeChange
-	var parentsJSON, status, filesJSON, gateJSON, deletedFilesJSON string
+	var parentsJSON, status, filesJSON, gateJSON, deletedFilesJSON, repoOpsJSON string
 	var number sql.NullInt64
 	if err := r.Scan(append([]any{
 		&c.ID, &c.SpaceID, &c.ChangeID, &c.CommitID, &parentsJSON, &c.RunID,
@@ -27,7 +27,7 @@ func scanForgeChangeWith(r rowScanner, extra ...any) (ForgeChange, error) {
 		&c.DiffAST, &c.DiffText, &c.Additions, &c.Deletions,
 		&c.PreviewURL, &c.ScreenshotArtifactID, &c.PreLandOpID, &c.PostLandOpID,
 		&filesJSON, &c.CreatedAt, &c.UpdatedAt, &c.ShortID, &c.Brief, &c.RetryOf, &c.PrevStatus,
-		&c.StatusReason, &c.StatusActor, &c.StatusChangedAt, &gateJSON, &deletedFilesJSON, &number,
+		&c.StatusReason, &c.StatusActor, &c.StatusChangedAt, &gateJSON, &deletedFilesJSON, &repoOpsJSON, &number,
 	}, extra...)...); err != nil {
 		return c, err
 	}
@@ -39,6 +39,7 @@ func scanForgeChangeWith(r rowScanner, extra ...any) (ForgeChange, error) {
 	}
 	unmarshalInto(filesJSON, &c.Files)
 	unmarshalInto(deletedFilesJSON, &c.DeletedFiles)
+	unmarshalInto(repoOpsJSON, &c.RepoOps)
 	if c.Status == ForgeStatusGate {
 		c.Gate = unmarshalPtr[ForgeGate](gateJSON)
 	}
@@ -84,7 +85,11 @@ func (s *Store) SaveForgeChange(ctx context.Context, c *ForgeChange, expected Fo
 	if len(c.Files) > 0 {
 		filesJSON = marshalJSON(c.Files)
 	}
-	const q = `INSERT INTO forge_changes (` + forgeChangeCols + `, file_count) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+	repoOpsJSON := "{}"
+	if len(c.RepoOps) > 0 {
+		repoOpsJSON = marshalJSON(c.RepoOps)
+	}
+	const q = `INSERT INTO forge_changes (` + forgeChangeCols + `, file_count) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
 		COALESCE((SELECT number FROM forge_changes WHERE id=?), ?), ?
 		WHERE NOT EXISTS (SELECT 1 FROM runs WHERE id = ? AND status IN ('cancelled', 'timed_out'))
 		ON CONFLICT(id) DO UPDATE SET
@@ -107,6 +112,7 @@ func (s *Store) SaveForgeChange(ctx context.Context, c *ForgeChange, expected Fo
 			post_land_op_id=excluded.post_land_op_id,
 			files_json=excluded.files_json,
 			deleted_files_json=excluded.deleted_files_json,
+			repo_ops_json=excluded.repo_ops_json,
 			updated_at=excluded.updated_at,
 			brief=CASE WHEN excluded.brief <> '' THEN excluded.brief ELSE forge_changes.brief END,
 			prev_status=excluded.prev_status, status_reason=excluded.status_reason,
@@ -138,7 +144,7 @@ func (s *Store) SaveForgeChange(ctx context.Context, c *ForgeChange, expected Fo
 				c.DiffAST, c.DiffText, c.Additions, c.Deletions,
 				c.PreviewURL, c.ScreenshotArtifactID, c.PreLandOpID, c.PostLandOpID,
 				filesJSON, c.CreatedAt, c.UpdatedAt, shortID, c.Brief, c.RetryOf, c.PrevStatus,
-				c.StatusReason, c.StatusActor, c.StatusChangedAt, marshalJSON(c.Gate), marshalJSON(c.DeletedFiles),
+				c.StatusReason, c.StatusActor, c.StatusChangedAt, marshalJSON(c.Gate), marshalJSON(c.DeletedFiles), repoOpsJSON,
 				c.ID, last+1, fileCount, c.RunID, c.Status, expected, expected, expected,
 			).Scan(&savedShortID, &number)
 			if errors.Is(err, sql.ErrNoRows) {
