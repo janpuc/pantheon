@@ -23,10 +23,17 @@ export interface InboxCard {
 export interface TaskItem { id: string; project_id: string; title: string; brief: string; kind: string; status: string; card?: InboxCard; created_at: string; }
 export interface ProjectResume { current_state: string; last_verified_artifact?: string; next_suggested_action: string; }
 export interface ProjectRepo { name: string; url: string; default_branch?: string; role?: string; }
+export interface GitIdentity {
+  mode?: "default" | "app" | "custom" | string;
+  author_name?: string;
+  author_email?: string;
+  committer_name?: string;
+  committer_email?: string;
+}
 export type SpaceStage = "idea" | "building" | "live" | "parked";
 export interface Project {
   id: string; name: string; stage: SpaceStage; stage_label?: string; live_url: string;
-  default_branch: string; manifest?: { repos?: ProjectRepo[] }; resume?: ProjectResume; wake_condition?: string;
+  default_branch: string; manifest?: { repos?: ProjectRepo[]; git_identity?: GitIdentity }; resume?: ProjectResume; wake_condition?: string;
   repo_url?: string; delivery?: "auto" | "review" | string; last_touched_at?: string; created_at?: string; updated_at?: string;
 }
 export interface VAPIDInfo { enabled: boolean; public_key: string; subject?: string; subscriptions: number; }
@@ -56,7 +63,8 @@ export interface ClaimItem { id: string; scope: string; layer: string; statement
 export interface CompareSide { model: string; text: string; duration_ms: number; tokens: number; cost_usd: number; tool_traces?: ToolTrace[]; error?: string; }
 export interface CompareResponse { prompt: string; a: CompareSide; b: CompareSide; }
 export interface StatusResponse {
-  version: string; namespace?: string; foreground_model: string; display_name?: string; status_line: string; tanks: Tank[];
+  version: string; namespace?: string; foreground_model: string; global_foreground_model?: string;
+  space_models?: Record<string, string>; display_name?: string; status_line: string; tanks: Tank[];
   quotas?: PlanQuota[]; usage?: TankUsageLedger[]; policies?: ModelPolicyView[];
   active_runs: number; active_run_steps?: Record<string, RunStep>; recent_runs: RunItem[]; subscription_runner?: SubRunnerStatus;
 }
@@ -240,6 +248,7 @@ export interface ForgeChange {
   screenshot_artifact_id?: string;
   pre_land_op_id?: string;
   post_land_op_id?: string;
+  repo_ops?: Record<string, { pre_op_id?: string; post_op_id?: string; commit_id?: string }>;
   files?: Record<string, string>;
   gate?: ForgeGate;
   created_at: string;
@@ -491,12 +500,16 @@ export async function apiFetch<T = unknown>(path: string, init?: ApiFetchOptions
   throw new ApiError("Pantheon server is temporarily unavailable", { code: "server_unavailable", retryable: true, status: 503 });
 }
 
-export type RealtimePulseKind = "stream_event" | "run_updated" | "run_step" | "inbox_updated" | "project_updated" | "forge_updated";
+export type RealtimePulseKind = "stream_event" | "stream_live" | "run_updated" | "run_step" | "inbox_updated" | "project_updated" | "forge_updated";
 
 export interface RealtimePulse {
   kind: RealtimePulseKind;
   project_id?: string;
   id?: string;
+  event?: string;
+  turn_id?: string;
+  client_turn_id?: string;
+  data?: Record<string, unknown>;
   ts: number;
 }
 
@@ -564,6 +577,12 @@ export function subscribeRealtime(
             kind: payload.kind as RealtimePulseKind,
             project_id: typeof payload.project_id === "string" ? payload.project_id : undefined,
             id: typeof payload.id === "string" ? payload.id : undefined,
+            event: typeof payload.event === "string" ? payload.event : undefined,
+            turn_id: typeof payload.turn_id === "string" ? payload.turn_id : undefined,
+            client_turn_id: typeof payload.client_turn_id === "string" ? payload.client_turn_id : undefined,
+            data: payload.data && typeof payload.data === "object" && !Array.isArray(payload.data)
+              ? (payload.data as Record<string, unknown>)
+              : undefined,
             ts: typeof payload.ts === "number" ? payload.ts : Date.now(),
           });
         });
@@ -665,6 +684,14 @@ export async function rescueForgeChange(id: string, req?: RescueForgeChangeReque
   return res || {};
 }
 
+export interface RepoPushResult {
+  repo: string;
+  commit?: string;
+  remote?: string;
+  pushed: boolean;
+  error?: string;
+}
+
 export interface SpacePushResult {
   space_id: string;
   branch?: string;
@@ -672,12 +699,25 @@ export interface SpacePushResult {
   remote?: string;
   pushed?: boolean;
   up_to_date?: boolean;
+  repos?: RepoPushResult[];
   [key: string]: unknown;
 }
 
-// pushSpace pushes accumulated commits on a Space main branch to its upstream remote.
-export function pushSpace(spaceId: string): Promise<SpacePushResult> {
-  return apiFetch<SpacePushResult>(`/api/v1/spaces/${encodeURIComponent(spaceId.trim())}/push`, { method: "POST" });
+// pushSpace pushes accumulated commits on a Space main branch (or one/all attached repos) to upstream.
+export function pushSpace(spaceId: string, repo?: string): Promise<SpacePushResult> {
+  const trimmed = repo?.trim();
+  return apiFetch<SpacePushResult>(`/api/v1/spaces/${encodeURIComponent(spaceId.trim())}/push`, {
+    method: "POST",
+    ...(trimmed ? { json: { repo: trimmed } } : {}),
+  });
+}
+
+export interface RepoSyncResult {
+  repo: string;
+  commit?: string;
+  remote?: string;
+  updated: boolean;
+  error?: string;
 }
 
 export interface SpaceSyncResult {
@@ -685,16 +725,22 @@ export interface SpaceSyncResult {
   commit?: string;
   remote?: string;
   updated?: boolean;
+  repos?: RepoSyncResult[];
   [key: string]: unknown;
 }
 
-// syncSpace fast-forwards a Space local main branch from its upstream remote.
-export function syncSpace(spaceId: string): Promise<SpaceSyncResult> {
-  return apiFetch<SpaceSyncResult>(`/api/v1/spaces/${encodeURIComponent(spaceId.trim())}/sync`, { method: "POST" });
+// syncSpace fast-forwards a Space local main branch (or one/all attached repos) from upstream.
+export function syncSpace(spaceId: string, repo?: string): Promise<SpaceSyncResult> {
+  const trimmed = repo?.trim();
+  return apiFetch<SpaceSyncResult>(`/api/v1/spaces/${encodeURIComponent(spaceId.trim())}/sync`, {
+    method: "POST",
+    ...(trimmed ? { json: { repo: trimmed } } : {}),
+  });
 }
 
 export interface SpaceTagResult {
   space_id: string;
+  repo?: string;
   tag?: string;
   commit?: string;
   remote?: string;
@@ -702,13 +748,44 @@ export interface SpaceTagResult {
   [key: string]: unknown;
 }
 
-// tagSpace pushes main and an annotated version tag to the Space upstream remote.
-export function tagSpace(spaceId: string, tag: string, message?: string): Promise<SpaceTagResult> {
+// tagSpace pushes main and an annotated version tag to the Space (or a specific attached repo) upstream remote.
+export function tagSpace(spaceId: string, tag: string, message?: string, repo?: string): Promise<SpaceTagResult> {
   const trimmed = message?.trim();
+  const repoTrimmed = repo?.trim();
   return apiFetch<SpaceTagResult>(`/api/v1/spaces/${encodeURIComponent(spaceId.trim())}/tag`, {
     method: "POST",
-    json: { tag: tag.trim(), ...(trimmed ? { message: trimmed } : {}) },
+    json: {
+      tag: tag.trim(),
+      ...(trimmed ? { message: trimmed } : {}),
+      ...(repoTrimmed ? { repo: repoTrimmed } : {}),
+    },
   });
+}
+
+export async function addProjectRepo(
+  spaceId: string,
+  repo: { url: string; name?: string; default_branch?: string; role?: string }
+): Promise<{ project: Project; repo: string }> {
+  return apiFetch<{ project: Project; repo: string }>(
+    `/api/v1/projects/${encodeURIComponent(spaceId.trim())}/repos`,
+    { method: "POST", json: repo }
+  );
+}
+
+export async function removeProjectRepo(spaceId: string, name: string): Promise<{ project: Project; removed: string }> {
+  return apiFetch<{ project: Project; removed: string }>(
+    `/api/v1/projects/${encodeURIComponent(spaceId.trim())}/repos/${encodeURIComponent(name.trim())}`,
+    { method: "DELETE" }
+  );
+}
+
+export async function updateProjectGitIdentity(spaceId: string, gitIdentity: GitIdentity): Promise<Project> {
+  const res = await apiFetch<{ project?: Project } | Project>(
+    `/api/v1/projects/${encodeURIComponent(spaceId.trim())}`,
+    { method: "PATCH", json: { git_identity: gitIdentity } }
+  );
+  const wrapped = res as { project?: Project };
+  return (wrapped && wrapped.project ? wrapped.project : (res as Project)) as Project;
 }
 
 export interface CreateProjectInput {
@@ -733,7 +810,7 @@ export function deleteProject(id: string): Promise<{ deleted: string }> {
 export async function updateProjectDelivery(id: string, delivery: string): Promise<Project> {
   const res = await apiFetch<{ project?: Project } | Project>(
     `/api/v1/projects/${encodeURIComponent(id.trim())}/delivery`,
-    { method: "POST", json: { delivery } }
+    { method: "PUT", json: { delivery } }
   );
   const wrapped = res as { project?: Project };
   return (wrapped && wrapped.project ? wrapped.project : (res as Project)) as Project;

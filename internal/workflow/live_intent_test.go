@@ -14,7 +14,7 @@ import (
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/serverconfig"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/yaml"
+	"go.yaml.in/yaml/v3"
 )
 
 func TestLiveIntentResumesAfterLanding(t *testing.T) {

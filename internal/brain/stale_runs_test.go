@@ -94,9 +94,6 @@ func TestDeleteProjectTransactional(t *testing.T) {
 	if err := store.CreateClaim(ctx, &Claim{Scope: "project:ephemeral", Layer: LayerDecision, Statement: "temp claim", Confidence: 0.9}); err != nil {
 		t.Fatalf("InsertClaim: %v", err)
 	}
-	if err := store.CreateEvaluation(ctx, &Evaluation{ProjectID: "ephemeral", HumanWinner: "a"}); err != nil {
-		t.Fatalf("CreateEvaluation: %v", err)
-	}
 
 	if err := store.DeleteProject(ctx, "ephemeral"); err != nil {
 		t.Fatalf("DeleteProject: %v", err)

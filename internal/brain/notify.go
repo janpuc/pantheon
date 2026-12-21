@@ -12,6 +12,7 @@ const (
 	PulseChannel = "pantheon_events"
 
 	PulseStreamEvent    = "stream_event"
+	PulseStreamLive     = "stream_live"
 	PulseRunUpdated     = "run_updated"
 	PulseRunStep        = "run_step"
 	PulseInboxUpdated   = "inbox_updated"

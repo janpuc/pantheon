@@ -34,10 +34,11 @@ const (
 // Manager coordinates native bare Git repositories, Forge change operations,
 // Smart-HTTP and SSH Git transport, and Space symbol indexing.
 type Manager struct {
-	Store    *brain.Store
-	ReposDir string
-	GitToken string
-	Logger   *slog.Logger
+	Store           *brain.Store
+	ReposDir        string
+	GitToken        string
+	DefaultIdentity brain.GitIdentity
+	Logger          *slog.Logger
 
 	// MirrorEndpoint substitutes a local Git remote for mirror push and upstream sync in tests.
 	MirrorEndpoint func(context.Context, string) (string, error)
@@ -184,7 +185,7 @@ func seedMainBranch(ctx context.Context, spaceID, repoPath string) error {
 	if _, err := runGit(ctx, tmpDir, nil, "add", "README.md"); err != nil {
 		return fmt.Errorf("git add seed README.md: %w", err)
 	}
-	if _, err := runGit(ctx, tmpDir, nil, "commit", "-m", "Initialize space "+spaceID); err != nil {
+	if _, err := runGit(ctx, tmpDir, nil, "commit", "-m", "Initialize space "+spaceID+"\n\nPantheon-Seed: true"); err != nil {
 		return fmt.Errorf("git commit seed README.md: %w", err)
 	}
 	if _, err := runGit(ctx, tmpDir, nil, "push", repoPath, "refs/heads/main:refs/heads/main"); err != nil {
@@ -193,7 +194,7 @@ func seedMainBranch(ctx context.Context, spaceID, repoPath string) error {
 	return nil
 }
 
-// DeleteRepo removes the bare repository for spaceID if it exists.
+// DeleteRepo removes the bare repository and any attached sub-repos for spaceID if they exist.
 func (m *Manager) DeleteRepo(spaceID string) error {
 	repoPath, err := m.RepoPath(spaceID)
 	if err != nil {
@@ -205,6 +206,8 @@ func (m *Manager) DeleteRepo(spaceID string) error {
 	if err := os.RemoveAll(repoPath); err != nil {
 		return fmt.Errorf("delete bare repo %s: %w", spaceID, err)
 	}
+	subDir := filepath.Join(filepath.Clean(m.ReposDir), spaceID+".repos")
+	_ = os.RemoveAll(subDir)
 	return nil
 }
 
@@ -587,17 +590,26 @@ func (m *Manager) RefreshSymbols(ctx context.Context, spaceID string) (int, erro
 //   - GET  /git/<space>.git/info/refs?service=git-upload-pack|git-receive-pack
 //   - POST /git/<space>.git/git-upload-pack
 //   - POST /git/<space>.git/git-receive-pack
+//   - GET/POST /git/<space>/<alias>.git/... for attached sub-repos in a multi-repo Space
 func (m *Manager) SmartHTTPHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		spaceID, endpoint, ok := parseSmartHTTPPath(r.URL.Path)
+		spaceID, repoAlias, endpoint, ok := parseSmartHTTPPath(r.URL.Path)
 		if !ok {
 			http.Error(w, "invalid git repository path", http.StatusBadRequest)
 			return
 		}
 
-		repoPath, err := m.EnsureRepo(r.Context(), spaceID)
+		var (
+			repoPath string
+			err      error
+		)
+		if repoAlias != "" {
+			repoPath, err = m.EnsureSubRepo(r.Context(), spaceID, repoAlias)
+		} else {
+			repoPath, err = m.EnsureRepo(r.Context(), spaceID)
+		}
 		if err != nil {
-			m.Logger.Warn("smart-http ensure repo failed", "space", spaceID, "err", err)
+			m.Logger.Warn("smart-http ensure repo failed", "space", spaceID, "repo", repoAlias, "err", err)
 			http.Error(w, "failed to prepare repository", http.StatusInternalServerError)
 			return
 		}
@@ -671,13 +683,13 @@ func (m *Manager) SmartHTTPHandler() http.Handler {
 	})
 }
 
-func parseSmartHTTPPath(urlPath string) (spaceID, endpoint string, ok bool) {
+func parseSmartHTTPPath(urlPath string) (spaceID, repoAlias, endpoint string, ok bool) {
 	p := strings.TrimPrefix(urlPath, "/git/")
 	if p == urlPath {
 		p = strings.TrimPrefix(urlPath, "/")
 	}
 	if p == "" {
-		return "", "", false
+		return "", "", "", false
 	}
 
 	var rawRepo string
@@ -689,17 +701,29 @@ func parseSmartHTTPPath(urlPath string) (spaceID, endpoint string, ok bool) {
 		}
 	}
 	if rawRepo == "" || endpoint == "" {
-		return "", "", false
+		return "", "", "", false
 	}
-	// Reject nested path segments like a/b.git.
-	if strings.ContainsAny(rawRepo, `/\`) {
-		return "", "", false
+	if strings.ContainsRune(rawRepo, '\\') {
+		return "", "", "", false
 	}
-	spaceID = strings.TrimSuffix(rawRepo, ".git")
-	if !ValidSpaceID(spaceID) {
-		return "", "", false
+	parts := strings.Split(rawRepo, "/")
+	switch len(parts) {
+	case 1:
+		spaceID = strings.TrimSuffix(parts[0], ".git")
+		if !ValidSpaceID(spaceID) {
+			return "", "", "", false
+		}
+		return spaceID, "", endpoint, true
+	case 2:
+		spaceID = parts[0]
+		repoAlias = strings.TrimSuffix(parts[1], ".git")
+		if !ValidSpaceID(spaceID) || !ValidSpaceID(repoAlias) {
+			return "", "", "", false
+		}
+		return spaceID, repoAlias, endpoint, true
+	default:
+		return "", "", "", false
 	}
-	return spaceID, endpoint, true
 }
 
 func parseRepoSlug(rawRepo string) (string, bool) {
@@ -730,7 +754,82 @@ func pktLine(s string) string {
 	return fmt.Sprintf("%04x%s", len(s)+4, s)
 }
 
+const (
+	defaultForgeAuthorName  = "Pantheon Forge"
+	defaultForgeAuthorEmail = "forge@pantheon.local"
+)
+
+// resolveGitIdentity returns the effective Git author and committer identity for spaceID:
+// per-Space override (app or custom) -> Manager.DefaultIdentity -> Pantheon Forge fallback.
+func (m *Manager) resolveGitIdentity(ctx context.Context, spaceID string) brain.GitIdentity {
+	var id brain.GitIdentity
+	if m != nil && m.Store != nil && strings.TrimSpace(spaceID) != "" {
+		if proj, err := m.Store.GetProject(ctx, spaceID); err == nil && proj != nil && proj.Manifest.GitIdentity != nil {
+			gi := proj.Manifest.GitIdentity
+			switch strings.ToLower(strings.TrimSpace(gi.Mode)) {
+			case "app":
+				return brain.GitIdentity{
+					Mode:           "app",
+					AuthorName:     defaultForgeAuthorName,
+					AuthorEmail:    defaultForgeAuthorEmail,
+					CommitterName:  defaultForgeAuthorName,
+					CommitterEmail: defaultForgeAuthorEmail,
+				}
+			case "custom", "":
+				if strings.TrimSpace(gi.AuthorName) != "" || strings.TrimSpace(gi.AuthorEmail) != "" {
+					id = *gi
+				}
+			}
+		}
+	}
+	if strings.TrimSpace(id.AuthorName) == "" && m != nil {
+		id.AuthorName = strings.TrimSpace(m.DefaultIdentity.AuthorName)
+	}
+	if strings.TrimSpace(id.AuthorEmail) == "" && m != nil {
+		id.AuthorEmail = strings.TrimSpace(m.DefaultIdentity.AuthorEmail)
+	}
+	if strings.TrimSpace(id.CommitterName) == "" && m != nil {
+		id.CommitterName = strings.TrimSpace(m.DefaultIdentity.CommitterName)
+	}
+	if strings.TrimSpace(id.CommitterEmail) == "" && m != nil {
+		id.CommitterEmail = strings.TrimSpace(m.DefaultIdentity.CommitterEmail)
+	}
+	if id.AuthorName == "" {
+		id.AuthorName = defaultForgeAuthorName
+	}
+	if id.AuthorEmail == "" {
+		id.AuthorEmail = defaultForgeAuthorEmail
+	}
+	if id.CommitterName == "" {
+		id.CommitterName = id.AuthorName
+	}
+	if id.CommitterEmail == "" {
+		id.CommitterEmail = id.AuthorEmail
+	}
+	return id
+}
+
 func gitEnv() []string {
+	return gitEnvWithIdentity(brain.GitIdentity{})
+}
+
+func gitEnvWithIdentity(id brain.GitIdentity) []string {
+	authorName := strings.TrimSpace(id.AuthorName)
+	if authorName == "" {
+		authorName = defaultForgeAuthorName
+	}
+	authorEmail := strings.TrimSpace(id.AuthorEmail)
+	if authorEmail == "" {
+		authorEmail = defaultForgeAuthorEmail
+	}
+	committerName := strings.TrimSpace(id.CommitterName)
+	if committerName == "" {
+		committerName = authorName
+	}
+	committerEmail := strings.TrimSpace(id.CommitterEmail)
+	if committerEmail == "" {
+		committerEmail = authorEmail
+	}
 	env := os.Environ()
 	filtered := make([]string, 0, len(env)+8)
 	for _, kv := range env {
@@ -738,7 +837,11 @@ func gitEnv() []string {
 			strings.HasPrefix(kv, "GIT_WORK_TREE=") ||
 			strings.HasPrefix(kv, "GIT_INDEX_FILE=") ||
 			strings.HasPrefix(kv, "GIT_CONFIG_GLOBAL=") ||
-			strings.HasPrefix(kv, "GIT_CONFIG_NOSYSTEM=") {
+			strings.HasPrefix(kv, "GIT_CONFIG_NOSYSTEM=") ||
+			strings.HasPrefix(kv, "GIT_AUTHOR_NAME=") ||
+			strings.HasPrefix(kv, "GIT_AUTHOR_EMAIL=") ||
+			strings.HasPrefix(kv, "GIT_COMMITTER_NAME=") ||
+			strings.HasPrefix(kv, "GIT_COMMITTER_EMAIL=") {
 			continue
 		}
 		filtered = append(filtered, kv)
@@ -746,28 +849,34 @@ func gitEnv() []string {
 	return append(filtered,
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_AUTHOR_NAME=Pantheon Forge",
-		"GIT_AUTHOR_EMAIL=forge@pantheon.local",
-		"GIT_COMMITTER_NAME=Pantheon Forge",
-		"GIT_COMMITTER_EMAIL=forge@pantheon.local",
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_AUTHOR_NAME="+authorName,
+		"GIT_AUTHOR_EMAIL="+authorEmail,
+		"GIT_COMMITTER_NAME="+committerName,
+		"GIT_COMMITTER_EMAIL="+committerEmail,
 		"GIT_TERMINAL_PROMPT=0",
 	)
 }
 
 func gitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
+	return gitCommandWithIdentity(ctx, dir, brain.GitIdentity{}, args...)
+}
+
+func gitCommandWithIdentity(ctx context.Context, dir string, id brain.GitIdentity, args ...string) *exec.Cmd {
 	fullArgs := append([]string{"-c", "core.excludesFile=/dev/null"}, args...)
 	cmd := exec.CommandContext(ctx, "git", fullArgs...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	cmd.Env = gitEnv()
+	cmd.Env = gitEnvWithIdentity(id)
 	return cmd
 }
 
 func runGit(ctx context.Context, dir string, stdin io.Reader, args ...string) ([]byte, error) {
-	cmd := gitCommand(ctx, dir, args...)
+	return runGitWithIdentity(ctx, dir, brain.GitIdentity{}, stdin, args...)
+}
+
+func runGitWithIdentity(ctx context.Context, dir string, id brain.GitIdentity, stdin io.Reader, args ...string) ([]byte, error) {
+	cmd := gitCommandWithIdentity(ctx, dir, id, args...)
 	cmd.Stdin = stdin
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

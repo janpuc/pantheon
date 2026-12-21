@@ -454,9 +454,11 @@ func (a *ACPAdapter) runTurnOnDaemon(ctx context.Context, d *acpDaemon, req Turn
 		}
 		if strings.TrimSpace(req.Model) != "" {
 			if _, _, bare := ResolveSubModel(req.Model); bare != "" {
-				_, _ = d.conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
+				if _, err := d.conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
 					ValueId: &acp.SetSessionConfigOptionValueId{SessionId: sess.SessionId, ConfigId: "model", Value: acp.SessionConfigValueId(bare)},
-				})
+				}); err != nil {
+					return nil, false, fmt.Errorf("acp set model %q failed: %w", bare, err)
+				}
 			}
 		}
 		d.sessID, d.sessKey = sess.SessionId, key

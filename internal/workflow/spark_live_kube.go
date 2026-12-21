@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/janpuc/pantheon/internal/auth"
+	"go.yaml.in/yaml/v3"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -26,7 +28,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/wait"
-	"sigs.k8s.io/yaml"
 )
 
 const (
@@ -377,11 +378,29 @@ func (cfg LiveAppsConfig) deleteLiveApp(ctx context.Context, spaceID string) err
 	return nil
 }
 
+// unmarshalKubeYAML converts YAML to JSON and unmarshals into a Kubernetes struct
+// so json struct tags on k8s.io/api types are respected without sigs.k8s.io/yaml.
+func unmarshalKubeYAML(raw []byte, dst any, strict bool) error {
+	var generic any
+	if err := yaml.Unmarshal(raw, &generic); err != nil {
+		return err
+	}
+	jb, err := json.Marshal(generic)
+	if err != nil {
+		return err
+	}
+	dec := json.NewDecoder(strings.NewReader(string(jb)))
+	if strict {
+		dec.DisallowUnknownFields()
+	}
+	return dec.Decode(dst)
+}
+
 // recordedLiveCommit returns the source commit recorded in a committed
 // Deployment manifest, or an empty string when none can be read.
 func recordedLiveCommit(manifest string) string {
 	var deployment appsv1.Deployment
-	if manifest == "" || yaml.Unmarshal([]byte(manifest), &deployment) != nil {
+	if manifest == "" || unmarshalKubeYAML([]byte(manifest), &deployment, false) != nil {
 		return ""
 	}
 	for _, container := range deployment.Spec.Template.Spec.InitContainers {

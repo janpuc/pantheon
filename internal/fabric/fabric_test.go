@@ -3,6 +3,7 @@ package fabric
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -13,12 +14,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/zeebo/blake3"
 )
 
 func TestValidHash(t *testing.T) {
-	emptySum := blake3.Sum256(nil)
+	emptySum := sha256.Sum256(nil)
 	emptyHex := hex.EncodeToString(emptySum[:])
 	if !ValidHash(emptyHex) {
 		t.Fatalf("expected valid hash for empty blake3 digest %q", emptyHex)
@@ -49,12 +48,12 @@ func TestBlobStorePutDedupRangeAndSecurity(t *testing.T) {
 		t.Fatalf("NewBlobStore: %v", err)
 	}
 
-	// Empty 0-byte blob must hash cleanly to the canonical BLAKE3 empty vector.
+	// Empty 0-byte blob must hash cleanly to the canonical SHA-256 empty vector.
 	emptyMeta, err := bs.Put(ctx, bytes.NewReader(nil), 1024)
 	if err != nil {
 		t.Fatalf("Put empty: %v", err)
 	}
-	const wantEmptyHash = "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+	const wantEmptyHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 	if emptyMeta.Hash != wantEmptyHash || emptyMeta.SizeBytes != 0 || emptyMeta.Deduplicated {
 		t.Fatalf("unexpected empty blob meta: %+v", emptyMeta)
 	}
@@ -128,7 +127,7 @@ func TestBlobStoreConcurrentPutRace(t *testing.T) {
 		t.Fatalf("NewBlobStore: %v", err)
 	}
 	payload := bytes.Repeat([]byte("concurrent-blake3-check-"), 128)
-	wantSum := blake3.Sum256(payload)
+	wantSum := sha256.Sum256(payload)
 	wantHash := hex.EncodeToString(wantSum[:])
 
 	var wg sync.WaitGroup

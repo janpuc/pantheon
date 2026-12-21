@@ -6,14 +6,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 
-	"github.com/muesli/termenv"
-
-	"github.com/charmbracelet/glamour"
-	"github.com/charmbracelet/glamour/ansi"
-	"github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 )
 
 // Theme defines a calm, static Cyber-Roman palette with pre-cached lipgloss styles.
@@ -170,63 +165,6 @@ func (t Theme) HoverColor() lipgloss.Color { return t.hoverCol }
 
 func ptr[T any](v T) *T { return &v }
 
-func editorialGlamourStyle(light bool) ansi.StyleConfig {
-	cfg := styles.DarkStyleConfig
-	textCol, subHeadCol, codeCol, linkCol, tableTextCol := "#f4f4f6", "#d9dde5", "#7dd3fc", "#22d3ee", "#e2e8f0"
-	if light {
-		cfg = styles.LightStyleConfig
-		textCol, subHeadCol, codeCol, linkCol, tableTextCol = "#111319", "#333945", "#0369a1", "#0891b2", "#1e293b"
-	}
-	cfg.Document.Margin, cfg.Document.Color, cfg.Document.BackgroundColor = ptr(uint(0)), ptr(textCol), nil
-	cfg.Heading.Color, cfg.Heading.Bold = ptr(textCol), ptr(true)
-	cfg.H1.Prefix, cfg.H1.Suffix, cfg.H1.BackgroundColor, cfg.H1.Color = "", "", nil, ptr(textCol)
-	cfg.H2.Prefix, cfg.H2.Color = "", ptr(textCol)
-	cfg.H3.Prefix, cfg.H3.Color = "", ptr(subHeadCol)
-	cfg.Code.Prefix, cfg.Code.Suffix, cfg.Code.Color, cfg.Code.BackgroundColor = "", "", ptr(codeCol), nil
-	cfg.CodeBlock.Margin, cfg.CodeBlock.Color, cfg.CodeBlock.BackgroundColor = ptr(uint(1)), ptr(subHeadCol), nil
-	if cfg.CodeBlock.Chroma != nil {
-		cp := *cfg.CodeBlock.Chroma
-		cp.Background.BackgroundColor, cp.Text.Color = nil, ptr(textCol)
-		cfg.CodeBlock.Chroma = &cp
-	}
-	cfg.Link.Color, cfg.LinkText.Color, cfg.Strong.Color = ptr(linkCol), ptr(linkCol), ptr(textCol)
-	cfg.BlockQuote.IndentToken = ptr("│ ")
-	cfg.Table.Color, cfg.Table.BackgroundColor = ptr(tableTextCol), nil
-	cfg.Table.CenterSeparator, cfg.Table.ColumnSeparator, cfg.Table.RowSeparator = ptr("┼"), ptr("│"), ptr("─")
-	return cfg
-}
-
-type glamourPoolKey struct {
-	width int
-	light bool
-}
-
-var (
-	glamourPoolMu sync.Mutex
-	glamourPools  = make(map[glamourPoolKey]*sync.Pool)
-)
-
-func getGlamourPool(width int, light bool) *sync.Pool {
-	key := glamourPoolKey{width, light}
-	glamourPoolMu.Lock()
-	defer glamourPoolMu.Unlock()
-	if p, ok := glamourPools[key]; ok {
-		return p
-	}
-	if len(glamourPools) >= 32 {
-		clear(glamourPools)
-	}
-	styleCfg := editorialGlamourStyle(light)
-	p := &sync.Pool{New: func() any {
-		if r, err := glamour.NewTermRenderer(glamour.WithStyles(styleCfg), glamour.WithWordWrap(width), glamour.WithColorProfile(ColorProfile())); err == nil {
-			return r
-		}
-		return nil
-	}}
-	glamourPools[key] = p
-	return p
-}
-
 func RenderMarkdown(md string, width int) string { return RenderMarkdownWithTheme(md, width, false) }
 
 // mdSegment is one rendered piece of a reply: prose, or a fenced code block with its raw code.
@@ -364,25 +302,7 @@ func renderGlamourProse(md string, width int, light bool) string {
 }
 
 func renderGlamourBlock(md string, width int, light bool) string {
-	if strings.Contains(md, "|") && strings.Contains(md, "`") {
-		lines := strings.Split(md, "\n")
-		for i, line := range lines {
-			if t := strings.TrimSpace(line); strings.HasPrefix(t, "|") && strings.HasSuffix(t, "|") && strings.Count(t, "|") >= 3 {
-				lines[i] = strings.ReplaceAll(line, "`", "")
-			}
-		}
-		md = strings.Join(lines, "\n")
-	}
-	pool := getGlamourPool(width, light)
-	r, ok := pool.Get().(*glamour.TermRenderer)
-	if !ok || r == nil {
-		return md
-	}
-	defer pool.Put(r)
-	if out, err := r.Render(md); err == nil {
-		return strings.Trim(out, "\n")
-	}
-	return md
+	return renderMarkdownBlock(md, width, light)
 }
 
 func (t Theme) renderGauge(fillPct, usedPct float64, cells int) string {

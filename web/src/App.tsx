@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type SetStateAction } from "react";
 import { Check, ChevronDown, ChevronRight, Gauge, Keyboard, LogOut, Moon, RefreshCw, SlidersHorizontal, Sparkles, Sun } from "lucide-react";
-import { answerBlockedV2, apiFetch, fetchSnapshotV2, formatApiError, guardOverride, listForgeChanges, onUnauthorized, setSavedToken, subscribeEventsV2, subscribeRealtime, type AgentV2, type AuthInfo, type BlockedItemV2, type ForgeChange, type PreviewV2, type Project, type StatusResponse, type StreamEventRecord, type V2Event } from "./api";
+import { answerBlockedV2, apiFetch, fetchSnapshotV2, formatApiError, guardOverride, listForgeChanges, onUnauthorized, setSavedToken, subscribeEventsV2, subscribeRealtime, type AgentV2, type AuthInfo, type BlockedItemV2, type ForgeChange, type PreviewV2, type Project, type RealtimePulse, type StatusResponse, type StreamEventRecord, type V2Event } from "./api";
 import { agentDisplayName, agentStatusTone, applyAgentEvent, applyBlockedEvent, applyPreviewEvent, applyProjectEvent, authoritativeLiveURL, formatAgentElapsed, isAgentActive, orderedLiveAgents } from "./agents";
 import { clearActiveE2EEKey } from "./auth/passkey";
 import AgentDiveView from "./components/AgentDiveView";
@@ -99,11 +99,14 @@ export default function App() {
   const [toast, setToast] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [updateVersion, setUpdateVersion] = useState("");
+  const [agentSyncTick, setAgentSyncTick] = useState(0);
   const composer = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const spaceRef = useRef(space);
   const toastTimer = useRef(0);
   const initialVersionRef = useRef("");
   const threadRevision = useRef<Record<string, number>>({});
+  const statusRevision = useRef(0);
+  const activeTurnIdRef = useRef("");
   spaceRef.current = space;
 
   useVisualViewport();
@@ -160,8 +163,10 @@ export default function App() {
   }, [applyThread]);
 
   const refresh = useCallback(async () => {
+    const rev = ++statusRevision.current;
     await Promise.allSettled([
       apiFetch<StatusResponse>("/api/v1/status").then((next) => {
+        if (statusRevision.current !== rev) return;
         if (next.version) {
           if (!initialVersionRef.current) initialVersionRef.current = next.version;
           else if (initialVersionRef.current !== next.version) setUpdateVersion(next.version);
@@ -174,6 +179,77 @@ export default function App() {
       refreshThread(),
     ]);
   }, [refreshThread]);
+
+  const applyRemoteLivePulse = useCallback((pulse: RealtimePulse) => {
+    if (!pulse.turn_id || (pulse.client_turn_id && pulse.client_turn_id === activeTurnIdRef.current)) return;
+    const pid = pulse.project_id || "";
+    const msgId = `live-${pulse.turn_id}`;
+    const ev = pulse.event || "";
+    const d = pulse.data || {};
+    applyThread(pid, (prev) => {
+      const idx = prev.findIndex((m) => m.id === msgId);
+      const ensureMsg = (): ChatMessage[] => {
+        if (idx >= 0) return prev;
+        const userText = typeof d.message === "string" ? d.message : "";
+        const added: ChatMessage[] = [];
+        if (userText && !prev.some((m) => m.id === `live-u-${pulse.turn_id}`)) {
+          added.push({ id: `live-u-${pulse.turn_id}`, role: "user", text: userText, project_id: pid });
+        }
+        added.push({
+          id: msgId, role: "assistant", text: "", project_id: pid,
+          model: typeof d.model === "string" ? d.model : undefined,
+          work_role: typeof d.role === "string" ? d.role : undefined,
+          streaming: true, started_at: Date.now(),
+        });
+        return [...prev, ...added];
+      };
+      const base = ensureMsg();
+      const targetIdx = base.findIndex((m) => m.id === msgId);
+      if (targetIdx < 0) return base;
+      const cur = base[targetIdx];
+      let next: ChatMessage = cur;
+      switch (ev) {
+        case "start":
+          next = { ...cur, model: typeof d.model === "string" ? d.model : cur.model, work_role: typeof d.role === "string" ? d.role : cur.work_role, streaming: true };
+          break;
+        case "thought":
+          next = { ...cur, thinking: (cur.thinking || "") + String(d.text || ""), streaming: true };
+          break;
+        case "delta":
+          next = { ...cur, text: cur.text + String(d.text || ""), streaming: true };
+          break;
+        case "tool_start":
+          next = { ...cur, tool_traces: [...(cur.tool_traces || []), { name: String(d.tool_name || ""), arguments: d.args, output: "" }], streaming: true };
+          break;
+        case "tool_result": {
+          const tcName = String(d.tool_name || "");
+          const traces = [...(cur.tool_traces || [])];
+          for (let i = traces.length - 1; i >= 0; i--) {
+            if (traces[i].name === tcName && !traces[i].output) {
+              traces[i] = { ...traces[i], output: String(d.result || "done"), duration_ms: typeof d.duration_ms === "number" ? d.duration_ms : undefined, is_error: Boolean(d.is_error) };
+              break;
+            }
+          }
+          next = { ...cur, tool_traces: traces, streaming: true };
+          break;
+        }
+        case "done":
+          next = { ...cur, text: typeof d.text === "string" && d.text ? d.text : cur.text, streaming: false };
+          break;
+        case "error":
+          next = { ...cur, text: String(d.error || "Model request failed"), is_error: true, streaming: false };
+          break;
+        default:
+          return base;
+      }
+      const copy = [...base];
+      copy[targetIdx] = next;
+      return copy;
+    });
+    if (ev === "done" || ev === "error") {
+      window.setTimeout(() => { void refreshThread(pid); }, 150);
+    }
+  }, [applyThread, refreshThread]);
 
   useEffect(() => {
     if (!auth?.authenticated) return;
@@ -203,9 +279,16 @@ export default function App() {
     })();
     const queueRefresh = () => { if (!timer) timer = window.setTimeout(() => { timer = 0; void refresh(); }, 180); };
     const stopRealtime = subscribeRealtime((pulse) => {
-      if (pulse.kind === "stream_event") {
+      if (pulse.kind === "stream_live") {
+        applyRemoteLivePulse(pulse);
+      } else if (pulse.kind === "stream_event") {
         if ((pulse.project_id || "") === spaceRef.current) void refreshThread();
-      } else if (["project_updated", "forge_updated", "run_updated", "run_step"].includes(pulse.kind)) queueRefresh();
+      } else if (["project_updated", "forge_updated", "run_updated", "run_step"].includes(pulse.kind)) {
+        if (pulse.kind === "run_step" || pulse.kind === "run_updated") {
+          setAgentSyncTick((n) => n + 1);
+        }
+        queueRefresh();
+      }
     }, (online) => { setConnected(online); if (online) queueRefresh(); });
     const onVisible = () => {
       if (document.visibilityState === "visible") queueRefresh();
@@ -218,7 +301,7 @@ export default function App() {
       document.removeEventListener("visibilitychange", onVisible);
       window.clearTimeout(timer);
     };
-  }, [auth?.authenticated, applyThread, refresh, refreshThread]);
+  }, [auth?.authenticated, applyThread, applyRemoteLivePulse, refresh, refreshThread]);
   useEffect(() => { if (auth?.authenticated) void refreshThread(space); }, [auth?.authenticated, space, refreshThread]);
 
   const focusComposer = useCallback(() => {
@@ -285,8 +368,19 @@ export default function App() {
     else return false;
     return true;
   };
-  const selectModel = async (model: string) => {
-    try { await apiFetch("/api/v1/tanks/select", { method: "POST", json: { model } }); closeSheet(); showToast(`Model set to ${shortModelName(model)}`); await refresh(); }
+  const selectModel = async (model: string, clearOverride = false) => {
+    try {
+      const targetSpace = spaceRef.current;
+      await apiFetch("/api/v1/tanks/select", {
+        method: "POST",
+        json: clearOverride
+          ? { project_id: targetSpace, clear: true }
+          : { model, ...(targetSpace ? { project_id: targetSpace } : {}) },
+      });
+      closeSheet();
+      showToast(clearOverride ? "Using Stream default model" : targetSpace ? `${targetSpace}: ${shortModelName(model)}` : `Model set to ${shortModelName(model)}`);
+      await refresh();
+    }
     catch (err) { showToast(formatApiError(err, "Could not switch model").message); }
   };
   const refreshQuotas = async () => {
@@ -309,12 +403,15 @@ export default function App() {
   const liveAgents = orderedLiveAgents(agents);
   const activeHere = project ? agentsHere.filter((a) => isAgentActive(a.status)).length : 0;
   const failedHere = project ? changes.some((c) => c.space_id === project.id && FAILED_CHANGE_STATUSES.has((c.status || "").toLowerCase())) : false;
-  const models = Array.from(new Set([status?.foreground_model || "", ...(status?.tanks || []).filter((t) => t.enabled).map((t) => t.logical_model)])).filter(Boolean);
+  const globalModel = status?.global_foreground_model || status?.foreground_model || "";
+  const spaceModelOverride = space ? (status?.space_models?.[space] || "") : "";
+  const effectiveModel = spaceModelOverride || globalModel;
+  const models = Array.from(new Set([effectiveModel, globalModel, ...(status?.tanks || []).filter((t) => t.enabled).map((t) => t.logical_model)])).filter(Boolean);
   const modelOptions = buildGroupedModelOptions(models, status?.tanks);
   const modelGroups = groupModelOptions(modelOptions);
   const health = quotaHealth(status);
   const lowQuota = health.pct !== undefined && health.pct < 15;
-  const activeModelShort = shortModelName(status?.foreground_model) || "Model";
+  const activeModelShort = shortModelName(effectiveModel) || "Model";
   const messages = threads[space] || [];
   const diveLiveURL = agentSeed ? authoritativeLiveURL(projects.find((p) => p.id === agentSeed.space_id), undefined)
     : authoritativeLiveURL(projects.find((p) => p.id === space), undefined);
@@ -430,7 +527,7 @@ export default function App() {
     <main className="flex-1 min-h-0 flex flex-col">
       <div className={agentID ? "hidden" : "flex flex-col flex-1 min-h-0"}>
         <StreamView messages={messages} setMessages={setMessages} mountedProject={space} project={project}
-          projects={projects} foregroundModel={status?.foreground_model} autocompleteEnabled={ghost} composerInputRef={composer}
+          projects={projects} foregroundModel={effectiveModel} autocompleteEnabled={ghost} composerInputRef={composer}
           onOpenSpaceActions={project ? () => { setCreatingSpace(false); setSheet("SpaceActions"); } : undefined}
           onOpenSpaces={() => { setCreatingSpace(false); setSheet("Spaces"); }}
           onNewSpace={() => { setCreatingSpace(true); setSheet("Spaces"); }}
@@ -440,10 +537,10 @@ export default function App() {
           forgeChanges={changes} activeSteps={status?.active_run_steps || {}} agents={agentsHere}
           question={question} firstQuestion={questions[0]} onQuestion={setQuestionID} onAnswer={submitAnswer}
           onOpenAgent={openAgent} onNavigate={(target) => { if (target.space_id) openSpace(target.space_id); else if (target.run_id) openAgent(target.run_id); }}
-          onCommand={onCommand} showToast={showToast} />
+          onCommand={onCommand} onActiveTurnIdChange={(tid) => { activeTurnIdRef.current = tid; }} showToast={showToast} />
       </div>
       {agentID && <AgentDiveView key={agentID} agentRef={agentID} agentSeed={agentSeed} agents={agents} previews={previews} events={events}
-        spaceId={agentSeed?.space_id} liveURL={diveLiveURL} models={models}
+        spaceId={agentSeed?.space_id} liveURL={diveLiveURL} models={models} syncTick={agentSyncTick}
         change={changes.find((c) => c.run_id === agentID)} onBack={backFromAgent}
         onOpenAgent={openHelper} onRefresh={refresh} showToast={showToast} />}
     </main>
@@ -468,13 +565,31 @@ export default function App() {
       ) : undefined}>
         {sheet === "Model" && (
           <div className="flex-1 min-h-0 cr-scroll p-4 space-y-4">
+            {space && (
+              <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--stone-0)] px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                <span className="min-w-0 text-[var(--ink-secondary)]">
+                  Saved for <span className="font-semibold text-[var(--ink-primary)]">{project?.name || space}</span>
+                </span>
+                {spaceModelOverride ? (
+                  <button
+                    type="button"
+                    onClick={() => void selectModel("", true)}
+                    className="cr-press shrink-0 rounded-full border border-[var(--hairline-strong)] bg-[var(--stone-1)] px-2.5 py-1 text-[11px] font-medium text-[var(--oculus)] hover:bg-[var(--stone-2)] cursor-pointer"
+                  >
+                    Use Stream default ({shortModelName(globalModel)})
+                  </button>
+                ) : (
+                  <span className="shrink-0 font-mono text-[11px] text-[var(--ink-muted)]">Using Stream default</span>
+                )}
+              </div>
+            )}
             {!modelGroups.length && <p className="p-3 text-sm text-[var(--ink-secondary)]">No models available</p>}
             {modelGroups.map((group) => (
               <section key={group.label} className="space-y-1.5">
                 <h4 className="px-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-secondary)]">{group.label}</h4>
                 <div className="overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--stone-0)] divide-y divide-[var(--hairline)]">
                   {group.items.map((option) => {
-                    const active = option.value === status?.foreground_model;
+                    const active = option.value === effectiveModel;
                     return (
                       <button
                         key={option.value}
@@ -576,7 +691,7 @@ export default function App() {
     )}
 
     {sheet === "Quotas" && <QuotasDrawer onClose={closeSheet} status={status} refreshing={refreshing} onRefresh={() => void refreshQuotas()} onSelectModel={selectModel} />}
-    {sheet === "Question" && <PeekDialog open initialQuestion={peek} onInitialConsumed={() => setPeek("")} mountedProject={space} foregroundModel={status?.foreground_model} onClose={closeSheet} onPromoted={refresh} showToast={showToast} />}
+    {sheet === "Question" && <PeekDialog open initialQuestion={peek} onInitialConsumed={() => setPeek("")} mountedProject={space} foregroundModel={effectiveModel} onClose={closeSheet} onPromoted={refresh} showToast={showToast} />}
     <Toast message={toast} />
   </div>;
 }

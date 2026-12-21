@@ -272,6 +272,10 @@
         },
         "host": { "type": "string" },
         "apiBase": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorEmail": { "type": "string" },
+        "committerName": { "type": "string" },
+        "committerEmail": { "type": "string" },
         "tokenSecretRef": { "$ref": "#/definitions/secretKeyRef" }
       }
     },

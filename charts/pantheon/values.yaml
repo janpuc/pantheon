@@ -10,9 +10,6 @@ replicaCount: 1
 # orphan its Deployment before it turns this on. See the chart README.
 selectorIncludesComponent: false
 
-# Evidence-gated lessons mode: off, shadow (measure only), or inject (adopted lessons).
-lessons: shadow
-
 serviceAccount:
   create: true
   name: ""
@@ -52,7 +49,7 @@ worker:
   agentBudget: {} # Agent-only overrides.
   maxInputTokens: 0 # Use 40 times the output token budget by default.
   driver: k8s-job # k8s-job | agent-sandbox | local
-  image: ghcr.io/janpuc/pantheon-worker:v2.9.1
+  image: ghcr.io/janpuc/pantheon-worker:v3.0.0
   toolCachePvc: ""
   toolCache:
     enabled: false
@@ -158,6 +155,10 @@ git:
   provider: github # github | gitea | forgejo
   host: ""
   apiBase: ""
+  authorName: ""
+  authorEmail: ""
+  committerName: ""
+  committerEmail: ""
   tokenSecretRef:
     name: ""
     key: token

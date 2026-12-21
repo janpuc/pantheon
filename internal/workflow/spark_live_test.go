@@ -31,7 +31,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic/fake"
 	kubetest "k8s.io/client-go/testing"
-	"sigs.k8s.io/yaml"
 )
 
 func newSparkLiveManager(t *testing.T) (*Manager, *brain.Store) {
@@ -88,7 +87,7 @@ func TestMakeSpaceLiveManifestRenderingPerStack(t *testing.T) {
 				t.Fatalf("dry run result: %+v", result)
 			}
 			var d appsv1.Deployment
-			if err := yaml.UnmarshalStrict([]byte(result.Manifests["deployment.yaml"]), &d); err != nil {
+			if err := unmarshalKubeYAML([]byte(result.Manifests["deployment.yaml"]), &d, true); err != nil {
 				t.Fatal(err)
 			}
 			p := d.Spec.Template.Spec
@@ -134,7 +133,7 @@ func TestMakeSpaceLiveManifestRenderingPerStack(t *testing.T) {
 				}
 			}
 			var pvc corev1.PersistentVolumeClaim
-			if err := yaml.UnmarshalStrict([]byte(result.Manifests["pvc.yaml"]), &pvc); err != nil || pvc.Spec.StorageClassName != nil || pvc.Spec.Resources.Requests.Storage().String() != "1Gi" {
+			if err := unmarshalKubeYAML([]byte(result.Manifests["pvc.yaml"]), &pvc, true); err != nil || pvc.Spec.StorageClassName != nil || pvc.Spec.Resources.Requests.Storage().String() != "1Gi" {
 				t.Fatalf("claim: %+v, %v", pvc, err)
 			}
 			route := result.Manifests["httproute.yaml"]

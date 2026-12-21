@@ -264,14 +264,47 @@ func (s *Server) serveArtifact(w http.ResponseWriter, r *http.Request, download 
 }
 
 func (s *Server) handleSelectModel() http.HandlerFunc {
-	return jsonEP(http.StatusOK, func(r *http.Request, req struct{ Model string }) (any, error) {
-		if strings.TrimSpace(req.Model) == "" {
-			return nil, errStatus(http.StatusBadRequest, "model is required")
+	return jsonEP(http.StatusOK, func(r *http.Request, req struct {
+		Model     string `json:"model"`
+		ProjectID string `json:"project_id"`
+		Clear     bool   `json:"clear"`
+	}) (any, error) {
+		pid := strings.TrimSpace(req.ProjectID)
+		model := strings.TrimSpace(req.Model)
+		if pid != "" {
+			scope := "project:" + pid
+			if req.Clear || model == "" {
+				if err := s.Router.ClearPolicy(r.Context(), scope, router.RoleChat); err != nil {
+					return nil, wrapErr(http.StatusInternalServerError, err)
+				}
+			} else {
+				if _, err := s.Router.SavePolicy(r.Context(), scope, router.RoleChat, model, nil, true); err != nil {
+					return nil, wrapErr(http.StatusInternalServerError, err)
+				}
+			}
+		} else {
+			if model == "" {
+				return nil, errStatus(http.StatusBadRequest, "model is required")
+			}
+			if _, err := s.Router.SavePolicy(r.Context(), "global", router.RoleChat, model, nil, true); err != nil {
+				return nil, wrapErr(http.StatusInternalServerError, err)
+			}
+			s.Router.SetForegroundModel(model)
 		}
-		s.Router.SetForegroundModel(req.Model)
-		_, _ = s.Router.SavePolicy(r.Context(), "global", router.RoleChat, req.Model, nil, true)
 		s.markStatusDirty()
-		payload := map[string]any{"foreground_model": s.Router.ForegroundModel(), "status_line": s.Router.StatusLine(r.Context())}
+		spaceModels := s.Router.SpaceChatModels(r.Context())
+		effective := s.Router.ForegroundModel()
+		if pid != "" {
+			if sm, ok := spaceModels[pid]; ok && sm != "" {
+				effective = sm
+			}
+		}
+		payload := map[string]any{
+			"foreground_model": effective,
+			"project_id":       pid,
+			"space_models":     spaceModels,
+			"status_line":      s.Router.StatusLine(r.Context()),
+		}
 		s.Broker.Publish("STATE_DELTA", payload)
 		return payload, nil
 	})
@@ -333,26 +366,6 @@ func (s *Server) handleGetScoreboard() http.HandlerFunc {
 			rows[i].ActualSpendUSD, rows[i].ListValueUSD, rows[i].SavingsUSD = roundUSD(row.ActualSpendUSD), roundUSD(row.ListValueUSD), roundUSD(row.SavingsUSD)
 		}
 		return map[string]any{"rows": nonNil(rows), "totals": map[string]any{"actual_spend_usd": roundUSD(actual), "list_value_usd": roundUSD(list), "savings_usd": roundUSD(saved)}}, err
-	})
-}
-
-func (s *Server) handleCompareVote() http.HandlerFunc {
-	return jsonEP(http.StatusOK, func(r *http.Request, req struct{ Role, Model string }) (any, error) {
-		if strings.TrimSpace(req.Model) == "" {
-			return nil, errStatus(http.StatusBadRequest, "model is required")
-		}
-		if err := s.Brain.Store.RecordCompareWin(r.Context(), req.Role, req.Model); err != nil {
-			return nil, err
-		}
-		s.Broker.Publish("STATE_DELTA", map[string]any{"entity": "scoreboard", "compare_win_model": req.Model})
-		return map[string]any{"recorded": true, "role": req.Role, "model": req.Model}, nil
-	})
-}
-
-func (s *Server) handleCreateEvaluation() http.HandlerFunc {
-	return jsonEP(http.StatusCreated, func(r *http.Request, e brain.Evaluation) (any, error) {
-		e.ProjectID = firstNonEmptyStr(e.ProjectID, "global")
-		return e, s.Brain.Store.CreateEvaluation(r.Context(), &e)
 	})
 }
 

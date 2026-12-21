@@ -96,14 +96,27 @@
   --beam-text-base: #b36b6b; --beam-text-peak: #fee2e2;
 }
 
-.oculus-beam-hairline, .oculus-beam-vertical {
-  position: relative;
-  overflow: hidden;
-  background: var(--hairline);
-  pointer-events: none;
+@layer components {
+  .oculus-beam-hairline, .oculus-beam-vertical {
+    position: relative;
+    overflow: hidden;
+    background: var(--hairline);
+    pointer-events: none;
+  }
+  .oculus-beam-hairline { width: 100%; }
+  .oculus-beam-vertical { display: block; }
+
+  .oculus-beam-micro {
+    position: relative;
+    display: inline-block;
+    width: 14px;
+    height: 2px;
+    vertical-align: middle;
+    overflow: hidden;
+    background: var(--hairline-strong);
+    flex-shrink: 0;
+  }
 }
-.oculus-beam-hairline { width: 100%; }
-.oculus-beam-vertical { display: block; }
 
 .oculus-beam-hairline-bar, .oculus-beam-micro-bar {
   position: absolute;
@@ -138,17 +151,6 @@
 .oculus-chevron-single, .oculus-chevron-double { grid-area: 1 / 1; }
 .oculus-chevron-single { animation: oculus-chevron-a 1.4s steps(1, end) infinite; }
 .oculus-chevron-double { animation: oculus-chevron-b 1.4s steps(1, end) infinite; }
-
-.oculus-beam-micro {
-  position: relative;
-  display: inline-block;
-  width: 14px;
-  height: 2px;
-  vertical-align: middle;
-  overflow: hidden;
-  background: var(--hairline-strong);
-  flex-shrink: 0;
-}
 
 .oculus-shaft-aperture {
   width: 48px;

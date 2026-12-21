@@ -6,6 +6,7 @@ import { RunCardRow } from "./RunCardRow";
 import { QuestionDock } from "./QuestionDock";
 import { useGhostAutocomplete } from "../hooks/useGhostAutocomplete";
 import { Markdown } from "../Markdown";
+import { ToolTraceBlock } from "./ToolTraceBlock";
 import { ChevronPulse, OculusBeam, OculusBeamText } from "../ui";
 import { computeOutputTokensPerSec, extractArtifactRefs, formatFileSize, formatRouteBadge, type ChatMessage } from "../utils";
 import { runCardEnded } from "../runCards";
@@ -168,6 +169,7 @@ const StreamMessageRow = memo(function StreamMessageRow({
             <p className="mt-2 rounded-xl border border-[var(--hairline)] bg-[var(--stone-1)] p-3 text-xs leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{m.thinking}</p>
           </details>
         )}
+        <ToolTraceBlock traces={m.tool_traces} streaming={Boolean(m.streaming)} />
         <Markdown content={m.text} streaming={m.streaming} />
         {refs.length > 0 && (
           <div className="mt-3 flex flex-wrap gap-2">
@@ -178,12 +180,6 @@ const StreamMessageRow = memo(function StreamMessageRow({
             ))}
           </div>
         )}
-        {m.tool_traces?.length ? (
-          <details className="mt-2 text-xs text-[var(--ink-secondary)]">
-            <summary className="cursor-pointer text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)]">Used {m.tool_traces.length} {m.tool_traces.length === 1 ? "tool" : "tools"}</summary>
-            <ul className="mt-1 space-y-1 pl-2 text-[11px]">{m.tool_traces.map((tool, i) => <li key={i}>{tool.name === "execute_code" ? "Running script" : tool.name === "discover_apis" ? "Finding tools" : tool.name}</li>)}</ul>
-          </details>
-        ) : null}
       </div>
 
       {quotaHit && !m.streaming && (onOpenModelPicker || onOpenQuotas) && (
@@ -273,7 +269,14 @@ function applyStreamEvent(m: ChatMessage, ev: string, p: Record<string, unknown>
     case "tool_result": {
       const tcName = String(p.tool_name || "");
       const traces = [...(m.tool_traces || [])];
-      for (let i = traces.length - 1; i >= 0; i--) if (traces[i].name === tcName && !traces[i].output) { traces[i] = { ...traces[i], output: String(p.result || "done") }; break; }
+      const durMs = typeof p.duration_ms === "number" ? p.duration_ms : undefined;
+      const isErr = Boolean(p.is_error);
+      for (let i = traces.length - 1; i >= 0; i--) {
+        if (traces[i].name === tcName && !traces[i].output) {
+          traces[i] = { ...traces[i], output: String(p.result || "done"), duration_ms: durMs ?? traces[i].duration_ms, is_error: isErr };
+          break;
+        }
+      }
       return { ...m, tool_traces: traces };
     }
     case "done": {
@@ -330,12 +333,13 @@ interface StreamViewProps {
   onOpenAgent: (id: string) => void;
   onNavigate: (target: { space_id?: string; run_id?: string }) => void;
   onCommand: (text: string) => boolean;
+  onActiveTurnIdChange?: (turnId: string) => void;
   showToast: (msg: string) => void;
 }
 
 export default function StreamView({
   messages, setMessages, mountedProject, project, projects, foregroundModel, autocompleteEnabled,
-  composerInputRef, onOpenSpaceActions, onOpenSpaces, onNewSpace, onOpenModelPicker, onOpenQuotas, onOpenPeek, onRefresh, onTurnSettled, forgeChanges, activeSteps, agents, question, firstQuestion, onQuestion, onAnswer, onOpenAgent, onNavigate, onCommand, showToast,
+  composerInputRef, onOpenSpaceActions, onOpenSpaces, onNewSpace, onOpenModelPicker, onOpenQuotas, onOpenPeek, onRefresh, onTurnSettled, forgeChanges, activeSteps, agents, question, firstQuestion, onQuestion, onAnswer, onOpenAgent, onNavigate, onCommand, onActiveTurnIdChange, showToast,
 }: StreamViewProps) {
   const [composer, setComposer] = useState("");
   const [forkMode, setForkMode] = useState(false);
@@ -447,6 +451,8 @@ export default function StreamView({
     }
 
     const replyId = `rep-${Date.now()}`;
+    const clientTurnId = `web-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    onActiveTurnIdChange?.(clientTurnId);
     setMessages((prev) => {
       const lastTurn = [...prev].reverse().find((m) => m.role !== "run");
       const base = reuseExistingUser ? prev.filter((m) => !(m === lastTurn && m.is_error)) : [...prev, { id: `tmp-${Date.now()}`, role: "user" as const, text: effectiveText, project_id: mountedProject, attachments: attachmentsToSend.length ? attachmentsToSend : undefined }];
@@ -472,7 +478,7 @@ export default function StreamView({
             signal: ac.signal,
             headers: authHeaders({ "Content-Type": "application/json", Accept: "text/event-stream" }),
             credentials: "same-origin",
-            body: JSON.stringify({ project_id: mountedProject, message: effectiveText, fork: false, stream: true, attachments: attachmentsToSend.map((a) => a.id) }),
+            body: JSON.stringify({ project_id: mountedProject, message: effectiveText, fork: false, stream: true, client_turn_id: clientTurnId, attachments: attachmentsToSend.map((a) => a.id) }),
           });
           if (!resp.ok || !resp.body) {
             const rawText = await resp.text().catch(() => "");
@@ -525,9 +531,10 @@ export default function StreamView({
     } catch { patchReply((m) => ({ ...m, streaming: false })); }
     finally {
       streamAbortRef.current = null; setStreamStatusMsg(""); setSending(false);
+      onActiveTurnIdChange?.("");
       window.setTimeout(() => onTurnSettled(mountedProject), 0);
     }
-  }, [composer, pendingAttachments, sending, syncPrev, dismissGhost, forkMode, onOpenPeek, setMessages, mountedProject, foregroundModel, onTurnSettled, onCommand, onNavigate]);
+  }, [composer, pendingAttachments, sending, syncPrev, dismissGhost, forkMode, onOpenPeek, setMessages, mountedProject, foregroundModel, onTurnSettled, onCommand, onNavigate, onActiveTurnIdChange]);
 
   const handleUndo = useCallback(async (retryAfter = false) => {
     if (sending) return;
@@ -801,7 +808,11 @@ export default function StreamView({
           onSubmit={(e: FormEvent) => { e.preventDefault(); void sendPrompt(); }}
           className={`${question ? "hidden" : "flex"} relative min-w-0 items-end gap-1.5 overflow-hidden rounded-[24px] border bg-[var(--stone-1)] p-1.5 shadow-sm transition-colors duration-150 ${(sending && streamStatusMsg) || forkMode ? "border-amber-500/55" : sending ? "border-[var(--oculus)]/55" : "border-[var(--hairline-strong)]"}`}
         >
-          {(sending || uploadingFiles) && <OculusBeam variant="hairline" tone={sending && streamStatusMsg ? "amber" : "oculus"} thickness={2} className="absolute inset-x-0 top-0 z-20" />}
+          {(sending || uploadingFiles) && (
+            <div className="pointer-events-none absolute inset-x-0 top-0 z-20">
+              <OculusBeam variant="hairline" tone={sending && streamStatusMsg ? "amber" : "oculus"} thickness={2} />
+            </div>
+          )}
           <input ref={fileInputRef} type="file" multiple className="hidden" onChange={(e) => { if (e.target.files?.length) { void handleUploadFiles(e.target.files); e.target.value = ""; } }} />
 
           <button

@@ -476,7 +476,11 @@ func (s *Server) handlePushSpace() http.HandlerFunc {
 			return nil, errStatus(http.StatusServiceUnavailable, "forge is not configured")
 		}
 		id := strings.TrimSpace(r.PathValue("id"))
-		res, err := s.Forge.PushSpace(r.Context(), id)
+		req := decodeOptionalJSON[struct {
+			Repo string `json:"repo"`
+		}](r)
+		repo := firstNonEmptyStr(strings.TrimSpace(req.Repo), strings.TrimSpace(r.URL.Query().Get("repo")))
+		res, err := s.Forge.PushSpaceRepo(r.Context(), id, repo)
 		if err != nil {
 			return nil, wrapNotFound(err, "space", id, http.StatusBadGateway)
 		}
@@ -484,14 +488,18 @@ func (s *Server) handlePushSpace() http.HandlerFunc {
 	})
 }
 
-// handleSyncSpace fast-forwards the Space's local main from its upstream Git remote.
+// handleSyncSpace fast-forwards the Space's local main (or one/all attached repos) from its upstream Git remote.
 func (s *Server) handleSyncSpace() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
 		if s.Forge == nil {
 			return nil, errStatus(http.StatusServiceUnavailable, "forge is not configured")
 		}
 		id := strings.TrimSpace(r.PathValue("id"))
-		res, err := s.Forge.SyncSpace(r.Context(), id)
+		req := decodeOptionalJSON[struct {
+			Repo string `json:"repo"`
+		}](r)
+		repo := firstNonEmptyStr(strings.TrimSpace(req.Repo), strings.TrimSpace(r.URL.Query().Get("repo")))
+		res, err := s.Forge.SyncSpaceRepo(r.Context(), id, repo)
 		if err != nil {
 			return nil, wrapNotFound(err, "space", id, http.StatusBadGateway)
 		}
@@ -499,7 +507,7 @@ func (s *Server) handleSyncSpace() http.HandlerFunc {
 	})
 }
 
-// handleTagSpace pushes the Space's main branch and an annotated version tag upstream.
+// handleTagSpace pushes the Space's main branch (or a specified attached repo) and an annotated version tag upstream.
 func (s *Server) handleTagSpace() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
 		if s.Forge == nil {
@@ -507,6 +515,7 @@ func (s *Server) handleTagSpace() http.HandlerFunc {
 		}
 		id := strings.TrimSpace(r.PathValue("id"))
 		var req struct {
+			Repo    string `json:"repo"`
 			Tag     string `json:"tag"`
 			Message string `json:"message"`
 		}
@@ -517,7 +526,7 @@ func (s *Server) handleTagSpace() http.HandlerFunc {
 		if !forge.ValidVersionTag(tag) {
 			return nil, errStatus(http.StatusBadRequest, "The tag must be a version such as v1.2.3.")
 		}
-		res, err := s.Forge.TagSpace(r.Context(), id, tag, req.Message)
+		res, err := s.Forge.TagSpaceRepo(r.Context(), id, strings.TrimSpace(req.Repo), tag, req.Message)
 		if err != nil {
 			return nil, wrapNotFound(err, "space", id, http.StatusBadGateway)
 		}

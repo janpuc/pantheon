@@ -344,6 +344,8 @@ func (s *Server) Handler() http.Handler {
 		{"projects.mcp-routes", "PUT /api/v1/projects/{id}/mcp-routes", "Set the per-Space MCP route allowlist", s.handleUpdateProjectMCPRoutes(), nil, ps("allowed_mcp_routes|array|MCP gateway route names allowed in this Space", "routes|array|Alias for allowed_mcp_routes", "mcp_routes_configured|boolean|Whether the allowlist is enforced (empty list denies all)")},
 		{"projects.delivery", "PUT /api/v1/projects/{id}/delivery", "Set verified change delivery mode, path exclusions, and live check", s.handleUpdateProjectDelivery(), nil, ps("delivery|manual, land, publish, deploy, auto, or review", "delivery_exclude_paths|array|Glob or prefix paths excluded from publish and deploy", "live_check|object|Revision-bound live check {kind, target, timeout_sec}")},
 		{"projects.repos", "PUT /api/v1/projects/{id}/repos", "Update linked Git repositories for a project", s.handleUpdateProjectRepos(), nil, ps("repos*|array|Array of repository objects ({name, url, default_branch, role})")},
+		{"projects.repos-add", "POST /api/v1/projects/{id}/repos", "Attach a Git repository to a Space without wiping existing Space data", s.handleAddProjectRepo(), nil, ps("url*|Git repository HTTPS URL", "name|Optional directory alias in /workspace/<name>", "default_branch|Default Git branch (default main)", "role|Optional role label")},
+		{"projects.repos-delete", "DELETE /api/v1/projects/{id}/repos/{name}", "Detach a Git repository from a Space", s.handleDeleteProjectRepo(), nil, nil},
 		{"projects.split", "POST /api/v1/projects/{id}/split", "Split a project into two projects transactionally", s.handleSplitProject(), nil, ps("new_project_id*|New project slug", "new_name|Display name for new project", "repo_urls|array|Repo URLs to move to the new project", "task_ids|array|Task IDs to move", "claim_ids|array|Memory claim IDs to move")},
 		{"sparks.create", "POST /api/v1/sparks", "Capture a spark and optionally start a build", s.handleCreateSpark(), nil, ps("idea*|Idea description and constraints", "title|Optional short project title", "auto_build|boolean|Immediately dispatch a worker build run")},
 
@@ -372,7 +374,6 @@ func (s *Server) Handler() http.Handler {
 		{"micro.tab_title", "POST /api/v1/micro/tab-title", "Generate a concise 2 to 4 word semantic terminal tab title", s.handleMicroTabTitle(), nil, ps("prompt|User prompt", "reply_snippet|Assistant reply snippet", "project|Optional mounted project ID")},
 		{"stream.promote", "POST /api/v1/stream/promote", "Promote an ephemeral Side-Peek exchange into the main Stream", s.handlePromotePeek(), nil, ps("session_id|Session ID (default 'default')", "project_id|Optional mounted project ID", "question|Single turn question (optional if turns array is supplied)", "answer|Single turn answer (optional if turns array is supplied)", "model|Optional model ID", "role|Optional work role", "turns|array|Ordered list of {question, answer, model, role} Side-Peek turns to append")},
 		{"stream.local_cmd", "POST /api/v1/stream/local-cmd", "Record a local shell command and output in Stream history for the Mouth", s.handleLocalCmd(), nil, ps("session_id|Session ID (default 'default')", "project_id|Optional mounted project ID", "command*|Shell command executed locally", "cwd|Local working directory", "exit_code|integer|Process exit status code", "duration_ms|integer|Execution duration in milliseconds", "output|Combined stdout/stderr output (capped at 32 KiB)", "truncated|boolean|Whether output was truncated")},
-		{"stream.agui", "GET /api/v1/agui/stream", "Subscribe to live server-sent events", s.handleAGUIStream, nil, nil},
 		{"realtime.stream", "GET /api/v1/realtime", "Subscribe to realtime state-change pulse events", s.handleRealtime, nil, nil},
 
 		{"runs.list", "GET /api/v1/runs", "List worker runs", listEP("runs", func(r *http.Request) ([]brain.Run, error) {
@@ -468,10 +469,6 @@ func (s *Server) Handler() http.Handler {
 		{"models.quotas", "GET /api/v1/tanks", "List configured models, quota pools, and spend", s.tanksSnapshotHandler(false), ps("all|boolean|Include unconfigured and untiered models"), nil},
 		{"models.select", "POST /api/v1/tanks/select", "Select foreground chat model", s.handleSelectModel(), nil, ps("model*|Logical model ID")},
 		{"models.refresh", "POST /api/v1/tanks/refresh", "Trigger on-demand refresh of all quota probes", s.tanksSnapshotHandler(true), nil, nil},
-		{"models.evaluations", "GET /api/v1/evaluations", "List recorded model evaluations", listEP("evaluations", func(r *http.Request) ([]brain.Evaluation, error) {
-			return s.Brain.Store.ListEvaluations(r.Context(), r.URL.Query().Get("project_id"))
-		}), nil, nil},
-		{"models.evaluate", "POST /api/v1/evaluations", "Record a model evaluation", s.handleCreateEvaluation(), nil, nil},
 
 		{"brain.claims", "GET /api/v1/brain/claims", "List stored message board notes", listEP("claims", func(r *http.Request) ([]brain.Claim, error) {
 			q := r.URL.Query()
@@ -660,7 +657,6 @@ func (s *Server) wrapMiddleware(next http.Handler) http.Handler {
 			!strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream") &&
 			!strings.HasPrefix(r.URL.Path, "/git/") &&
 			!strings.HasPrefix(r.URL.Path, "/api/v1/blobs") &&
-			r.URL.Path != "/api/v1/agui/stream" &&
 			r.URL.Path != "/api/v1/realtime" &&
 			r.URL.Path != "/api/v1/events"
 		rw := &respWriter{ResponseWriter: w, status: http.StatusOK, allowGzip: allowGzip}
@@ -673,7 +669,7 @@ func (s *Server) wrapMiddleware(next http.Handler) http.Handler {
 			s.Metrics.HTTPRequests.WithLabelValues(r.Method, normalizeMetricPath(r.URL.Path), strconv.Itoa(rw.status)).Inc()
 		}
 		if r.URL.Path != "/healthz" && r.URL.Path != "/readyz" && r.URL.Path != "/metrics" &&
-			r.URL.Path != "/api/v1/realtime" && r.URL.Path != "/api/v1/agui/stream" && r.URL.Path != "/api/v1/events" {
+			r.URL.Path != "/api/v1/realtime" && r.URL.Path != "/api/v1/events" {
 			if rw.status >= 500 {
 				s.Logger.Error("http_request", "trace_id", tc.TraceID, "method", r.Method, "path", redact.RedactText(r.URL.Path), "status", rw.status, "duration_ms", dur.Milliseconds())
 			} else if rw.status >= 400 {

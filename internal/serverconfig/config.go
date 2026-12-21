@@ -33,11 +33,15 @@ type ProviderConfig struct {
 	SessionHeader string `yaml:"sessionHeader,omitempty" json:"sessionHeader,omitempty"`
 }
 
-// GitConfig configures PR shipping forge provider, host, and API base URL.
+// GitConfig configures PR shipping forge provider, host, API base URL, and default commit identity.
 type GitConfig struct {
-	Provider string `yaml:"provider,omitempty" json:"provider,omitempty"`
-	Host     string `yaml:"host,omitempty" json:"host,omitempty"`
-	APIBase  string `yaml:"apiBase,omitempty" json:"apiBase,omitempty"`
+	Provider       string `yaml:"provider,omitempty" json:"provider,omitempty"`
+	Host           string `yaml:"host,omitempty" json:"host,omitempty"`
+	APIBase        string `yaml:"apiBase,omitempty" json:"apiBase,omitempty"`
+	AuthorName     string `yaml:"authorName,omitempty" json:"authorName,omitempty"`
+	AuthorEmail    string `yaml:"authorEmail,omitempty" json:"authorEmail,omitempty"`
+	CommitterName  string `yaml:"committerName,omitempty" json:"committerName,omitempty"`
+	CommitterEmail string `yaml:"committerEmail,omitempty" json:"committerEmail,omitempty"`
 }
 
 type WorkerMode string
@@ -156,6 +160,10 @@ func ApplyEnv(cfg Config, getenv func(string) string) Config {
 		{"PANTHEON_GIT_PROVIDER", &cfg.Git.Provider, true},
 		{"PANTHEON_GIT_HOST", &cfg.Git.Host, true},
 		{"PANTHEON_GIT_API_BASE", &cfg.Git.APIBase, true},
+		{"PANTHEON_GIT_AUTHOR_NAME", &cfg.Git.AuthorName, true},
+		{"PANTHEON_GIT_AUTHOR_EMAIL", &cfg.Git.AuthorEmail, true},
+		{"PANTHEON_GIT_COMMITTER_NAME", &cfg.Git.CommitterName, true},
+		{"PANTHEON_GIT_COMMITTER_EMAIL", &cfg.Git.CommitterEmail, true},
 		{"PANTHEON_SPOTLIGHT_URL", &cfg.Spotlight.URL, true},
 		{"PANTHEON_SPOTLIGHT_TOKEN", &cfg.Spotlight.Token, true},
 		{"PANTHEON_SPOTLIGHT_THINKING", &cfg.Spotlight.Thinking, true},

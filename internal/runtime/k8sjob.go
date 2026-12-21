@@ -144,6 +144,9 @@ func (k *K8sJobRuntime) buildWorkerJob(ns, jobName string, spec SandboxSpec) *ba
 			if ek == "PATH" && pathPrefix != "" {
 				continue
 			}
+			if isForbiddenWorkerEnv(ek) {
+				continue
+			}
 			keys = append(keys, ek)
 		}
 		sort.Strings(keys)

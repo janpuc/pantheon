@@ -310,6 +310,12 @@ func main() {
 
 	broker := protocol.NewBroker()
 	forgeMgr := forge.NewManager(store, envOr("PANTHEON_REPOS_DIR", filepath.Join(filepath.Dir(artifactDir), "repos")), os.Getenv("PANTHEON_GITHUB_TOKEN"), logger)
+	forgeMgr.DefaultIdentity = brain.GitIdentity{
+		AuthorName:     srvCfg.Git.AuthorName,
+		AuthorEmail:    srvCfg.Git.AuthorEmail,
+		CommitterName:  srvCfg.Git.CommitterName,
+		CommitterEmail: srvCfg.Git.CommitterEmail,
+	}
 	xrayRec := sandboxsec.NewXRayRecorder(store)
 	if tetLog, tetEP := envTrim("PANTHEON_TETRAGON_LOG"), envTrim("PANTHEON_TETRAGON_ENDPOINT"); tetLog != "" || tetEP != "" {
 		ing := sandboxsec.NewTetragonIngestor(store, sandboxsec.TetragonIngestorConfig{
@@ -805,4 +811,16 @@ func (a *forgeCodeModeAdapter) SyncSpace(ctx context.Context, spaceID string) (a
 
 func (a *forgeCodeModeAdapter) TagSpace(ctx context.Context, spaceID, tag, message string) (any, error) {
 	return a.Manager.TagSpace(ctx, spaceID, tag, message)
+}
+
+func (a *forgeCodeModeAdapter) PushSpaceRepo(ctx context.Context, spaceID, repoAlias string) (any, error) {
+	return a.Manager.PushSpaceRepo(ctx, spaceID, repoAlias)
+}
+
+func (a *forgeCodeModeAdapter) SyncSpaceRepo(ctx context.Context, spaceID, repoAlias string) (any, error) {
+	return a.Manager.SyncSpaceRepo(ctx, spaceID, repoAlias)
+}
+
+func (a *forgeCodeModeAdapter) TagSpaceRepo(ctx context.Context, spaceID, repoAlias, tag, message string) (any, error) {
+	return a.Manager.TagSpaceRepo(ctx, spaceID, repoAlias, tag, message)
 }

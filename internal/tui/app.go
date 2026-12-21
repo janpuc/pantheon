@@ -141,8 +141,9 @@ type Model struct {
 	focused, inlineImagesEnabled, isSSH                 bool
 	realtimeConnected                                   bool
 	project, ghostSuffix, ghostPrefetchKey              string
-	// paneModel is the chat model chosen in this pane with /model. Empty uses the default.
-	paneModel string
+	// paneModel is the optimistic chat model chosen with /model until status confirms it.
+	paneModel          string
+	activeClientTurnID string
 	// trail is this pane's last exchange in the place it just left. It goes with the next
 	// message only, so "build it" works right after /in.
 	trail                                             *ChatTrail
@@ -424,6 +425,14 @@ func (m Model) foregroundModel() string {
 		return m.paneModel
 	}
 	if m.status != nil {
+		if m.project != "" && m.status.SpaceModels != nil {
+			if sm := strings.TrimSpace(m.status.SpaceModels[m.project]); sm != "" {
+				return sm
+			}
+		}
+		if m.status.GlobalForegroundModel != "" {
+			return m.status.GlobalForegroundModel
+		}
 		return m.status.ForegroundModel
 	}
 	return ""
@@ -530,6 +539,13 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleV2Steer(msg)
 	case v2AnswerMsg:
 		return m.handleV2Answer(msg)
+	case modelSelectResultMsg:
+		if msg.err != nil {
+			m.paneModel = ""
+			return m, tea.Batch(m.setNotice("Could not save model: "+msg.err.Error(), noticeTTL), m.cmdFetchStatus())
+		}
+		m.paneModel = ""
+		return m, m.cmdFetchStatus()
 	case inlineImageLoadedMsg:
 		if m.kittyFetching != nil {
 			delete(m.kittyFetching, msg.key)
@@ -1405,7 +1421,7 @@ func (m Model) mountProject(projectID string) (tea.Model, tea.Cmd) {
 		m.lastOtherSpace = m.project
 	}
 	m.trail = m.lastExchange()
-	m.project, m.semanticTitle = projectID, ""
+	m.project, m.semanticTitle, m.paneModel = projectID, "", ""
 	m.items, m.history, m.spaceDetail = nil, nil, nil
 	m.historyIdx, m.cardIdx, m.cardSelected = -1, -1, false
 	m.leaveQuestion()
@@ -1747,7 +1763,9 @@ func (m Model) launchStreamTurn(text, projectID, modelName string, fork bool, at
 	m.streamTTFTMs, m.streamTokSec, m.streamApproxTk, m.streamStatusPhase, m.streamStatusMessage = 0, 0, 0, "", ""
 	m.syncProgramStatus()
 	m.refreshViewportContent()
-	ch := m.client.StreamChatOpts(ctx, ChatOptions{ProjectID: projectID, Message: text, Model: modelName, Fork: fork, Attachments: attachIDs, LocalCtx: m.bridgeLocalContext(ctxFiles), Trail: m.trail})
+	clientTurnID := brain.NewID()
+	m.activeClientTurnID = clientTurnID
+	ch := m.client.StreamChatOpts(ctx, ChatOptions{ProjectID: projectID, Message: text, Model: modelName, ClientTurnID: clientTurnID, Fork: fork, Attachments: attachIDs, LocalCtx: m.bridgeLocalContext(ctxFiles), Trail: m.trail})
 	m.trail = nil
 	return m, batchNonNil(readNextStreamChunk(ch, false), m.ensureAnimTick(), m.cmdFetchInlineImagesForArtifacts(attached))
 }
@@ -2108,6 +2126,19 @@ func (m Model) handleRealtimePulse(msg realtimePulseMsg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.cmdFetchForgeChanges(), m.cmdFetchStatus())
 	case "run_updated", "run_step":
 		cmds = append(cmds, m.cmdFetchWorkerRuns(), m.cmdFetchStatus(), m.cmdFetchForgeChanges())
+		if m.focusedAgentID != "" && (msg.pulse.ID == "" || strings.EqualFold(msg.pulse.ID, m.focusedAgentID)) {
+			cmds = append(cmds, m.cmdFetchAgentDetail(m.focusedAgentID, ""))
+		}
+		if strings.EqualFold(msg.pulse.Kind, "run_updated") {
+			cmds = append(cmds, m.cmdFetchSnapshotV2())
+			if msg.pulse.ProjectID == "" || msg.pulse.ProjectID == m.project {
+				cmds = append(cmds, m.cmdFetchEvents())
+			}
+		}
+	case "stream_live":
+		if cmd := m.applyRemoteLiveTurn(msg.pulse.Data); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	case "inbox_updated":
 		cmds = append(cmds, m.cmdFetchStatus(), m.cmdFetchForgeChanges())
 	case "status":
@@ -2126,6 +2157,12 @@ func (m Model) handleRealtimePulse(msg realtimePulseMsg) (tea.Model, tea.Cmd) {
 			}
 			if sp.ForegroundModel != "" {
 				m.status.ForegroundModel = sp.ForegroundModel
+			}
+			if sp.GlobalForegroundModel != "" {
+				m.status.GlobalForegroundModel = sp.GlobalForegroundModel
+			}
+			if sp.SpaceModels != nil {
+				m.status.SpaceModels = sp.SpaceModels
 			}
 			if prevModel != m.status.ForegroundModel || m.status.Counters != nil {
 				cmds = append(cmds, m.cmdFetchStatus())

@@ -84,33 +84,80 @@ var probeContentFiles = map[string]bool{
 }
 
 // DetectWorkspaceAutoSensors probes a cloned sandbox directory when generated files do not include root manifests.
+// In multi-repo Spaces, it also probes touched top-level subdirectories (<alias>/) so each modified repo gets
+// scoped verification sensors (e.g. "<alias>:go-test", "<alias>:npm-build") rooted in /workspace/<alias>.
 func DetectWorkspaceAutoSensors(ctx context.Context, rt WorkerRuntime, h SandboxHandle, files map[string]string) []brain.SensorSpec {
 	merged := maps.Clone(files)
 	if merged == nil {
 		merged = make(map[string]string, 8)
 	}
-	if rt != nil {
-		probeCmd := []string{"sh", "-c", `for f in go.mod package.json pyproject.toml Cargo.toml Chart.yaml mise.toml Makefile index.html; do if [ -f "$f" ]; then echo "FILE:$f"; fi; done`}
-		if res, err := rt.Exec(ctx, h, probeCmd, ExecOpts{WorkDir: h.WorkDir, Timeout: 10 * time.Second}); err == nil {
-			for _, line := range strings.Split(res.Stdout, "\n") {
-				name, ok := strings.CutPrefix(strings.TrimSpace(line), "FILE:")
-				if !ok || name == "" {
-					continue
-				}
-				if _, exists := merged[name]; exists {
-					continue
-				}
-				if probeContentFiles[name] {
-					if contentRes, cerr := rt.Exec(ctx, h, []string{"head", "-c", "8192", name}, ExecOpts{WorkDir: h.WorkDir, Timeout: 5 * time.Second}); cerr == nil {
-						merged[name] = contentRes.Stdout
+	probeDir := func(dir string, seed map[string]string) []brain.SensorSpec {
+		local := maps.Clone(seed)
+		if local == nil {
+			local = make(map[string]string, 8)
+		}
+		if rt != nil {
+			probeCmd := []string{"sh", "-c", `for f in go.mod package.json pyproject.toml Cargo.toml Chart.yaml mise.toml Makefile index.html; do if [ -f "$f" ]; then echo "FILE:$f"; fi; done`}
+			if res, err := rt.Exec(ctx, h, probeCmd, ExecOpts{WorkDir: dir, Timeout: 10 * time.Second}); err == nil {
+				for _, line := range strings.Split(res.Stdout, "\n") {
+					name, ok := strings.CutPrefix(strings.TrimSpace(line), "FILE:")
+					if !ok || name == "" {
 						continue
 					}
+					if _, exists := local[name]; exists {
+						continue
+					}
+					if probeContentFiles[name] {
+						if contentRes, cerr := rt.Exec(ctx, h, []string{"head", "-c", "8192", name}, ExecOpts{WorkDir: dir, Timeout: 5 * time.Second}); cerr == nil {
+							local[name] = contentRes.Stdout
+							continue
+						}
+					}
+					local[name] = "present"
 				}
-				merged[name] = "present"
 			}
 		}
+		return DetectAutoSensors(dir, local)
 	}
-	return DetectAutoSensors(h.WorkDir, merged)
+
+	rootSensors := probeDir(h.WorkDir, merged)
+
+	// Detect touched top-level subdirectories (multi-repo Spaces mount repos at /workspace/<alias>/).
+	touchedSubs := make(map[string]map[string]string)
+	for rawPath, body := range files {
+		clean := path.Clean(strings.TrimPrefix(strings.ReplaceAll(rawPath, `\`, "/"), "./"))
+		head, rest, ok := strings.Cut(clean, "/")
+		if !ok || rest == "" || head == "" || head == "." || head == ".." || strings.HasPrefix(head, ".") {
+			continue
+		}
+		if touchedSubs[head] == nil {
+			touchedSubs[head] = make(map[string]string)
+		}
+		touchedSubs[head][rest] = body
+	}
+	if len(touchedSubs) == 0 || rt == nil {
+		return rootSensors
+	}
+	subNames := make([]string, 0, len(touchedSubs))
+	for name := range touchedSubs {
+		subNames = append(subNames, name)
+	}
+	slices.Sort(subNames)
+
+	for _, sub := range subNames {
+		subDir := path.Join(defaultStr(h.WorkDir, "/workspace"), sub)
+		// Only treat sub as an independent repo root if it has a root manifest file of its own.
+		checkCmd := []string{"sh", "-c", `for f in go.mod package.json pyproject.toml Cargo.toml Chart.yaml mise.toml; do if [ -f "$f" ]; then echo "YES"; exit 0; fi; done`}
+		res, err := rt.Exec(ctx, h, checkCmd, ExecOpts{WorkDir: subDir, Timeout: 5 * time.Second})
+		if err != nil || !strings.Contains(res.Stdout, "YES") {
+			continue
+		}
+		for _, s := range probeDir(subDir, touchedSubs[sub]) {
+			s.Name = sub + ":" + s.Name
+			rootSensors = append(rootSensors, s)
+		}
+	}
+	return rootSensors
 }
 
 func findFile(files map[string]string, target string) (string, bool) {

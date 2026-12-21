@@ -4,6 +4,7 @@ package fabric
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,8 +16,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/zeebo/blake3"
 )
 
 const (
@@ -174,7 +173,7 @@ func (s *BlobStore) Put(ctx context.Context, r io.Reader, maxBytes int64) (BlobM
 		src = io.LimitReader(src, maxBytes+1)
 	}
 
-	hasher := blake3.New()
+	hasher := sha256.New()
 	written, copyErr := io.Copy(io.MultiWriter(tmp, hasher), src)
 	if copyErr != nil {
 		_ = tmp.Close()

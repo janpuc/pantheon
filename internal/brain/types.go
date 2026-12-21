@@ -83,6 +83,44 @@ type ProjectRepo struct {
 	Role          string `json:"role,omitempty"`
 }
 
+// NormalizeRepoAlias derives a clean filesystem-safe directory alias for a ProjectRepo.
+func NormalizeRepoAlias(name, rawURL string) string {
+	s := strings.TrimSpace(name)
+	if s == "" {
+		u := strings.TrimSpace(rawURL)
+		u = strings.TrimSuffix(u, "/")
+		u = strings.TrimSuffix(u, ".git")
+		if idx := strings.LastIndexAny(u, "/:"); idx >= 0 && idx+1 < len(u) {
+			s = u[idx+1:]
+		} else {
+			s = u
+		}
+	}
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	out := strings.Trim(b.String(), "-.")
+	if out == "" || strings.Contains(out, "..") {
+		return "repo"
+	}
+	return out
+}
+
+// GitIdentity configures the Git commit author and committer for a Space or server default.
+type GitIdentity struct {
+	Mode           string `json:"mode,omitempty" yaml:"mode,omitempty"` // default | app | custom
+	AuthorName     string `json:"author_name,omitempty" yaml:"authorName,omitempty"`
+	AuthorEmail    string `json:"author_email,omitempty" yaml:"authorEmail,omitempty"`
+	CommitterName  string `json:"committer_name,omitempty" yaml:"committerName,omitempty"`
+	CommitterEmail string `json:"committer_email,omitempty" yaml:"committerEmail,omitempty"`
+}
+
 type ProjectManifest struct {
 	Repos               []ProjectRepo `json:"repos,omitempty"`
 	Sensors             []SensorSpec  `json:"sensors,omitempty"`
@@ -94,6 +132,7 @@ type ProjectManifest struct {
 	DefaultModel        string        `json:"default_model,omitempty"`
 	WorkerImage         string        `json:"worker_image,omitempty"`
 	Toolchains          []string      `json:"toolchains,omitempty"`
+	GitIdentity         *GitIdentity  `json:"git_identity,omitempty"`
 }
 
 // NormalizeMCPRouteName canonicalizes an MCP route or server name for allowlist checks.
@@ -693,41 +732,49 @@ const (
 	ForgeStatusDeclined  ForgeChangeStatus = "declined"
 )
 
+// ForgeRepoOp records the pre-land and post-land commits for one attached repo in a multi-repo Space.
+type ForgeRepoOp struct {
+	PreOpID  string `json:"pre_op_id,omitempty"`
+	PostOpID string `json:"post_op_id,omitempty"`
+	CommitID string `json:"commit_id,omitempty"`
+}
+
 // ForgeChange represents one node in a Space's living change graph.
 type ForgeChange struct {
-	ID                   string            `json:"id"`
-	SpaceID              string            `json:"space_id"`
-	ChangeID             string            `json:"change_id"`
-	ShortID              string            `json:"short_id"`
-	Number               int64             `json:"number"`
-	DisplayID            string            `json:"display_id"`
-	Brief                string            `json:"brief,omitempty"`
-	RetryOf              string            `json:"retry_of,omitempty"`
-	PrevStatus           ForgeChangeStatus `json:"prev_status,omitempty"`
-	StatusReason         string            `json:"status_reason,omitempty"`
-	StatusActor          string            `json:"status_actor,omitempty"`
-	StatusChangedAt      *time.Time        `json:"status_changed_at,omitempty"`
-	Gate                 *ForgeGate        `json:"gate,omitempty"`
-	CommitID             string            `json:"commit_id,omitempty"`
-	ParentIDs            []string          `json:"parent_ids,omitempty"`
-	RunID                string            `json:"run_id,omitempty"`
-	Title                string            `json:"title"`
-	Summary              string            `json:"summary,omitempty"`
-	Status               ForgeChangeStatus `json:"status"`
-	HasConflict          bool              `json:"has_conflict"`
-	BehaviorChanged      bool              `json:"behavior_changed"`
-	DiffAST              string            `json:"diff_ast,omitempty"`
-	DiffText             string            `json:"diff_text,omitempty"`
-	Additions            int               `json:"additions"`
-	Deletions            int               `json:"deletions"`
-	PreviewURL           string            `json:"preview_url,omitempty"`
-	ScreenshotArtifactID string            `json:"screenshot_artifact_id,omitempty"`
-	PreLandOpID          string            `json:"pre_land_op_id,omitempty"`
-	PostLandOpID         string            `json:"post_land_op_id,omitempty"`
-	Files                map[string]string `json:"files,omitempty"`
-	DeletedFiles         []string          `json:"deleted_files,omitempty"`
-	CreatedAt            time.Time         `json:"created_at"`
-	UpdatedAt            time.Time         `json:"updated_at"`
+	ID                   string                 `json:"id"`
+	SpaceID              string                 `json:"space_id"`
+	ChangeID             string                 `json:"change_id"`
+	ShortID              string                 `json:"short_id"`
+	Number               int64                  `json:"number"`
+	DisplayID            string                 `json:"display_id"`
+	Brief                string                 `json:"brief,omitempty"`
+	RetryOf              string                 `json:"retry_of,omitempty"`
+	PrevStatus           ForgeChangeStatus      `json:"prev_status,omitempty"`
+	StatusReason         string                 `json:"status_reason,omitempty"`
+	StatusActor          string                 `json:"status_actor,omitempty"`
+	StatusChangedAt      *time.Time             `json:"status_changed_at,omitempty"`
+	Gate                 *ForgeGate             `json:"gate,omitempty"`
+	CommitID             string                 `json:"commit_id,omitempty"`
+	ParentIDs            []string               `json:"parent_ids,omitempty"`
+	RunID                string                 `json:"run_id,omitempty"`
+	Title                string                 `json:"title"`
+	Summary              string                 `json:"summary,omitempty"`
+	Status               ForgeChangeStatus      `json:"status"`
+	HasConflict          bool                   `json:"has_conflict"`
+	BehaviorChanged      bool                   `json:"behavior_changed"`
+	DiffAST              string                 `json:"diff_ast,omitempty"`
+	DiffText             string                 `json:"diff_text,omitempty"`
+	Additions            int                    `json:"additions"`
+	Deletions            int                    `json:"deletions"`
+	PreviewURL           string                 `json:"preview_url,omitempty"`
+	ScreenshotArtifactID string                 `json:"screenshot_artifact_id,omitempty"`
+	PreLandOpID          string                 `json:"pre_land_op_id,omitempty"`
+	PostLandOpID         string                 `json:"post_land_op_id,omitempty"`
+	RepoOps              map[string]ForgeRepoOp `json:"repo_ops,omitempty"`
+	Files                map[string]string      `json:"files,omitempty"`
+	DeletedFiles         []string               `json:"deleted_files,omitempty"`
+	CreatedAt            time.Time              `json:"created_at"`
+	UpdatedAt            time.Time              `json:"updated_at"`
 }
 
 type ForgeGate struct {

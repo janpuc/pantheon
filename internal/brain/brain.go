@@ -224,13 +224,6 @@ func (e *Engine) Reflect(ctx context.Context, projectID string) (*CompiledContex
 		}
 		b.WriteByte('\n')
 	}
-	if recipes, _ := e.Store.ListRecipes(ctx, true); len(recipes) > 0 {
-		b.WriteString("## Approved Recipes\n")
-		for _, r := range recipes[:min(len(recipes), 20)] {
-			fmt.Fprintf(&b, "- %s // %s\n", defaultStr(r.TypeScriptSig, fmt.Sprintf("recipes.%s(args: any): any", r.Name)), r.Description)
-		}
-		b.WriteByte('\n')
-	}
 	events, _ := e.Store.ListUncompiledEvents(ctx, projectID, 50)
 	var lastEventID string
 	compiledIDs := make([]string, 0, len(events))

@@ -53,4 +53,8 @@ data:
       provider: {{ .Values.git.provider | default "github" | quote }}
       host: {{ .Values.git.host | default "" | quote }}
       apiBase: {{ .Values.git.apiBase | default "" | quote }}
+      authorName: {{ .Values.git.authorName | default "" | quote }}
+      authorEmail: {{ .Values.git.authorEmail | default "" | quote }}
+      committerName: {{ .Values.git.committerName | default "" | quote }}
+      committerEmail: {{ .Values.git.committerEmail | default "" | quote }}
     {{- end }}
